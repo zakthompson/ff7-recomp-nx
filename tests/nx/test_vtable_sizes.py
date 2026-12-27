@@ -63,6 +63,8 @@ def test_one_version_passes(tmp_path):
     """The other version in the archive's spare.o, and in more.o beside it, is not in the program."""
     link_map = program(tmp_path)
     compile_(tmp_path, "more", "-DNAME=more", "-DMORE")
+    with open(link_map, "a") as f:   # as in the game's map: data that the linker script writes itself
+        f.write("                0x0000000000000010       0x10 QUAD 0x10 MAX (ALIGNOF (.tdata), ALIGNOF (.tbss))\n")
     r = run(link_map)
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout == "PASS  2 classes' tables in 2 objects and 1 archives: one size each\n"
@@ -84,6 +86,41 @@ def test_what_cannot_be_read_does_not_pass(tmp_path):
     assert r.returncode == 2 and "one.o" in r.stderr
     link_map.write_text("LOAD main.o\n")   # no class in it
     assert run(link_map).returncode == 2
+
+
+def test_a_map_not_understood_does_not_pass(tmp_path):
+    """The archives' list under another heading: the objects alone have a table, and it has one size."""
+    link_map = program(tmp_path, "-DMORE")
+    text = link_map.read_text()
+    assert text.startswith("Archive member included")
+    link_map.write_text(text.replace("Archive member included", "Members taken from archives", 1))
+    r = run(link_map)
+    assert r.returncode == 2 and "libtwo.a(two.o)" in r.stderr, r.stdout + r.stderr
+    link_map.write_text(text.replace(" 0x", " "))   # and no section's line known
+    assert run(link_map).returncode == 2
+
+
+def test_an_nm_not_understood_does_not_pass(tmp_path):
+    """An nm that names an archive's members another way, and one that gives a table no size"""
+    link_map = program(tmp_path, "-DMORE")
+    nm = tmp_path / "nm"
+    for change, said in (("s/\\[/</; s/\\]/>/", "libtwo.a(two.o)"), ("s/\\(_ZTV[^ ]* V [0-9a-f]*\\).*/\\1/", "_ZTV")):
+        nm.write_text(f"#!/bin/sh\n'{BIN}/aarch64-none-elf-nm' \"$@\" | sed '{change}'\n")
+        nm.chmod(0o755)
+        r = run(link_map, "--nm", nm)
+        assert r.returncode == 2 and said in r.stderr, r.stdout + r.stderr
+
+
+def test_a_thin_archive_before_the_mismatch(tmp_path):
+    """Its member is listed by its own file, without the archive's name; the archives after it are read all the same."""
+    program(tmp_path, "-DMORE")
+    compile_(tmp_path, "thin", source="int thin() { return 4; }")
+    compile_(tmp_path, "main", source=MAIN.replace("one(); two();", "thin(); one(); two();").replace("int one();", "int one(); int thin();"))
+    a64("ar", "rcsT", "libthin.a", "thin.o", cwd=tmp_path)
+    a64("ld", "-Map=out.map", "main.o", "one.o", "libthin.a", "libtwo.a", "-o", "out.elf", cwd=tmp_path)
+    r = run(tmp_path / "out.map")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert r.stdout == "FAIL _ZTV4node: 24 bytes in one.o; 32 bytes in libtwo.a(two.o)\n"
 
 
 def test_the_runtime_block_refuses_it(tmp_path):

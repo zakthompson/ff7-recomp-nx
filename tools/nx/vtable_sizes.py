@@ -8,12 +8,14 @@ a class that differs in its data members alone, or has no virtual function, is n
 
 usage: vtable_sizes.py <link map> [--dir DIR] [--nm NM]
   <link map>  GNU ld's -Map: the objects it loaded and the archives' members it took are the program. What else lies in
-              the build folder does not count
+              the build folder does not count. Two members of one name in an archive both count when one was taken: that
+              can refuse a good program, not pass a bad one
   --dir       the folder the link ran in, which the map's paths start from (default: the map's own)
   --nm        default $DEVKITPRO/devkitA64/bin/aarch64-none-elf-nm (DEVKITPRO defaults to /opt/devkitpro)
 
 Exit 0: every table has one size (a PASS line); 1: a FAIL line for each that has not, with who has which; 2: it could not
-be checked (no map, a file of the link is gone, nm failed, no table read); 64: usage.
+be checked (no map, an input in it that its lists do not name, a file of the link is gone, nm failed or was not
+understood, no table read); 64: usage.
 
 tools/nx/make_runtime_block.py calls check() on the runtime block's map, so tools/nx/build_kit.sh makes no kit of such a
 program, for either console: the block has all of the program's C++, as every player's link takes it (the player's build
@@ -27,24 +29,39 @@ import subprocess
 import sys
 
 MEMBER = re.compile(r"^(\S.*?\.a)\(([^()]+)\)(?:\s|$)")   # "lib/libx.a(y.o)   who asked for it": not indented
+THIN_MEMBER = re.compile(r"^(\S.*?\.o(?:bj)?)(?:\s|$)")   # a thin archive's member is listed by its own file
+# " .text  address size input"; not a linker script's own data: "  address size QUAD 0x10 ..."
+SECTION = re.compile(r"^ .*?0x[0-9a-f]+ +0x[0-9a-f]+ (?!(?:BYTE|SHORT|LONG|S?QUAD) )(\S.*)$", re.M)
+STUBS = "linker stubs"   # the linker's own input
 # nm -A -P: "libx.a[y.o]: name type value size", "y.o: name type value size"
-SYMBOL = re.compile(r"^(.+?)(?:\[([^\[\]]+)\])?: (_ZTV\S+) ([A-Zu]) [0-9a-fA-F]+ ([0-9a-fA-F]+)$")
+SYMBOL = re.compile(r"^(.+?)(?:\[([^\[\]]+)\])?: (\S+) (\S)(?: ([0-9a-fA-F]+)(?: ([0-9a-fA-F]+))?)? *$")
 
 
 def inputs(text):
-    """(objects, {archive: its members taken}) of a link, from its map's text"""
+    """(objects, {archive: its members taken}) of a link, from its map's text; RuntimeError unless each input that the map
+    gives a section, kept or discarded, is among them (else the map was not understood)"""
     objects, archives = [], collections.defaultdict(set)
     lines = iter(text.splitlines())
     if any(line.startswith("Archive member included") for line in lines):   # the list after it, up to the next heading
         for line in lines:
-            m = MEMBER.match(line)
+            m, thin = MEMBER.match(line), THIN_MEMBER.match(line)
             if m:
                 archives[m.group(1)].add(m.group(2))
+            elif thin:
+                objects.append(thin.group(1))
             elif line and not line[0].isspace():
                 break
     for path in re.findall(r"^LOAD (\S.*)$", text, re.M):
-        if path != "linker stubs" and not path.endswith(".a") and path not in objects:
+        if not path.endswith(".a"):
             objects.append(path)
+    objects = [path for path in dict.fromkeys(objects) if path != STUBS]
+    known = {STUBS, *objects, *(f"{a}({member})" for a, members in archives.items() for member in members)}
+    named = set(SECTION.findall(text))
+    if not named:
+        raise RuntimeError("no input's section in the map: not a link's map, or its format changed")
+    if named - known:
+        raise RuntimeError(f"{len(named - known)} of the {len(named)} inputs with a section are not in the map's lists of inputs, "
+                           f"first {min(named - known)}: the map was not understood")
     return objects, archives
 
 
@@ -55,11 +72,21 @@ def tables(nm, folder, objects, archives):
         r = subprocess.run([nm, "-A", "-P", "--defined-only", path], cwd=folder, capture_output=True, text=True, errors="replace")
         if r.returncode != 0:
             raise RuntimeError(f"nm {path}: {r.stderr.strip()[:300]}")
+        unseen = set(archives.get(path, ()))
         for line in r.stdout.splitlines():
-            m = SYMBOL.match(line) if "_ZTV" in line else None
-            if m and (path not in archives or m.group(2) in archives[path]):
-                member = f"({m.group(2)})" if m.group(2) else ""
-                found[m.group(3)][int(m.group(5), 16)].add(os.path.basename(path) + member)
+            m = SYMBOL.match(line)
+            if not m:
+                raise RuntimeError(f"nm {path}: a line not understood: {line[:200]}")
+            _, member, name, kind, _, size = m.groups()
+            unseen.discard(member)
+            # (a small letter: the file's own, not merged with another's; but u is a unique global)
+            if not name.startswith("_ZTV") or not (kind.isupper() or kind == "u") or (path in archives and member not in archives[path]):
+                continue
+            if not size:
+                raise RuntimeError(f"nm {path}: no size for {name}")
+            found[name][int(size, 16)].add(os.path.basename(path) + (f"({member})" if member else ""))
+        if unseen:
+            raise RuntimeError(f"nm {path}: nothing of {len(unseen)} member(s) that the link took, first {path}({min(unseen)})")
     return found
 
 
@@ -71,7 +98,7 @@ def check(map_path, folder, nm):
     found = tables(nm, folder, objects, archives)
     read = f"{len(found)} classes' tables in {len(objects)} objects and {len(archives)} archives"
     if not found:
-        raise RuntimeError(f"{map_path}: {read}: not the link of a C++ program, or its map's format changed")
+        raise RuntimeError(f"{map_path}: {read}: not the link of a C++ program")
     bad = []
     for name, sizes in sorted(found.items()):
         if len(sizes) > 1:
