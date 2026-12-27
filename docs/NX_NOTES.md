@@ -1190,11 +1190,11 @@ noted, and it runs again. `src/nx/nx_freeze.c`, the rules in `src/nx/nx_freeze_r
 - **The lines** come from the main thread, with the next window of the frame log or 5 s later:
   `nx: perf: freeze play 3 of 20 at 123.5 s: mode 3, stood still: game 312 ms, render 300 ms, mixer 0 ms; load steps 2; 11 thread(s) in 210 us`,
   then one `nx: perf: freeze thread <game|render|main|mixer|other> id <n> entry +0x...: pc ... lr ... sp ... fp ... from ...` for each thread.
-- **The card's calls:** with each window `nx: perf: card: game 120 calls, longest read 3.2 ms game/data/field/flevel.lgp | mixer ...`: open, read,
-  write, close, stat and fsync on every thread (`src/nx/nx_cardtime.c`: newlib's table of devices holds a timed copy of the card's entry while it runs).
-  A call is counted when it ends. Last comes `mods in place, not among the calls: 531 opens, 540 reads 1.5 MB 12.3 ms` (all threads together):
-  mod files read from their archives, with the requests of the `iro:` device itself, which newlib's table does not see ("Files read in
-  place", "The numbers").
+- **The card's calls:** with each window `nx: perf: card: game 120 calls, longest read 3.2 ms game/data/field/flevel.lgp |
+  mixer ...`: open, read, write, close, stat and fsync on every thread (`src/nx/nx_cardtime.c`: newlib's table of devices
+  holds a timed copy of the card's entry while it runs). A call is counted when it ends. Last comes `mods in place, not among
+  the calls: 531 opens, 540 reads 1.5 MB 12.3 ms` (all threads together): mod files read from their archives, with the
+  requests of the `iro:` device itself, which newlib's table does not see ("Files read in place", "The numbers").
 - **Never left paused:** between a pause and its resume there is no lock, no allocation and no text. A call that fails turns the watcher off
   with one line. If that was a resume, it is asked for again until it works, and no other thread is paused after it. If the loader does not permit the two calls, the watcher does not
   start (one line). Every way out stops it first and waits for its end (`nx_freeze_stop`: `nx: perf: freeze watcher: ended (...)`), and puts libnx's
@@ -1381,10 +1381,11 @@ entry (`start_in_place`, `entry_path`), and these are still unpacked:
   next start the archive's file is read again, and the next Play deletes the changed copy ("The old copies" below);
 - names the device refuses, an archive that cannot be opened a second time, and the launcher's own small cache.
 
-One line at load says how many archives and files (`[mods] read in place: ...`), and one more for each archive that is not, or
-that has stored files the device refuses (their number and the first name), with the reason. Prepare plans only what is unpacked and says how many are not (`(<n> more read in place)`); with
-nothing to unpack its line ends in `nothing to unpack: no size read, no folder listed`. Copies an earlier version made
-are not used any more (`ff7_mods_copy_unused`), and Play deletes them; an earlier version put back unpacks them again.
+One line at load says how many archives and files (`[mods] read in place: ...`), and one more for each archive that is not,
+or that has stored files the device refuses (their number and the first name), with the reason. Prepare plans only what is
+unpacked and says how many are not (`(<n> more read in place)`); with nothing to unpack its line ends in `nothing to unpack:
+no size read, no folder listed`. Copies an earlier version made are not used any more (`ff7_mods_copy_unused`), and Play
+deletes them; an earlier version put back unpacks them again.
 
 **The old copies** (`CacheRefresh::remove_unused_copies`). Up to 0.2.1 every file of an `.iro` was unpacked, so after the update most of the mod
 cache is dead weight (about 12 GB and 48,000 files for 15 mods). Play deletes it after Prepare, with the mods still loaded, paced and at the
@@ -1406,23 +1407,24 @@ only while a folder is not done). Not with `FF7_MODS_DIRECT=0`, no mod on, "Clea
 - `env.txt` is read at each start, by the launcher and by the game. Play reads `FF7_MODS_DIRECT` from it again, so a line changed while the launcher is open
   counts for Prepare and this delete as it does for the game.
 
-**Save states** (`files_ok` and `apply` in `src/host/ff7_savestate.c`; docs/SAVESTATES.md, "Loading"). A state names the files that
-the game's own `CreateFileA` has open by their host path, so one saved with a mod's file open holds `iro:/...` or a path in `modcache/`. The load
-asks `ff7_mods_path_now` for what opens that file now: a state loads with `FF7_MODS_DIRECT` changed since, and with its copies deleted.
-The check asks first, so a missing copy is unpacked before anything of the running game is touched. An `iro:` file whose mod is off,
-removed or without that file refuses the state: "it uses a file of the mod "<archive>", which is off, gone or changed (or the SD card is full)";
-with "..., whose path is too long as a copy on the SD card" when that is why (a state holds a path in 512 bytes; only where the file has to be a
-copy now, as with `FF7_MODS_DIRECT=0`).
-A state that names a copy is not refused for that: it opens the copy if it is still there, as in 0.2.1. In an archive replaced by another
-version the place in the file stays as saved; past the file's end the game reads nothing. FFNx's list of its open files has the game's
-names, not the mods', so it needed no change. Tests: `ff7_savestate_files_test` (`tests/headless/`, the `savestate_files` step of
-`nx_check --full`): it saves and loads over new processes, with the device's operations behind the Mac's `fopen`.
+**Save states** (`files_ok` and `apply` in `src/host/ff7_savestate.c`; docs/SAVESTATES.md, "Loading"). A state names the
+files that the game's own `CreateFileA` has open by their host path, so one saved with a mod's file open holds `iro:/...` or
+a path in `modcache/`. The load asks `ff7_mods_path_now` for what opens that file now: a state loads with `FF7_MODS_DIRECT`
+changed since, and with its copies deleted. The check asks first, so a missing copy is unpacked before anything of the
+running game is touched. An `iro:` file whose mod is off, removed or without that file refuses the state: "it uses a file of
+the mod "<archive>", which is off, gone or changed (or the SD card is full)"; with "..., whose path is too long as a copy on
+the SD card" when that is why (a state holds a path in 512 bytes; only where the file has to be a copy now, as with
+`FF7_MODS_DIRECT=0`). A state that names a copy is not refused for that: it opens the copy if it is still there, as in 0.2.1.
+In an archive replaced by another version the place in the file stays as saved; past the file's end the game reads nothing.
+FFNx's list of its open files has the game's names, not the mods', so it needed no change. Tests: `ff7_savestate_files_test`
+(`tests/headless/`, the `savestate_files` step of `nx_check --full`): it saves and loads over new processes, with the
+device's operations behind the Mac's `fopen`.
 
 A file read in place has the archive's date less its place in the archive's list, in seconds: FFNx keeps decoded pictures by
 name, size and date, and a Conditional folder can put another file of the same size under one name.
 
-**The numbers.** Measured before the change by a test program on the tester's Switch 1 and card (14 archives, 34 s, up to some hundred
-files of each; no file differed from its archive's entry). Average for one small file, opened, read and closed:
+**The numbers.** Measured before the change by a test program on the tester's Switch 1 and card (14 archives, 34 s, up to
+some hundred files of each; no file differed from its archive's entry). Average for one small file, opened, read and closed:
 
 | Mod | Size | Its copy, as the game reads it | From the archive, one read | From the archive, 64 KB a read |
 |---|---|---|---|---|
@@ -1433,16 +1435,19 @@ files of each; no file differed from its archive's entry). Average for one small
 | SYW Unified Spells | 330 KB | 9.3 ms | 6.1 ms | 10.2 ms |
 | Avalanche Arisen Battle Scenes | 350-370 KB | 9.8 ms | 6.1 ms | 10.1 ms |
 
-For the smallest files the gain is mostly the open, which takes 7.5 of the copy's 10.5 ms in the folder with thousands of files. In 64 KB pieces a
-file of some hundred KB gains nothing, so the device fetches an entry of up to 1 MB whole at its first read. The columns are different samples of a
-mod's files: small differences between them mean nothing. **No console has run the finished device yet:** what a load gains is still to be measured, with
-`FF7_PERF=1` and two runs of the same places, `FF7_MODS_DIRECT=0` and `1`. (The run with `0` unpacks the mods again; the next Play with `1` deletes those copies.) What to compare:
+For the smallest files the gain is mostly the open, which takes 7.5 of the copy's 10.5 ms in the folder with thousands of
+files. In 64 KB pieces a file of some hundred KB gains nothing, so the device fetches an entry of up to 1 MB whole at its
+first read. The columns are different samples of a mod's files: small differences between them mean nothing. **No console has
+run the finished device yet:** what a load gains is still to be measured, with `FF7_PERF=1` and two runs of the same places,
+`FF7_MODS_DIRECT=0` and `1`. (The run with `0` unpacks the mods again; the next Play with `1` deletes those copies.) What to
+compare:
 
-- `io open ... reads ...` in the frame log's window lines and `fopen`, `reads` in the hitch lines: the game thread's own calls, with the wait
-  for the card, for a copy and a file in place alike. This is the fair comparison.
-- The card line: a copy's calls are among a thread's calls. A file in place is only in `mods in place`: its opens (none asks the card), and the device's
-  requests, bytes and time, added up over the threads. So no read is in the card line twice, but the two parts are not the same measure:
-  one counts calls, the other requests. What the game thread waited for of the time in `mods in place` is in its `reads` too: do not add them.
+- `io open ... reads ...` in the frame log's window lines and `fopen`, `reads` in the hitch lines: the game thread's own
+  calls, with the wait for the card, for a copy and a file in place alike. This is the fair comparison.
+- The card line: a copy's calls are among a thread's calls. A file in place is only in `mods in place`: its opens (none asks
+  the card), and the device's requests, bytes and time, added up over the threads. So no read is in the card line twice, but
+  the two parts are not the same measure: one counts calls, the other requests. What the game thread waited for of the time
+  in `mods in place` is in its `reads` too: do not add them.
 - The files named in the hitch lines: `iro:/<mod>/<file>` in place, `modcache/<mod>/<file>` a copy.
 
 #### The mod cache's size in Settings, and the other walks (final review, fix E)
@@ -1562,10 +1567,11 @@ still open for the stops themselves:
 
 - **Published** 2026-12-26 as `nx-v0.2.1` (annotated, on 9d54698), no candidate: upstream's changes 2.0.40 to 2.0.74 (`docs/UPSTREAM_SYNC.md`). The console test: `docs/NX_CONSOLE_QUEUE.md`.
 - **What went wrong on the way:**
-  - The first console build crashed at Play on both tries. The launcher (`TOML_EXCEPTIONS 0`) and FFNx (exceptions on) both compile toml++, its class `utf8_reader` has another vtable in each, and the linker
-    kept one for both. `game_install.cpp` now gives its copy a namespace of its own. Any header-only library built with two sets of options in one program can do this. Since 0.2.2 no kit is made of such a program:
-    `tools/nx/make_runtime_block.py` compares the sizes of each class's vtable over the objects of its link (`tools/nx/vtable_sizes.py`; a class whose data members
-    alone differ is not found).
+  - The first console build crashed at Play on both tries. The launcher (`TOML_EXCEPTIONS 0`) and FFNx (exceptions on) both
+    compile toml++, its class `utf8_reader` has another vtable in each, and the linker kept one for both. `game_install.cpp`
+    now gives its copy a namespace of its own. Any header-only library built with two sets of options in one program can do
+    this. Since 0.2.2 no kit is made of such a program: `tools/nx/make_runtime_block.py` compares the sizes of each class's
+    vtable over the objects of its link (`tools/nx/vtable_sizes.py`; a class whose data members alone differ is not found).
   - `test_mods` failed once in `nx_check.sh --full`: on a Mac whose 1 ms sleeps last 70 to 110 ms, 300 ms held only two of the pause test's three pauses. The test now waits for the third.
   - GitHub had no free Mac again: six reruns (`gh run rerun <run> --failed`), five for the package job and one for the signing job.
 

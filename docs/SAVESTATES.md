@@ -139,10 +139,12 @@ Scripts and tests:
   loaded now have it, else "it uses a file of the mod "<mod>", which is off, gone or changed (or
   the SD card is full)" (or "whose path is too long as a copy on the SD card"). Either name opens
   what the mods give for that file now: its archive, or its copy, which the check unpacks if it is
-  missing; with neither, a copy's own path is tried. FFNx's list never holds such a name: it has the game's, which FFNx's reopen maps anew. No
-  `..`, and no `:` but a drive letter or a device prefix such as `sdmc:/` (`C:\FF7\sdmc:\x` would name the SD card). The guest working directory
-  (`R_CWD`) passes the same check. The mapping itself never turns a guest path into a device path:
-  a part holding `:` makes it open nothing (`[path] refused: ...`), for the game's own opens too.
+  missing; with neither, a copy's own path is tried. FFNx's list never holds such a name: it
+  has the game's, which FFNx's reopen maps anew. No `..`, and no `:` but a drive letter or a
+  device prefix such as `sdmc:/` (`C:\FF7\sdmc:\x` would name the SD card). The guest working
+  directory (`R_CWD`) passes the same check. The mapping itself never turns a guest path into a
+  device path: a part holding `:` makes it open nothing (`[path] refused: ...`), for the game's
+  own opens too.
   A refusal says `[savestate] refused: <record> <reason>`. These checks catch damage, not
   malice (see the trust note under Files); only then are the state's guest ranges
   committed (`commit_ranges`) and the state applied. The save or load runs on a thread that
