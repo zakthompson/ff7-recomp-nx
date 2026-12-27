@@ -31,8 +31,8 @@ the same app lets you install mods from the 7th Heaven catalogs, change settings
   | macOS 14 or later (Apple silicon) | `ff7-recomp-nx-<version>-macos-arm64.zip` | tested |
   | Linux x64 (Ubuntu 22.04 or newer) | `ff7-recomp-nx-<version>-linux-x64.zip` | **untested** |
 
-- **Space on the SD card:** about 3 GB for the game, plus your mods. On Switch 1, leave plenty of extra
-  room: unpacked mods can take up more space than the mods themselves.
+- **Space on the SD card:** about 3 GB for the game, plus your mods. On Switch 1, leave extra
+  room: mods with compressed files are unpacked, and that can take up more space than the mods themselves.
 - **Space on your PC:** several GB.
 
 There's nothing else to install.
@@ -71,10 +71,10 @@ settings stay.
 
 Install mods from **Get mods**, then turn them on, order them and set their options in **Mods**.
 
-**On Switch 1, mods are unpacked once before you play.** This avoids stutter from loading them during the game. The
-first time can take an hour or more with large mods, so keep the console charging. After that, only new or changed mods
-are unpacked. You can press B to skip it: the game starts, and the rest is unpacked as you play or the next time you
-press Play.
+**On Switch 1, mods with compressed files are unpacked once before you play.** This avoids stutter from loading them
+during the game. The first time can take an hour or more with large mods, so keep the console charging. After that, only
+new or changed ones are unpacked. You can press B to skip it: the game starts, and the rest is unpacked as you play or
+the next time you press Play. Other mods need no unpacking.
 
 ## Switch 1
 

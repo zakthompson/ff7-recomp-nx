@@ -3,4 +3,12 @@
 What the next release carries, for its notes (`docs/RELEASING.md`, "The release", step 4). The notes are for players: short, and without
 technical detail or figures. Empty this list after the release.
 
-Nothing yet (0.2.1 was released on 2026-12-26).
+## 0.2.2
+
+New:
+- **Faster loads with mods.** Most mod files are now read straight from the mod itself instead of from an unpacked copy.
+- **Mods need less room on the SD card.** Only mods with compressed files are still unpacked.
+
+Good to know:
+- The first time you press Play after this update, the old unpacked copies are removed. This happens once and can take a while. Press B to skip it: the game starts, and the rest is removed the next time you press Play.
+- Save states made with 0.2.1 do not load in 0.2.2; make them again. Normal saves are not affected.
