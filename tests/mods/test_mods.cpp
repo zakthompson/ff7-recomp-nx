@@ -21,6 +21,7 @@
 #include "guest_mem.h"
 #include "write_iro.hpp"
 #include <algorithm>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -882,6 +883,66 @@ static void test_prepare_keeps_free_space(const std::string &dir) {
     prepare_logged(sd + "/prep4.log", o, r, &rc);
     CHECK(rc == 0 && r.wiped == 1 && r.extracted == 1 && !r.space_stop);
     ff7_mods_test_free_bytes(nullptr);
+    ff7_mods_load(nullptr, nullptr);
+    fs::remove_all(sd);
+}
+
+// Between two asks the clusters of at most 16 files (kNearFiles) are taken unseen, the file in flight at the first ask among them.
+// One worker is held with its file in flight and nothing of it on the card: its write fails (a folder has the .part's name), and
+// the probe, asked for that failure outside the queue's lock, answers only after the other worker's second ask.
+struct HeldCard { std::mutex m; std::condition_variable cv; std::vector<long long> at_ask; bool held, timed_out; };
+static HeldCard g_held;
+static thread_local int t_held_polls = -1;   // the entries this worker has begun, and the stored ones it copied; -1: before the run
+static long long held_free(const char *) {
+    std::unique_lock<std::mutex> l(g_held.m);
+    const long long files = (g_card.size - card_free("")) / g_card.cluster - 1;   // (less the mod's stamp)
+    if (g_held.at_ask.empty()) t_held_polls = 0;                                  // the first ask: the caller's, before any worker
+    else if (t_held_polls == 1 && !g_held.held) {                                 // the first entry of all, and it was not copied
+        g_held.held = true;
+        g_held.timed_out = !g_held.cv.wait_for(l, std::chrono::seconds(60), [] { return g_held.at_ask.size() >= 3; });
+        return card_free("");
+    }
+    g_held.at_ask.push_back(files);
+    g_held.cv.notify_all();
+    return card_free("");
+}
+static void test_prepare_counts_files_in_flight(const std::string &dir) {
+    namespace fs = std::filesystem;
+    const std::string sd = dir + "/held", cache = sd + "/modcache", prof = sd + "/mods/profile.xml";
+    fs::remove_all(sd);
+    mkdir_p(sd + "/mods");
+    std::vector<IroEntry> es;
+    for (int i = 0; i < 100; i++) es.push_back({ "n" + std::to_string(i) + ".bin", 0, std::string(100, 'x') });
+    write_iro(sd + "/mods/many.iro", es);
+    write_profile(prof, "many.iro");
+    CHECK(load_logged(sd + "/load.log", prof, cache) == 0);
+    std::string first;
+    for (const PlanRow &r : prepare_plan()) if (first.empty()) first = r.entry;
+    mkdir_p(cache + "/many.iro/" + first + ".part");
+    setenv_("FF7_PREPARE_THREADS", "2");
+    setenv_("FF7_PREPARE_PACE", "0");                                            // (the held worker is inside a paced operation)
+    const long long MB = 1 << 20;
+    ff7_mods_prepare_opts o = prep_opts(1ull << 40);
+    o.reserve_bytes = 300 * MB;
+    o.cancelled = [](void *) { if (t_held_polls >= 0) t_held_polls++; return 0; };
+    g_card = { cache, 340 * MB, 128 * 1024, 0 };                                 // near the reserve, with room for all of them
+    g_held.at_ask.clear();
+    g_held.held = g_held.timed_out = false;
+    ff7_mods_test_free_bytes(held_free);
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    prepare_logged(sd + "/prep.log", o, r, &rc);
+    ff7_mods_test_free_bytes(nullptr);
+    setenv_("FF7_PREPARE_PACE", "");
+    setenv_("FF7_PREPARE_THREADS", "");
+    t_held_polls = -1;
+    CHECK(rc == 0 && r.failed == 1 && r.extracted == 99 && !r.space_stop);
+    CHECK(g_held.held && !g_held.timed_out && g_held.at_ask.size() >= 3);
+    if (g_held.at_ask.size() >= 3) {
+        const long long a = g_held.at_ask[1], b = g_held.at_ask[2];
+        std::printf("held: %lld and %lld files at the asks\n", a, b);
+        CHECK(a == 15 && b - a + 1 == 16);                                       // 16 started, one of them the held one; then 15 more
+    }
     ff7_mods_load(nullptr, nullptr);
     fs::remove_all(sd);
 }
@@ -3098,6 +3159,7 @@ int main(int argc, char **argv) {
     test_prepare_plan_refusals(dir);
     test_prepare_unreadable(dir);
     test_prepare_keeps_free_space(dir);
+    test_prepare_counts_files_in_flight(dir);
     test_prepare_refused_names(dir);
     test_prepare_wipe_stops(dir);
     test_prepare_wipe_in_place(dir);
