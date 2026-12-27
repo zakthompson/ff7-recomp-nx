@@ -33,7 +33,8 @@ namespace ff7mods {
 namespace {
 constexpr size_t kPrefixLen = sizeof kIroPrefix - 1;
 constexpr uint64_t kWhole = 1u << 20;     // an entry up to this is fetched whole at its first read
-constexpr uint64_t kPiece = 256 * 1024;   // a larger one: the least asked for at a time (64 KB pieces were as slow as files)
+constexpr uint64_t kPiece = 256 * 1024;   // a larger one, read on: the least asked for at a time (64 KB pieces were as slow as files)
+constexpr uint64_t kFirst = 64 * 1024;    // at a new place (the first read, or after a seek): what a jump costs in a file of its own
 
 std::atomic<uint64_t> g_opens, g_reads, g_bytes, g_ns;
 #if !defined(__SWITCH__)
@@ -191,18 +192,20 @@ struct IroFile {
     // FILE lock covers. Never held for another file's.
     std::mutex lock;
     int64_t pos = 0;
+    int64_t read_to = -1;   // where the last read ended; -1: none did. One that starts elsewhere has jumped
     // [mem_at, mem_at + mem_n) of the entry: all of an entry up to kWhole, else the last piece read
     uint8_t *mem = nullptr;
     uint64_t mem_at = 0;
     size_t mem_n = 0;
     ~IroFile() { std::free(mem); }
 
-    int fill() {
+    // least: what is asked for at pos, of an entry over kWhole (at most kPiece)
+    int fill(uint64_t least) {
         const bool whole = w.length <= kWhole;
         const size_t room = whole ? w.length : (size_t)kPiece;
         if (!mem && !(mem = static_cast<uint8_t *>(std::malloc(room)))) return ENOMEM;
         const uint64_t at = whole ? 0 : (uint64_t)pos;
-        const size_t n = (size_t)std::min<uint64_t>(room, w.length - at);
+        const size_t n = (size_t)std::min<uint64_t>(whole ? room : least, w.length - at);
         mem_n = 0;
         if (const int e = a->card.read(w.offset + at, mem, n)) return e;
         mem_at = at;
@@ -230,6 +233,7 @@ ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err) {
     n = (uint64_t)f->pos >= len ? 0 : (size_t)std::min<uint64_t>(n, len - (uint64_t)f->pos);
     uint8_t *out = static_cast<uint8_t *>(buf);
     size_t done = 0;
+    const bool goes_on = f->pos == f->read_to;
     bool refused = false;   // the card cannot write to the caller's buffer
     while (done < n) {
         const uint64_t at = (uint64_t)f->pos;
@@ -242,7 +246,7 @@ ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err) {
             bool direct = len > kWhole && left >= kPiece && !refused;
             int e = 0;
             if (!direct) {
-                e = f->fill();
+                e = f->fill(goes_on ? kPiece : std::clamp<uint64_t>(left, kFirst, kPiece));
                 direct = e == ENOMEM && !refused;   // no memory for a buffer: a small request rather than none
             }
             if (direct) {
@@ -258,6 +262,7 @@ ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err) {
         }
         done += got;
         f->pos += (int64_t)got;
+        f->read_to = f->pos;
     }
     return (ssize_t)done;
 }

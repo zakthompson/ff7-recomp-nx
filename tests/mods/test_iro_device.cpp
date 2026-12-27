@@ -1,5 +1,6 @@
 // test_iro_device.cpp - src/mods/iro_device.cpp on the host: the device's operations driven directly, on archives this
 // test writes itself. usage: test_iro_device <an empty dir> [threads]   (threads: only the threaded part, for TSan)
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -295,14 +296,14 @@ static void test_requests() {
     }
     const uint64_t at = offset_of("movies\\big.bin");
     const std::string &big = data_of("movies\\big.bin");
-    {   // a larger one in small pieces: 256 KB a request, the last one what is left
+    {   // a larger one in small pieces: 64 KB, then 256 KB a request, the last one what is left
         IroFile *f = open_ok("iro:/mod.iro/movies/big.bin");
         if (!f) return;
         g_req.clear();
         CHECK(rest(f, 32 * KB) == big);
         CHECK(g_req.size() == 13);
         for (size_t i = 0; i < g_req.size(); i++)
-            CHECK(g_req[i].off == at + i * 256 * KB && g_req[i].n == (i < 12 ? 256 * KB : 777));
+            CHECK(g_req[i].off == at + (i ? i * 256 - 192 : 0) * KB && g_req[i].n == (!i ? 64 * KB : i < 12 ? 256 * KB : 192 * KB + 777));
         iro_file_close(f);
     }
     {   // a large read: straight into the caller's buffer, in one request, after what memory holds
@@ -324,7 +325,7 @@ static void test_requests() {
         // no memory for the device's own: straight into the caller's
         iro_file_seek(f, 2 * MB, SEEK_SET, &err);
         g_req.clear();
-        g_err = ENOMEM; g_err_n = 256 * KB;
+        g_err = ENOMEM; g_err_n = 64 * KB;
         CHECK(iro_file_read(f, buf.data(), 1000, &err) == 1000 && !std::memcmp(buf.data(), big.data() + 2 * MB, 1000));
         CHECK(g_req.size() == 2 && g_req[1].buf == buf.data() && g_req[1].n == 1000);
         // both refused: an error, not a loop
@@ -347,12 +348,97 @@ static void test_requests() {
         if (!f) return;
         CHECK(iro_file_read(f, buf.data(), 10, &err) == 10);
         g_err = EIO;
-        CHECK(iro_file_read(f, buf.data(), 1 * MB, &err) == (ssize_t)(256 * KB - 10) && !std::memcmp(buf.data(), big.data() + 10, 256 * KB - 10));
+        CHECK(iro_file_read(f, buf.data(), 1 * MB, &err) == (ssize_t)(64 * KB - 10) && !std::memcmp(buf.data(), big.data() + 10, 64 * KB - 10));
         err = 0;
         CHECK(iro_file_read(f, buf.data(), 1 * MB, &err) == -1 && err == EIO);
         g_err = 0;
         iro_file_close(f);
     }
+}
+
+// What jumps in a large entry cost. stdio asks for 64 KB after each of them; from a file of its own (0.2.1) every such call was
+// one request to the card with its bytes, and the device may not cost more, in neither.
+static void test_jumps() {
+    const char *path = "iro:/mod.iro/movies/big.bin";
+    const uint64_t at = offset_of("movies\\big.bin");
+    const std::string &big = data_of("movies\\big.bin");
+    const size_t len = big.size();
+    std::string buf(1 * MB, 0);
+    size_t calls = 0, asked = 0;   // 0.2.1's requests and bytes
+    IroFile *f = nullptr;
+    auto start = [&] { f = open_ok(path); g_req.clear(); calls = asked = 0; return f != nullptr; };
+    auto go_on = [&](size_t from, size_t n) {
+        int err = 0;
+        const size_t want = std::min(n, len - from);
+        CHECK(iro_file_read(f, buf.data(), n, &err) == (ssize_t)want && !std::memcmp(buf.data(), big.data() + from, want));
+        calls++;
+        asked += want;
+    };
+    auto jump = [&](size_t to, size_t n = 64 * KB) {
+        int err = 0;
+        CHECK(iro_file_seek(f, (int64_t)to, SEEK_SET, &err) == (int64_t)to);
+        go_on(to, n);
+    };
+    auto fetched = [] { size_t n = 0; for (const Request &r : g_req) n += r.n; return n; };
+
+    if (!start()) return;   // small files at scattered places, as in a whole .lgp
+    uint32_t x = 1;
+    for (int i = 0; i < 300; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        jump(x % len);
+        CHECK(g_req.size() <= calls && fetched() <= asked);
+    }
+    CHECK(g_req.size() > 200);   // (they were scattered)
+    iro_file_close(f);
+
+    if (!start()) return;   // near the last piece: on in it, back in it, to its very end, just past it, just before it
+    for (size_t to : { 1000 * KB, 1020 * KB, 1010 * KB, 1084 * KB, 1149 * KB, 1100 * KB, 1090 * KB }) {
+        jump(to);
+        CHECK(g_req.size() <= calls && fetched() <= asked);
+    }
+    iro_file_close(f);
+
+    if (!start()) return;   // an ogg's open: its start, its end, its start again
+    go_on(0, 64 * KB);
+    jump(len - 64 * KB);
+    jump(0);
+    jump(32 * KB);
+    CHECK(g_req.size() == 4 && fetched() == 256 * KB);
+    // and then played: from the third call after the jump on, in large pieces
+    go_on(96 * KB, 64 * KB);
+    CHECK(g_req.size() == 5 && g_req[4].off == at + 128 * KB && g_req[4].n == 256 * KB);
+    iro_file_close(f);
+
+    if (!start()) return;
+    jump(2 * MB, 10);         // less than 64 KB asked for: 64 KB, and what follows comes from memory
+    go_on(2 * MB + 10, 20 * KB);
+    CHECK(g_req.size() == 1 && g_req[0].off == at + 2 * MB && g_req[0].n == 64 * KB);
+    jump(1 * MB, 100 * KB);   // more: all of it in one
+    CHECK(g_req.size() == 2 && g_req[1].off == at + 1 * MB && g_req[1].n == 100 * KB);
+    jump(len - 1000);         // near the end: what is there
+    CHECK(g_req.size() == 3 && g_req[2].off == at + len - 1000 && g_req[2].n == 1000);
+    iro_file_close(f);
+
+    if (!start()) return;   // a first read that failed is a first read again
+    int err = 0;
+    g_err = EIO;
+    CHECK(iro_file_read(f, buf.data(), 10, &err) == -1 && err == EIO);
+    g_err = 0;
+    go_on(0, 10);
+    CHECK(g_req.size() == 2 && g_req[1].n == 64 * KB);
+    iro_file_close(f);
+
+    if (!start()) return;   // two threads that read on through one open file: one run of reads, as from one thread
+    std::vector<std::thread> ts;
+    for (int t = 0; t < 2; t++) ts.emplace_back([f] {
+        std::string b(32 * KB, 0);
+        int e = 0;
+        while (iro_file_read(f, b.data(), b.size(), &e) > 0) {}
+        CHECK(!e);
+    });
+    for (std::thread &t : ts) t.join();
+    CHECK(g_req.size() == 13 && fetched() == len);
+    iro_file_close(f);
 }
 
 static void test_cut() {
@@ -551,6 +637,7 @@ int main(int argc, char **argv) {
         test_seek();
         test_stat();
         test_requests();
+        test_jumps();
         test_cut();   // it clears
         test_long_names();
         CHECK(add("mod.iro", path));
