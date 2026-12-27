@@ -892,12 +892,12 @@ static void test_prepare_keeps_free_space(const std::string &dir) {
 // the probe, asked for that failure outside the queue's lock, answers only after the other worker's second ask.
 struct HeldCard { std::mutex m; std::condition_variable cv; std::vector<long long> at_ask; bool held, timed_out; };
 static HeldCard g_held;
-static thread_local int t_held_polls = -1;   // the entries this worker has begun, and the stored ones it copied; -1: before the run
+static thread_local int t_held_polls = 0;    // of this thread, in the run: the entries it has begun, and the stored ones it copied
 static long long held_free(const char *) {
     std::unique_lock<std::mutex> l(g_held.m);
     const long long files = (g_card.size - card_free("")) / g_card.cluster - 1;   // (less the mod's stamp)
     if (g_held.at_ask.empty()) t_held_polls = 0;                                  // the first ask: the caller's, before any worker
-    else if (t_held_polls == 1 && !g_held.held) {                                 // the first entry of all, and it was not copied
+    else if (t_held_polls == 1 && !g_held.held) {   // one entry begun and not copied: the first of all, whichever worker has it
         g_held.held = true;
         g_held.timed_out = !g_held.cv.wait_for(l, std::chrono::seconds(60), [] { return g_held.at_ask.size() >= 3; });
         return card_free("");
@@ -924,7 +924,7 @@ static void test_prepare_counts_files_in_flight(const std::string &dir) {
     const long long MB = 1 << 20;
     ff7_mods_prepare_opts o = prep_opts(1ull << 40);
     o.reserve_bytes = 300 * MB;
-    o.cancelled = [](void *) { if (t_held_polls >= 0) t_held_polls++; return 0; };
+    o.cancelled = [](void *) { t_held_polls++; return 0; };
     g_card = { cache, 340 * MB, 128 * 1024, 0 };                                 // near the reserve, with room for all of them
     g_held.at_ask.clear();
     g_held.held = g_held.timed_out = false;
@@ -935,7 +935,6 @@ static void test_prepare_counts_files_in_flight(const std::string &dir) {
     ff7_mods_test_free_bytes(nullptr);
     setenv_("FF7_PREPARE_PACE", "");
     setenv_("FF7_PREPARE_THREADS", "");
-    t_held_polls = -1;
     CHECK(rc == 0 && r.failed == 1 && r.extracted == 99 && !r.space_stop);
     CHECK(g_held.held && !g_held.timed_out && g_held.at_ask.size() >= 3);
     if (g_held.at_ask.size() >= 3) {
