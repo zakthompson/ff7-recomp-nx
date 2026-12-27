@@ -22,7 +22,8 @@
 #   --full            fast, then the shaders (tools/compile_shaders.sh into build/shaders, after
 #                     tools/build_shaderc.sh when shaderc is not built yet, then tests/nx/test_shaders.sh: the
 #                     game NRO's stage step and the FFNx runs read them), tools/build_headless_mac.sh,
-#                     tools/run_headless_mac.sh --all-bases, tools/interp_difftest.sh 6000 4,
+#                     tools/run_headless_mac.sh --all-bases, savestate_files: that build's ff7_savestate_files_test (save
+#                     states with a mod's file open), tools/interp_difftest.sh 6000 4,
 #                     tools/nx/build_switch2.sh --core,
 #                     tools/nx/build_switch2.sh --bringup (the bring-up NRO: bgfx Vulkan on OunceVK),
 #                     tools/nx/build_switch2.sh --game (the game NRO), tools/nx/build_switch1.sh --core (the Switch 1
@@ -206,8 +207,11 @@ if [ "$TIER" = full ]; then
   step shaders bash -c '[ -x external/bgfx/.build/osx-arm64/bin/shadercRelease ] || bash tools/build_shaderc.sh
                         bash tools/compile_shaders.sh && bash tests/nx/test_shaders.sh'
   step build_headless_mac bash tools/build_headless_mac.sh
-  if passed build_headless_mac; then step run_headless_mac_all_bases bash tools/run_headless_mac.sh --all-bases
-  else skip run_headless_mac_all_bases "build_headless_mac failed"; fi
+  if passed build_headless_mac; then
+    step run_headless_mac_all_bases bash tools/run_headless_mac.sh --all-bases
+    # 0.2.2: states with a mod's file open, read from its .iro in place or as its copy, over new processes
+    step savestate_files "$ROOT/build/headless-mac/ff7_savestate_files_test" "$ROOT/game"
+  else skip run_headless_mac_all_bases "build_headless_mac failed"; skip savestate_files "build_headless_mac failed"; fi
   step interp_difftest bash tools/interp_difftest.sh 6000 4
   # M3 Task 8: FFmpeg n9.0.2 for libounce, built once when missing (the game NRO below links it: FFNx movies)
   step ffmpeg_switch2  bash -c '[ -f build/ffmpeg-switch2/lib/libavcodec.a ] || bash tools/build_ffmpeg_switch2.sh'

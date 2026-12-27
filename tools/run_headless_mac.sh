@@ -586,7 +586,7 @@ check_m3() {
   if [ "$M3" = savestate ]; then   # M3-R19: a state with an unknown shim key is refused, nothing committed
     grep -qF '[m3-test] savestate_unknown_shim_key_refused passed' "$LOG" || why+=("savestate_unknown_shim_key_refused did not pass")
     grep -qF '[m3-test] savestate_camera_refused passed' "$LOG" || why+=("savestate_camera_refused did not pass")
-    for t in outside device mode long_path; do
+    for t in outside device iro mode long_path; do
       grep -qF "[m3-test] savestate_ffnx_files_${t}_refused passed" "$LOG" || why+=("savestate_ffnx_files_${t}_refused did not pass")
     done
     grep -qF '[savestate] refused: ffnx-files names a path outside the game and save-state folders' "$LOG" || why+=("no ffnx-files refusal line")

@@ -134,8 +134,13 @@ Scripts and tests:
   under `mods/` or `modcache/` beside `game/` (M3-R26/R28: the HLE records the host path after mod
   redirection, so a state saved while a modded file is open names `<files>/mods/<mod>/...`, or
   `<files>/modcache/<mod>/...` for an `.iro` archive's extracted entry; writable modes stay
-  limited to the game folder and `savestates/`). No `..`, and no `:` but a drive letter or a device
-  prefix such as `sdmc:/` (`C:\FF7\sdmc:\x` would name the SD card). The guest working directory
+  limited to the game folder and `savestates/`). A mod's file read from its archive in place is
+  named `iro:/<mod>/...` (0.2.2): only to read, only in that plain form, and only when the mods
+  loaded now have it, else "it uses a file of the mod "<mod>", which is off, gone or changed (or
+  the SD card is full)". Either name opens what the mods give for that file now: its archive, or
+  its copy, which the check unpacks if it is missing; with neither, a copy's own path is tried.
+  FFNx's list never holds such a name: it has the game's, which FFNx's reopen maps anew. No
+  `..`, and no `:` but a drive letter or a device prefix such as `sdmc:/` (`C:\FF7\sdmc:\x` would name the SD card). The guest working directory
   (`R_CWD`) passes the same check. The mapping itself never turns a guest path into a device path:
   a part holding `:` makes it open nothing (`[path] refused: ...`), for the game's own opens too.
   A refusal says `[savestate] refused: <record> <reason>`. These checks catch damage, not

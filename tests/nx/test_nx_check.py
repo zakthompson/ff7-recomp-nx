@@ -32,6 +32,10 @@ case "$*" in *--ffnx*)
     printf '#!/bin/bash\\necho "%%s fresh" >> "$CALLS"\\n' $n > "$ROOTDIR/build/headless-mac-ffnx/$n"
     chmod +x "$ROOTDIR/build/headless-mac-ffnx/$n"
   done ;;
+*)
+  mkdir -p "$ROOTDIR/build/headless-mac"
+  printf '#!/bin/bash\\necho "ff7_savestate_files_test fresh" >> "$CALLS"\\n' > "$ROOTDIR/build/headless-mac/ff7_savestate_files_test"
+  chmod +x "$ROOTDIR/build/headless-mac/ff7_savestate_files_test" ;;
 esac
 """ % " ".join(NATIVES)
 PYTHON = """#!/bin/bash
@@ -159,6 +163,13 @@ def test_the_first_field_scripts_run(tree):
         assert calls.count(f"run_headless_mac.sh --m3 {s}") == 1 and result(p, "m3_" + s) == "PASS"
     p, calls = tree("--fast")
     assert not [c for c in calls for s in names if c.endswith("--m3 " + s)]
+
+
+def test_the_save_states_with_mod_files_run_on_their_build(tree):
+    p, calls = tree("--full")
+    assert result(p, "savestate_files") == "PASS" and calls.count("ff7_savestate_files_test fresh") == 1
+    p, calls = tree("--full", failing="build_headless_mac.sh")
+    assert result(p, "savestate_files").startswith("FAIL (not run: build_headless_mac failed")
 
 
 def test_the_world_map_runs_need_a_save_and_say_so(tree):

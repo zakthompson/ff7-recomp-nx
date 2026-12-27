@@ -283,6 +283,9 @@ int ss_ffnx_files_refused() {
                         "ffnx-files: names a path outside the game and save-state folders") < 0) return -1;
     if (ffnx_files_case("savestate_ffnx_files_device_refused", "r+b", "C:\\FF7\\sdmc:\\atmosphere\\x",
                         "ffnx-files: names a path with a device (':') inside") < 0) return -1;
+    // FFNx's list has the names the game gives, never the file a mod puts there (iro:/ or its copy): the mapping finds that anew
+    if (ffnx_files_case("savestate_ffnx_files_iro_refused", "rb", "iro:/a.iro/data/x.bin",
+                        "ffnx-files: names a path outside the game and save-state folders") < 0) return -1;
     if (ffnx_files_case("savestate_ffnx_files_mode_refused", "a", "C:\\FF7\\data\\x.lgp",
                         "ffnx-files: has a mode FFNx does not open files with") < 0) return -1;
     if (ffnx_files_case("savestate_ffnx_files_long_path_refused", "rb", "data/" + std::string(1100, 'x'),

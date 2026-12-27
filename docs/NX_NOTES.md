@@ -1382,6 +1382,16 @@ One line at load says how many archives and files (`[mods] read in place: ...`),
 that has stored files the device refuses (their number and the first name), with the reason. Prepare plans only what is unpacked and says how many are not (`(<n> more read in place)`). Copies an earlier version made
 are not used any more (`ff7_mods_copy_unused`); an earlier version put back uses them again and unpacks what is missing.
 
+**Save states** (`files_ok` and `apply` in `src/host/ff7_savestate.c`; docs/SAVESTATES.md, "Loading"). A state names the files that
+the game's own `CreateFileA` has open by their host path, so one saved with a mod's file open holds `iro:/...` or a path in `modcache/`. The load
+asks `ff7_mods_path_now` for what opens that file now: a state loads with `FF7_MODS_DIRECT` changed since, and with its copies deleted.
+The check asks first, so a missing copy is unpacked before anything of the running game is touched. An `iro:` file whose mod is off,
+removed or without that file refuses the state: "it uses a file of the mod "<archive>", which is off, gone or changed (or the SD card is full)".
+A state that names a copy is not refused for that: it opens the copy if it is still there, as in 0.2.1. In an archive replaced by another
+version the place in the file stays as saved; past the file's end the game reads nothing. FFNx's list of its open files has the game's
+names, not the mods', so it needed no change. Tests: `ff7_savestate_files_test` (`tests/headless/`, the `savestate_files` step of
+`nx_check --full`): it saves and loads over new processes, with the device's operations behind the Mac's `fopen`.
+
 A file read in place has the archive's date less its place in the archive's list, in seconds: FFNx keeps decoded pictures by
 name, size and date, and a Conditional folder can put another file of the same size under one name.
 

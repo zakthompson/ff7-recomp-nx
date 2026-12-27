@@ -44,6 +44,7 @@
 #include "ff7_com.h"
 #include "ff7_paths.h"
 #include "ff7_savestate.h"
+#include "mods.h"
 
 #define SS_MAGIC   "FF7RSS\x1a\x01"
 #define SS_VERSION 3   /* 3: records the graphics settings (R_CONFIG) */
@@ -412,6 +413,19 @@ int ff7_savestate_file_allowed(const char *path, const char *mode, const char **
     if (!ss_in_roots(mapped, ro)) { *why = "a path that maps outside the game and save-state folders"; return 0; }
     return 1;
 }
+/* "iro:/<folder>/<entry>", as the mod overlay names a file it reads from its archive in place (src/mods/iro_device.hpp): two
+ * parts or more, none empty, "." or "..", no backslash and no second ':'. */
+static int ss_iro_path(const char *p) {
+    if (strncmp(p, "iro:/", 5)) return 0;
+    int before = 0;                          /* parts before this one */
+    for (const char *s = p + 5;; s++, before++) {
+        const size_t n = strcspn(s, "/\\:");
+        if (!n || (n <= 2 && s[0] == '.' && s[n - 1] == '.')) return 0;
+        s += n;
+        if (!*s) return before > 0;
+        if (*s != '/') return 0;
+    }
+}
 /* The modes the HLE's CreateFileA opens with (win32hle kernel32_ext.c); a load reopens "wb+" as
  * "rb+", never emptying the file. */
 static int hle_mode_ok(const char *m) { return !strcmp(m, "rb") || !strcmp(m, "rb+") || !strcmp(m, "wb+"); }
@@ -562,7 +576,8 @@ static int capture(buf_t *b) {
 
 /* ---- restore ---------------------------------------------------------------------------- */
 /* Everything this build must accept, before anything is touched. It commits, writes and frees
- * nothing (M3 Task 6): a refused state leaves the running game exactly as it was. */
+ * nothing (M3 Task 6): a refused state leaves the running game exactly as it was. (files_ok may
+ * unpack a mod's file into the mod cache, as any open of it would.) */
 static int g_test_skip_stack;            /* ff7_savestate_test_validate: not at the safe point */
 /* A record whose shape this build cannot apply safely: said, and the state refused. */
 static int refuse_rec(const char *rec, const char *reason, const char **why) {
@@ -581,8 +596,20 @@ static int ranges_ok(const uint8_t *d, uint32_t len) {
     }
     return 1;
 }
+/* The state reads a mod's archive in place, and nothing opens that file now: said by the archive's name. */
+static int refuse_mod(const char *iro, const char **why) {
+    static char msg[256];
+    const int n = (int)strcspn(iro + 5, "/");
+    fprintf(stderr, "[savestate] refused: R_FILES names a mod's file that cannot be opened now (\"%s\")\n", iro);
+    snprintf(msg, sizeof msg, "it uses a file of the mod \"%.*s\", which is off, gone or changed (or the SD card is full)",
+             n < 80 ? n : 80, iro + 5);
+    *why = msg;
+    return -1;
+}
 /* R_FILES: slot, mode[8], position, path length, path; each entry whole, its mode one the HLE
- * opens with, its path under the game or save-state folder. */
+ * opens with, its path under the game or save-state folder, or a mod's file read in place (iro:/, only to read) that the
+ * mods loaded now have. ff7_mods_path_now is asked for a copy's path too: what has to be unpacked for the reopen is unpacked
+ * here, before the load holds the heap's lock. */
 static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
     size_t q = 0;
     while (q < len) {
@@ -598,10 +625,13 @@ static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
         const char *r = NULL;
         memcpy(path, d + q + 24, plen);
         path[plen] = 0;
-        if (!ff7_savestate_file_allowed(path, mode, &r)) {
+        const int ro = ss_mode_readonly(mode), iro = ro && ss_iro_path(path);
+        if (!iro && !ff7_savestate_file_allowed(path, mode, &r)) {
             snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, path);
             return refuse_rec("R_FILES", reason, why);
         }
+        char now[512];
+        if (ro && !ff7_mods_path_now(path, now, sizeof now) && iro) return refuse_mod(path, why);
         q += 24 + (size_t)plen;
     }
     return 0;
@@ -1071,8 +1101,12 @@ static void apply(const uint8_t *p, size_t n) {
                 uint32_t c = plen < sizeof path - 1 ? plen : (uint32_t)sizeof path - 1;
                 memcpy(path, d + q + 24, c);
                 path[c] = 0;
-                if (!hle_file_reopen(slot, path, mode, (long)pos))
-                    fprintf(stderr, "[savestate] could not reopen %s (handle slot %d)\n", path, slot);
+                /* a mod's file: where it is now, in its archive or as its copy; else (its mod is off) the state's own path */
+                char now[512];
+                const char *at_now = ss_mode_readonly(mode) ? ff7_mods_path_now(path, now, sizeof now) : NULL;
+                if (!at_now) at_now = path;
+                if (!hle_file_reopen(slot, at_now, mode, (long)pos))
+                    fprintf(stderr, "[savestate] could not reopen %s (handle slot %d)\n", at_now, slot);
                 if (slot >= 0 && slot < 256) keep[slot] = 1;
                 q += 24 + plen;
             }

@@ -38,3 +38,13 @@ target_compile_options(ff7_field_native_test PRIVATE -O2 -fno-strict-aliasing)
 add_executable(ff7_matrix_native_test test_matrix_native.c)
 target_link_libraries(ff7_matrix_native_test PRIVATE ff7_core)
 target_compile_options(ff7_matrix_native_test PRIVATE -O2 -fno-strict-aliasing)
+
+# Save states with a mod's file open, on the iro: device or as its copy (docs/SAVESTATES.md; nx_check --full's savestate_files
+# step): saved and loaded in one process and in new ones. Without FFNx, whose own records need a running game.
+if(NOT FF7_HEADLESS_FFNX)
+  add_executable(ff7_savestate_files_test test_savestate_files.cpp "${FF7_ROOT}/src/host/ff7_headless_main.c")
+  target_include_directories(ff7_savestate_files_test PRIVATE "${FF7_ROOT}/tests/mods")
+  target_compile_definitions(ff7_savestate_files_test PRIVATE $<$<COMPILE_LANGUAGE:C>:main=headless_main>)
+  target_compile_features(ff7_savestate_files_test PRIVATE cxx_std_20)
+  target_link_libraries(ff7_savestate_files_test PRIVATE ff7_core)
+endif()
