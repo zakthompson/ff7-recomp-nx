@@ -940,6 +940,14 @@ The GPU's time in each pass (`FF7_GPU_PASSES=1` with `FF7_PERF=1`, Switch 1). Ev
 - `post` may hold a wait for a display buffer: the screen's own buffer is bound between the end of the scene and the start of `post`. Not confirmed.
 - The quick menu's held frames count too, and have only `post` and `over`: an open menu lowers the average of `scene`. Leave it closed while measuring.
 
+What the post pass reads (`FFNx.post.frag`, `FFNx.post.ntscj.frag`, made by `tools/ffnx_edit_android.py`). CRT off and the classic look read
+the scene once a pixel, Sharpen adds four, the classic look's curvature one. The styled looks (TV, sharp monitor, soft TV) read six: two lines of three
+cells of a 240-line grid, and nothing else, whatever Sharpen is set to (it never showed in them). Until 0.2.2 they made the plain read, Sharpen's four and the
+NTSC-J table's eight too, and threw them away. They read at level 0: a cell's place jumps from one pixel to the next, which the sampler's
+anisotropic filtering took for a steep slope, so the GPU could take many taps where one is meant, in some of the pixels at a cell's edge.
+`tests/nx/test_post_shader.py` draws the old and the new shaders on the Mac with every setting, counts the reads and compares the pictures. A change
+of the look on purpose goes into `tests/nx/data/post_before` too.
+
 The scene target's format (`FF7_SCENE_FORMAT`). The frame lines then have `| scene rgba16` or `| scene rgb10a2`, before `pass`, and with `alt` a mode's
 windows are kept apart by it: a window in which the turn changed has two lines for the mode. `perf_report.py` sets the two side by side, per GPU clock
 ("scene formats in turns"), and says so when they never ran at the same one: `FF7_BATTLE_CLOCK=1` (above) holds it. It works without `FF7_GPU_PASSES` too, by the `gpu` column and `shown`. With `alt` the target changes at the first clear of

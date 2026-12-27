@@ -18,8 +18,9 @@ SRC = os.path.join(ROOT, 'external', 'FFNx', 'src')
 CRT_FUNCS = """// FF7Recomp (#114): CRT styles 2-4 (FSHDRFlags.z: 1 + crt_style)
 vec3 ff7rCrtFetch(vec2 cell, vec2 res)
 {
-	// one cell of the 240-line grid (a bilinear tap of the frame at its centre), in linear light
-	vec3 c = texture2D(tex_0, (cell + vec2_splat(0.5)) / res).rgb;
+	// one cell of the 240-line grid (a bilinear tap of the frame at its centre), in linear light. Level 0 is said: the
+	// place jumps from cell to cell, which the GPU would take for a steep slope and filter with up to 16 taps
+	vec3 c = texture2DLod(tex_0, (cell + vec2_splat(0.5)) / res, 0.0).rgb;
 	return c * c;
 }
 
@@ -107,7 +108,16 @@ vec3 ff7rSharpen(vec2 uv, vec3 c, float amount)
 }
 
 """
+# The styled CRT filters come before that read: they read their own cells of the frame, and use nothing of it, of
+# Sharpen or of the colour conversions.
 SHARPEN_READ = (
+    '\t// #114: FSHDRFlags.w: 1 curvature, 2 vignette (switches of their own, for every style)\n'
+    '\tfloat crtCurve = mod(FSHDRFlags.w, 2.0);\n'
+    '\tfloat crtVignette = mod(FSHDRFlags.w, 4.0) > 1.5 ? 1.0 : 0.0;\n'
+    '\tif (FSHDRFlags.z > 1.5) {\n'
+    '\t\tgl_FragColor = vec4(ff7rCrtStyled(v_texcoord0.xy, gl_FragCoord.xy, FSHDRFlags.z, crtCurve, crtVignette), 1.0);   // #114\n'
+    '\t\treturn;\n'
+    '\t}\n'
     '\tvec4 color = texture2D(tex_0, v_texcoord0.xy);\n'
     '\t// FF7Recomp (#132): Settings > Display > Sharpen\n'
     '\tfloat ff7rSharp = floor(FSHDRFlags.w / 4.0) / 10.0;\n'
@@ -118,12 +128,8 @@ SHARPEN_READ = (
 CRT_BLOCK = (
     '\t// FF7Recomp: CRT filter (crt_filter): scanlines over the game\'s 240 lines, an\n'
     '\t// aperture-grille mask on the screen\'s pixels, a soft vignette.\n'
-    '\t// #114: FSHDRFlags.w: 1 curvature, 2 vignette (switches of their own, for every style)\n'
-    '\tfloat crtCurve = mod(FSHDRFlags.w, 2.0);\n'
-    '\tfloat crtVignette = mod(FSHDRFlags.w, 4.0) > 1.5 ? 1.0 : 0.0;\n'
-    '\tif (FSHDRFlags.z > 1.5) {\n'
-    '\t\tcolor.rgb = ff7rCrtStyled(v_texcoord0.xy, gl_FragCoord.xy, FSHDRFlags.z, crtCurve, crtVignette);   // #114\n'
-    '\t} else if (FSHDRFlags.z > 0.0) {\n'
+    '\t// The classic style; the others are done with above (#114).\n'
+    '\tif (FSHDRFlags.z > 0.0) {\n'
     '\t\tvec2 cpos = v_texcoord0.xy;\n'
     '\t\tif (crtCurve > 0.5) {\n'
     '\t\t\tcpos = ff7rCrtWarp(cpos, vec2(1.0 / 48.0, 1.0 / 36.0));\n'
