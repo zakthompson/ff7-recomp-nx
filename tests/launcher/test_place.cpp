@@ -8,6 +8,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -937,11 +938,24 @@ struct Gate {   // the free-space seam: its first call blocks until released
     void release() { { std::lock_guard<std::mutex> l(m); released = true; } cv.notify_all(); }
     void wait_entered() { for (int i = 0; i < 3000 && calls.load() == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 };
+bool eventually(const std::function<bool()> &cond) {   // the 30 s are only a way out: a caller that needs cond checks it
+    for (int i = 0; i < 3000 && !cond(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return cond();
+}
 struct Placing {   // dl.place on its own thread
     std::string result, error;
     Transfer t;
+    std::atomic<int> updates{0};   // the running unpack's poller's, one a second
     std::thread th;
+    // t.cancel set, and passed on to the running unpack: the poller looks at it before each update, so before the second
+    // update from now on it has seen it
+    bool cancel_running() {
+        t.cancel = true;
+        const int now = updates;
+        return eventually([&] { return updates >= now + 2; });
+    }
     void start(ModDownloader &dl, const std::string &part, const std::string &base) {
+        t.on_update = [this] { updates++; };
         th = std::thread([&, part, base] {
             try {
                 result = dl.place(part, base + ".7z", base, t);
@@ -962,6 +976,7 @@ TEST(un7z_one_at_a_time) {   // both finish, each with its own bytes
         a.start(dl, part_of(dl, "one.7z", "a"), "One");
         g.wait_entered();
         b.start(dl, part_of(dl, "multi.7z", "b"), "Multi");
+        CHECK(eventually([&] { return is_dir(d.at("downloads/Multi.unpack")); }));
         std::this_thread::sleep_for(std::chrono::milliseconds(200));   // b waits on the lock meanwhile
         CHECK_EQ(g.calls.load(), 1);
         g.release();
@@ -984,9 +999,8 @@ TEST(un7z_cancel_is_its_own) {   // cancelling the running unpack does not cance
         a.start(dl, part_of(dl, "one.7z", "a"), "One");
         g.wait_entered();
         b.start(dl, part_of(dl, "bcj.7z", "b"), "Bcj");
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        a.t.cancel = true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // a's poller passes it on while a is held
+        CHECK(eventually([&] { return is_dir(d.at("downloads/Bcj.unpack")); }));   // b is at the lock, or just before it
+        CHECK(a.cancel_running());                                                 // while a is held
         g.release();
         a.th.join();
         b.th.join();
@@ -1006,7 +1020,7 @@ TEST(un7z_waiting_unpack_cancels) {   // a waiting unpack honours its own cancel
         a.start(dl, part_of(dl, "one.7z", "a"), "One");
         g.wait_entered();
         b.start(dl, part_of(dl, "bcj.7z", "b"), "Bcj");
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(eventually([&] { return is_dir(d.at("downloads/Bcj.unpack")); }));
         b.t.cancel = true;
         b.th.join();   // returns while a still holds the lock
         CHECK_EQ(g.calls.load(), 1);
