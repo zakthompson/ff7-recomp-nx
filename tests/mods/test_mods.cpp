@@ -2538,6 +2538,33 @@ static void test_direct_loads(const std::string &dir) {
     log = caught(f.sd + "/menu.log", [&] { CHECK(ff7_mods_load(f.prof.c_str(), menu.c_str()) == 0); });
     CHECK(where("field/low.bin") == menu + "/low.iro/field/low.bin" && !has(log, "read in place"));
 }
+// Such an open is in the log, as it makes the next Play look through the cache folders again: a line per file, whether its copy can be
+// made or not, and no more than 20 of them and a last one.
+static void test_direct_write_said(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    std::vector<IroEntry> es;
+    for (int i = 0; i < 30; i++) es.push_back({ "many\\f" + std::to_string(i) + ".bin", 0, "x" });
+    write_iro(f.sd + "/mods/low.iro", es);
+    const std::string line = " may be written by the game (opened for writing, or below save/): a copy is unpacked, and the next Play looks "
+                             "through the mod cache's folders again\n", more = "[mods] more files read in place may be written by the game: not named\n";
+    for (int run = 0; run < 2; run++) {                                        // each load anew
+        std::filesystem::remove_all(f.cache);
+        f.load();
+        mkdir_p(f.top + "/notes.bin.part/x");                                  // this one's copy cannot be made
+        std::string log = caught(f.sd + "/said.log", [&] {
+            for (int i = 0; i < 3; i++) { where("field/a.bin"); where("field/a.bin", 0, true); where("notes.bin", 0, true); }
+            where("save/save00.ff7", 0, true);                                 // always copies: nothing to say
+            where("field/z.bin", 0, true);
+        });
+        CHECK(has(log, "[mods] Top.iro: Field\\A.bin" + line) && has(log, "[mods] Top.iro: notes.bin" + line) && count_of(log, line) == 2);
+        log = caught(f.sd + "/said.log", [&] {
+            for (int k = 0; k < 2; k++) for (int i = 0; i < 30; i++) CHECK(where(("many/f" + std::to_string(i) + ".bin").c_str(), 0, true) != "<none>");
+        });
+        CHECK(count_of(log, line) == 18 && has(log, "[mods] low.iro: many\\f17.bin" + line) && count_of(log, more) == 1);
+    }
+}
+
 // The launcher's list of cleared folders (FF7_MODS_CACHE_CLEARED) goes before a copy that may be unused later can be made
 // again, and stays otherwise, the load's prune included. And which folders it is told of.
 static void test_direct_cleared(const std::string &dir) {
@@ -3173,6 +3200,7 @@ int main(int argc, char **argv) {
     test_direct_redirect(dir);
     test_direct_write(dir);
     test_direct_write_fails(dir);
+    test_direct_write_said(dir);
     test_direct_refused(dir);
     test_direct_off(dir);
     test_direct_limit_and_prepare(dir);

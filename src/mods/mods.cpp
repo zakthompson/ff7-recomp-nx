@@ -341,6 +341,7 @@ struct State {
     // options set by other mods' <Compatibility><Setting>s: mod, option name, the value's name
     struct SettingChange { const Mod *mod; std::string option, value; };
     std::vector<SettingChange> setting_changes;
+    std::set<std::string> said_writes;      // the files say_write has named since the load
 } g;
 
 void add_override(const std::string &key, int mod, const std::string &file, const ConditionalFolder *cond) {
@@ -1064,6 +1065,16 @@ void start_in_place() {
                  (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
+// m's entry, read in place until now, is wanted as a file that may be written: said once per file and load, as it is why the next
+// Play looks through the cache folders again. The first 20 files, then one line that there are more. Under g.lock.
+void say_write(const Mod &m, const std::string &entry) {
+    constexpr size_t kNamed = 20;
+    if (g.said_writes.size() > kNamed || !g.said_writes.insert(m.cache_dir + "/" + entry).second) return;
+    if (g.said_writes.size() > kNamed) std::fprintf(stderr, "[mods] more files read in place may be written by the game: not named\n");
+    else std::fprintf(stderr, "[mods] %s: %s may be written by the game (opened for writing, or below save/): a copy is unpacked, and the "
+                              "next Play looks through the mod cache's folders again\n", m.name.c_str(), entry.c_str());
+}
+
 // The path that opens m's entry now: the device's, or its copy's in the cache (made if it is not there; "" when it cannot
 // be). copy: it may be written, so it is the copy, and once that is there, from now on for every open. Under g.lock.
 std::string entry_path(Mod &m, int mi, const std::string &entry, bool copy) {
@@ -1071,7 +1082,10 @@ std::string entry_path(Mod &m, int mi, const std::string &entry, bool copy) {
     const bool in_place = e && m.reads_in_place(*e);
     if (in_place && !copy)
         if (std::string p = iro_device_path(m.cache_dir, e->name); !p.empty()) return p;   // the archive's spelling: one name per file
-    if (in_place) forget_cleared();   // the next run reads the archive's again, whatever the game writes into this one
+    if (in_place) {
+        forget_cleared();   // the next run reads the archive's again, whatever the game writes into this one
+        say_write(m, e->name);
+    }
     std::string p = materialize(m, mi, entry);
     if (in_place && copy && !p.empty()) m.in_place_of(*e) = 0;   // (no copy, a full card: reads go on from the archive)
     return p;
@@ -2221,6 +2235,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     g.map.clear();
     g.order_moves.clear();
     g.setting_changes.clear();
+    g.said_writes.clear();
     g.vars = RuntimeVars();
     g.cache = cache_dir ? cache_dir : "";
     g_cache_stats = g_cache_indexed = 0;
