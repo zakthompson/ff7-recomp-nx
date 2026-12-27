@@ -2242,7 +2242,10 @@ static void test_direct_redirect(const std::string &dir) {
     const DirectFixture f(dir);
     const std::string log = f.load();
     CHECK(has_re(log, "\\[mods\\] read in place: 2 of 3 archive\\(s\\), 7 file\\(s\\) in them \\(FF7_MODS_DIRECT=1, the default\\), [0-9]+ ms\n"));
-    CHECK(count_of(log, "not read in place") == 1);
+    CHECK(count_of(log, "not read in place") == 2);
+    // the names it refuses, not the files that are copies on purpose (saves, settings, markers) nor the compressed one
+    CHECK(has(log, "[mods] Top.iro: 1 stored file(s) not read in place (a name the device does not take, or past the archive's end; the first: "
+                   "\\field\\lead.bin): unpacked into the mod cache\n"));
     CHECK(has(log, "[mods] packed.iro: not read in place (all its files are compressed): its files are unpacked into the mod cache\n"));
     for (const char *rel : { "data/field/a.bin", "DATA/FIELD/A.BIN", "direct/field/a.bin", "field/a.bin" }) CHECK(where(rel) == "iro:/top.iro/Field/A.bin");
     CHECK(bytes_at(where("field/a.bin")) == "stored a" && bytes_at(where("music/m.ogg")) == "music");
@@ -2282,6 +2285,49 @@ static void test_direct_write(const std::string &dir) {
     std::filesystem::remove(copy);                                             // deleted: the mod's file again, as before
     CHECK(where("field/a.bin") == copy && slurp(copy) == "stored a");
     CHECK(where("field/none.bin", 0, true) == "<none>");
+}
+
+// A copy that cannot be made (a full card; here something in its way): that open for writing gets nothing, as before, and
+// reads go on from the device. What is asked for below save/ never comes from it.
+static void test_direct_write_fails(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    f.load();
+    const std::string copy = f.top + "/Field/A.bin", dev = "iro:/top.iro/Field/A.bin";
+    spit(f.top + "/Field", "in the way");
+    CHECK(where("field/a.bin", 0, true) == "<none>");
+    CHECK(where("field/a.bin") == dev && bytes_at(where("field/a.bin")) == "stored a");
+    CHECK(where("field/a.bin", 0, true) == "<none>" && where("field/a.bin") == dev);
+    std::filesystem::remove(f.top + "/Field");
+    CHECK(where("field/a.bin", 0, true) == copy && where("field/a.bin") == copy && ff7_mods_copy_unused(copy.c_str()) == 0);
+    mkdir_p(f.top + "/notes.bin.part/x");
+    CHECK(where("save/notes.bin") == "<none>" && where("save/notes.bin") == "<none>");
+    CHECK(where("notes.bin") == "iro:/top.iro/notes.bin" && where("save/notes.bin") == "<none>");
+    std::filesystem::remove_all(f.top + "/notes.bin.part");
+    CHECK(where("save/notes.bin") == f.top + "/notes.bin" && where("notes.bin") == f.top + "/notes.bin");
+    // with a size limit the copy just made is counted, and stays the one in use
+    std::filesystem::remove_all(f.cache);
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "4");                                  // under its 8 bytes: an eviction runs inside the open
+    f.load();
+    CHECK(where("field/a.bin", 0, true) == copy && exists(copy) && ff7_mods_copy_unused(copy.c_str()) == 0 && where("field/a.bin") == copy);
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+}
+
+// An archive cut short: the files past its end are refused too, counted in the one line; one with only files the game
+// writes says so.
+static void test_direct_refused(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    write_iro(f.sd + "/mods/low.iro", { { "ok.bin", 0, "fine" }, { "cut.bin", 0, "gone", 1u << 30 }, { "\\a.bin", 0, "a" }, { "..\\up.bin", 0, "left out" },
+                                        { "twice.bin", 0, "stored" }, { "twice.bin", 1, kAbcLzs }, { "x\\Save\\s.bin", 0, "save" } });
+    write_iro(f.sd + "/mods/packed.iro", { { "save00.ff7", 0, "a save" }, { "p.bin", 1, kAbcLzs } });
+    const std::string log = f.load();
+    CHECK(has(log, "[mods] low.iro: 2 stored file(s) not read in place (a name the device does not take, or past the archive's end; the first: "
+                   "cut.bin): unpacked into the mod cache\n"));
+    CHECK(has(log, "[mods] packed.iro: not read in place (its stored files are only ones the game writes): its files are unpacked into the mod cache\n"));
+    CHECK(count_of(log, "not read in place") == 3 && has(log, "read in place: 2 of 3 archive(s)"));
 }
 
 // The knob, and an archive the device cannot have: extracted as before, one line.
@@ -3008,6 +3054,8 @@ int main(int argc, char **argv) {
     test_prepare_sizes_stamp_changed(dir);
     test_direct_redirect(dir);
     test_direct_write(dir);
+    test_direct_write_fails(dir);
+    test_direct_refused(dir);
     test_direct_off(dir);
     test_direct_limit_and_prepare(dir);
     test_direct_update_and_back(dir);

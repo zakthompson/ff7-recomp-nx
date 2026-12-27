@@ -1378,8 +1378,8 @@ entry (`start_in_place`, `entry_path`), and these are still unpacked:
   written into those stays over the runs. What is written into any other file of a mod is forgotten at the next start;
 - names the device refuses, an archive that cannot be opened a second time, and the launcher's own small cache.
 
-One line at load says how many archives and files (`[mods] read in place: ...`), and one more for each archive that is not, with
-the reason. Prepare plans only what is unpacked and says how many are not (`(<n> more read in place)`). Copies an earlier version made
+One line at load says how many archives and files (`[mods] read in place: ...`), and one more for each archive that is not, or
+that has stored files the device refuses (their number and the first name), with the reason. Prepare plans only what is unpacked and says how many are not (`(<n> more read in place)`). Copies an earlier version made
 are not used any more (`ff7_mods_copy_unused`); an earlier version put back uses them again and unpacks what is missing.
 
 A file read in place has the archive's date less its place in the archive's list, in seconds: FFNx keeps decoded pictures by

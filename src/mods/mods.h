@@ -26,9 +26,10 @@
  * extracted, as before. Still extracted: compressed entries; what the game may write (an open for writing, from then on
  * for the run; anything below save/; *.ff7 and *.cfg); a name the device refuses; an archive that cannot be opened a second
  * time. One line at load, "[mods] read in place: <n> of <m> archive(s), <k> file(s) in them (FF7_MODS_DIRECT=1, the
- * default), <ms> ms", and one per archive that is not read so, with the reason. The mod cache's size limit and Prepare
- * have nothing to do with such an entry (Prepare says how many: "<n> files planned (<k> more read in place)"); a copy of it
- * that an earlier version made stays in the cache, unused (ff7_mods_copy_unused).
+ * default), <ms> ms", and one per archive that is not read so, or has stored files that are not, saying why. The
+ * mod cache's size limit and Prepare have nothing to do with an entry read in place (Prepare says how many: "<n> files
+ * planned (<k> more read in place)"); a copy of it that an earlier version made stays in the cache, unused
+ * (ff7_mods_copy_unused).
  *
  * Each archive's folder in the game's mod cache (<cache>/<lower-case archive file name>, the cache folder named
  * "modcache") carries a stamp, .ff7r-stamp, holding one line

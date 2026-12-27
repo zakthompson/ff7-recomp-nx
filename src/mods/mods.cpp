@@ -316,7 +316,7 @@ struct Mod {
     std::vector<std::string> hext_folders;
     std::set<std::string> left_out;         // an archive's entry names that are no file inside its folder (leave_out)
     // By entry (its place in iro->entries()): 1, its file is read from the archive (iro_device.hpp), not from a copy in the
-    // cache. 0 from its first open for writing on: the copy then holds what the game wrote. Empty: no entry is. Under g.lock.
+    // cache. 0 once a copy was made for an open for writing: it then holds what the game wrote. Empty: no entry is. Under g.lock.
     std::vector<char> in_place;
     char &in_place_of(const IroArchive::Entry &e) { return in_place[(size_t)(&e - iro->entries().data())]; }
     bool reads_in_place(const IroArchive::Entry &e) const { return !in_place.empty() && in_place[(size_t)(&e - iro->entries().data())]; }
@@ -992,7 +992,7 @@ bool game_writes(const std::string &entry) {
 bool below_save(const std::string &rel) { return rel.compare(0, 5, "save/") == 0 || rel.find("/save/") != std::string::npos; }
 
 // Gives the loaded archives to the device and marks the entries it serves. One line with the counts, one per archive that
-// is not served, saying why. Under g.lock, before the game's threads start.
+// is not served, saying why, or that has stored entries the device refuses. Under g.lock, before the game's threads start.
 void start_in_place() {
     const auto t0 = std::chrono::steady_clock::now();
     unsigned archives = 0, served = 0;
@@ -1012,7 +1012,8 @@ void start_in_place() {
         if (!m.iro) continue;
         const std::vector<IroArchive::Entry> &es = m.iro->entries();
         const char *why = nullptr;
-        size_t n = 0;
+        size_t n = 0, refused = 0;
+        std::string first;
         if (std::none_of(es.begin(), es.end(), [](const IroArchive::Entry &e) { return (e.flags & 0xFu) == 0; }))
             why = "all its files are compressed";
         else if (m.mtime < 0) why = "its time cannot be read";
@@ -1020,19 +1021,26 @@ void start_in_place() {
             why = "it cannot be opened a second time, or its folder's name is taken";
         else {
             m.in_place.assign(es.size(), 0);
-            for (size_t i = 0; i < es.size(); i++)
-                if ((es[i].flags & 0xFu) == 0 && !game_writes(es[i].name) && !is_cache_marker(lower(clean_rel(es[i].name))) &&
-                    !iro_device_path(m.cache_dir, es[i].name).empty()) {
+            for (size_t i = 0; i < es.size(); i++) {
+                const IroArchive::Entry &e = es[i];
+                if ((e.flags & 0xFu) != 0 || game_writes(e.name) || is_cache_marker(lower(clean_rel(e.name)))) continue;
+                if (!iro_device_path(m.cache_dir, e.name).empty()) {
                     m.in_place[i] = 1;
                     n++;
+                } else if (!below_save(norm_key(e.name)) && !m.left_out.count(e.name) && m.iro->find(e.name) == &e) {
+                    if (refused++ == 0) first = e.name;   // (not one left out of the mod, nor one a later entry of its name hides)
                 }
-            if (!n) why = "none of its stored files has a name the device takes";
+            }
+            if (refused)
+                std::fprintf(stderr, "[mods] %s: %zu stored file(s) not read in place (a name the device does not take, or past the "
+                                     "archive's end; the first: %s): unpacked into the mod cache\n", m.name.c_str(), refused, first.c_str());
+            else if (!n) why = "its stored files are only ones the game writes";
         }
         if (why) {
             std::fprintf(stderr, "[mods] %s: not read in place (%s): its files are unpacked into the mod cache\n", m.name.c_str(), why);
             continue;
         }
-        served++;
+        served += n != 0;
         files += n;
     }
     std::fprintf(stderr, "[mods] read in place: %u of %u archive(s), %zu file(s) in them (FF7_MODS_DIRECT=1%s), %lld ms\n", served,
@@ -1041,14 +1049,15 @@ void start_in_place() {
 }
 
 // The path that opens m's entry now: the device's, or its copy's in the cache (made if it is not there; "" when it cannot
-// be). copy: it may be written, so it is the copy, from now on for every open. Under g.lock.
+// be). copy: it may be written, so it is the copy, and once that is there, from now on for every open. Under g.lock.
 std::string entry_path(Mod &m, int mi, const std::string &entry, bool copy) {
-    if (!m.in_place.empty())
-        if (const IroArchive::Entry *e = m.iro->find(entry); e && m.reads_in_place(*e)) {
-            if (copy) m.in_place_of(*e) = 0;
-            else if (std::string p = iro_device_path(m.cache_dir, e->name); !p.empty()) return p;   // the archive's spelling: one name per file
-        }
-    return materialize(m, mi, entry);
+    const IroArchive::Entry *e = m.in_place.empty() ? nullptr : m.iro->find(entry);
+    const bool in_place = e && m.reads_in_place(*e);
+    if (in_place && !copy)
+        if (std::string p = iro_device_path(m.cache_dir, e->name); !p.empty()) return p;   // the archive's spelling: one name per file
+    std::string p = materialize(m, mi, entry);
+    if (in_place && copy && !p.empty()) m.in_place_of(*e) = 0;   // (no copy, a full card: reads go on from the archive)
+    return p;
 }
 
 // The entry whose copy path is (<cache>/<folder>/<entry>) or which the device names so (iro:/<folder>/<entry>), of an
