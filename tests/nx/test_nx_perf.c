@@ -663,6 +663,12 @@ static int test_hitch(void)
     CHECK(!strcmp(nx_perf_hitch_path("data/battle/battle.lgp"), "data/battle/battle.lgp"));
     CHECK(!strcmp(nx_perf_hitch_path("xmods/a"), "xmods/a"));   /* "mods/" only at a folder's start */
     CHECK(!strcmp(nx_perf_hitch_path(NULL), ""));
+    /* a mod's file, a copy or read in place: from its mod on, whatever its own folders are called */
+    CHECK(!strcmp(nx_perf_hitch_path("iro:/echo-s.iro/battle/x.dds"), "iro:/echo-s.iro/battle/x.dds"));
+    CHECK(!strcmp(nx_perf_hitch_path("iro:/a.iro/game/modcache/mods/x"), "iro:/a.iro/game/modcache/mods/x"));
+    CHECK(!strcmp(nx_perf_hitch_path("sdmc:/switch/ff7/modcache/a.iro/game/mods/x"), "modcache/a.iro/game/mods/x"));
+    CHECK(!strcmp(nx_perf_hitch_path("sdmc:/switch/ff7/mods/a/game/x"), "mods/a/game/x"));
+    CHECK(!strcmp(nx_perf_hitch_path("sdmc:/switch/ff7/game/mods/Textures/a.png"), "mods/Textures/a.png"));
     /* the frame: 120 ms, 6 file calls (5 kept, slowest first), a mapping not named */
     h.mode = 1; h.field = 116; h.battle = 324;
     h.interval_us = 120000; h.limit_us = 0; h.frame_us = 10000; h.work_us = 110000; h.timed_us = 70000;

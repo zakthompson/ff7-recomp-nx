@@ -503,14 +503,14 @@ void nx_perf_hitch_reset(nx_perf_hitch *h)
 const char *nx_perf_hitch_path(const char *path)
 {
     if (!path) return "";
-    const char *g = strstr(path, "/game/");
-    if (g) return g + 6;
+    if (!strncmp(path, "iro:/", 5)) return path;   /* a mod's file read in place: <mod>/<file>, as in modcache/ */
     static const char *const keep[] = { "modcache/", "mods/" };   /* beside the game folder (ff7_boot.c) */
     for (size_t i = 0; i < sizeof keep / sizeof keep[0]; i++) {
         const char *k = strstr(path, keep[i]);
         if (k && (k == path || k[-1] == '/')) return k;
     }
-    return path;
+    const char *g = strstr(path, "/game/");        /* last: a mod may have a folder of that name */
+    return g ? g + 6 : path;
 }
 
 void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const char *path)

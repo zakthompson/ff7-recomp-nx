@@ -1,5 +1,6 @@
 /* nx_cardtime.c - see nx_cardtime.h. */
 #include "nx_cardtime.h"
+#include "mods.h"
 #include "nx_log.h"
 #include "nx_perf_sys.h"
 #include <inttypes.h>
@@ -198,11 +199,29 @@ static int bank_read(int s, unsigned w, uint64_t v[V_WORDS])
     return 0;
 }
 
+/* what the window had of mod files read from their archives in place ("" and 0: nothing): requests of the iro: device's own, which
+ * newlib's table does not see */
+static int mods_text(char *buf, size_t n)
+{
+    static ff7_mods_in_place_use was;
+    ff7_mods_in_place_use u;
+    ff7_mods_in_place_stats(&u);
+    const unsigned long long opens = u.opens - was.opens, reads = u.reads - was.reads, bytes = u.bytes - was.bytes, ns = u.ns - was.ns;
+    was = u;
+    buf[0] = 0;
+    return opens || reads ? snprintf(buf, n, "mods in place, not among the calls: %llu opens, %llu reads %.1f MB %.1f ms", opens, reads,
+                                     bytes / 1048576.0, ns / 1e6) : 0;
+}
+
 int nx_cardtime_text(char *buf, size_t n)
 {
     static const char *const role[] = { "game", "render", "main", "mixer" };
     if (!g_real || !n) return 0;
     buf[0] = 0;
+    char mods[128];
+    const size_t m = (size_t)mods_text(mods, sizeof mods), keep = m ? m + 16 : 0;   /* its room, with what goes before it */
+    if (keep >= n) return 0;
+    n -= keep;
     const unsigned w = atomic_fetch_add(&g_window, 1), slots = atomic_load(&g_slots);
     size_t at = 0;
     for (int s = 0; s < (int)(slots < SLOTS ? slots : SLOTS); s++) {
@@ -222,5 +241,6 @@ int nx_cardtime_text(char *buf, size_t n)
     }
     const unsigned o = atomic_exchange(&g_others, 0);
     if (o && at + 48 < n) at += (size_t)snprintf(buf + at, n - at, "%s%u calls of further threads", at ? " | " : "nx: perf: card: ", o);
+    if (m) at += (size_t)snprintf(buf + at, n + keep - at, "%s%s", at ? " | " : "nx: perf: card: ", mods);
     return (int)at;
 }

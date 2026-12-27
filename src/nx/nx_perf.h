@@ -472,8 +472,8 @@ typedef struct nx_perf_hitch {
     nx_perf_rtf most;
 } nx_perf_hitch;
 void nx_perf_hitch_reset(nx_perf_hitch *h);
-/* The path part shown: after "/game/" when the path has it, else from "modcache/" or "mods/" on (the folders beside
- * the game folder), else the path (the caller strips the game folder itself first). */
+/* The path part shown: all of a mod's file read in place (iro:/<mod>/<file>), as its copy's from "modcache/" on
+ * (modcache/<mod>/<file>); from "mods/" on; else after "/game/"; else the path (the caller strips the game folder itself first). */
 const char *nx_perf_hitch_path(const char *path);
 /* A file call of the interval: counted under its kind, and kept when among the NX_PERF_HITCH_OPS slowest (no heap). */
 void nx_perf_hitch_file(nx_perf_hitch *h, int kind, uint64_t us, int fail, const char *path);

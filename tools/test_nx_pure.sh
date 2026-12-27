@@ -119,9 +119,9 @@ for s in address,undefined thread; do
 done
 # src/nx/nx_cardtime.c on a made-up device table: the card's calls per thread and window with the file of the longest, the table put
 # back; four threads at work under the thread sanitizer
-"$CC" -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_cardtime.c" "$ROOT/tests/nx/test_nx_cardtime.c" -lpthread -o "$O/test_nx_cardtime"
+"$CC" -O1 -g -Wall -Werror -fsanitize=address,undefined -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/mods" "$ROOT/src/nx/nx_cardtime.c" "$ROOT/tests/nx/test_nx_cardtime.c" -lpthread -o "$O/test_nx_cardtime"
 "$O/test_nx_cardtime"
-"$CC" -O1 -g -Wall -Werror -fsanitize=thread -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" "$ROOT/src/nx/nx_cardtime.c" "$ROOT/tests/nx/test_nx_cardtime.c" -lpthread -o "$O/test_nx_cardtime_tsan"
+"$CC" -O1 -g -Wall -Werror -fsanitize=thread -I"$ROOT/tests/nx/freeze_host" -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/mods" "$ROOT/src/nx/nx_cardtime.c" "$ROOT/tests/nx/test_nx_cardtime.c" -lpthread -o "$O/test_nx_cardtime_tsan"
 "$O/test_nx_cardtime_tsan" threads
 # src/nx/libdrm_nouveau/source/nouveau.c (our copy of the OpenGL driver's buffer code) and src/nx/nx_gl_bocache.c
 # (FF7_GL_BOCACHE, S1c Task 32) against stand-ins for libnx's nv calls and a small GPU (tests/nx/nv_host): the library's calls

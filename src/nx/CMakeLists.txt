@@ -115,8 +115,8 @@ endif()
 # nx_refresh.c: when Switch 1's display refreshes, from the pump (S1c Task 37); ff7_core and bgfx, so the game NRO only.
 add_library(nx_game_main OBJECT nx_main.c nx_exit.c nx_boot_stage.c nx_perf_sys.c nx_refresh.c nx_freeze.c nx_cardtime.c
             ${_ff7nx_launcher_src})
-target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/launcher"
-                           "${FF7_ROOT}/src/launcher/core")   # the launcher core's headers include each other by name
+target_include_directories(nx_game_main PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${FF7_ROOT}/src/host" "${FF7_ROOT}/src/mods"
+                           "${FF7_ROOT}/src/launcher" "${FF7_ROOT}/src/launcher/core")   # the launcher core's headers include each other by name
 target_compile_options(nx_game_main PRIVATE -O1 -g -Wall -Werror)
 if(FF7NX_GAME AND FF7NX_LAUNCHER STREQUAL "brls")
   target_compile_definitions(nx_game_main PRIVATE FF7NX_LAUNCHER_BRLS=1)

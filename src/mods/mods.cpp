@@ -2575,6 +2575,11 @@ extern "C" void ff7_mods_cache_lookups(unsigned long long *stats, unsigned long 
     if (indexed) *indexed = g_cache_indexed;
 }
 
+extern "C" void ff7_mods_in_place_stats(ff7_mods_in_place_use *u) {
+    const ff7mods::IroDeviceStats s = ff7mods::iro_device_stats();
+    *u = { s.opens, s.reads, s.bytes, s.ns };
+}
+
 extern "C" unsigned long long ff7_mods_cache_bytes(void) {
     std::lock_guard<std::mutex> lk(cl.lock);
     return cl.total;
@@ -2755,10 +2760,10 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             g_prepare_plan_paced = gate.ops();
             mods_done = mods_total;
             report(true);
+            const std::string why = mods_total ? std::string("unchanged since the last run (inputs ") + run_hex + ")" : "nothing to unpack";
             std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned%s, %u present, 0 extracted (0.0 MB), %u over the "
-                                 "budget, %u left to first use, %lld ms, unchanged since the last run (inputs %s): no size "
-                                 "read, no folder listed\n", r.mods, r.planned, more.c_str(), r.present, r.over_budget, r.too_big, r.ms,
-                         run_hex);
+                                 "budget, %u left to first use, %lld ms, %s: no size read, no folder listed\n", r.mods, r.planned,
+                         more.c_str(), r.present, r.over_budget, r.too_big, r.ms, why.c_str());
             return 0;
         }
     }

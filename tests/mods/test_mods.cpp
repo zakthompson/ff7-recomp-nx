@@ -2227,8 +2227,12 @@ static void test_direct_redirect(const std::string &dir) {
                    "\\field\\lead.bin): unpacked into the mod cache\n"));
     CHECK(has(log, "[mods] packed.iro: not read in place (all its files are compressed): its files are unpacked into the mod cache\n"));
     for (const char *rel : { "data/field/a.bin", "DATA/FIELD/A.BIN", "direct/field/a.bin", "field/a.bin" }) CHECK(where(rel) == "iro:/top.iro/Field/A.bin");
-    CHECK(bytes_at(where("field/a.bin")) == "stored a" && bytes_at(where("music/m.ogg")) == "music");
-    CHECK(where("field/low.bin") == "iro:/low.iro/field/low.bin");
+    ff7_mods_in_place_use u0, u1;
+    ff7_mods_in_place_stats(&u0);
+    CHECK(bytes_at(where("field/a.bin")) == "stored a");
+    ff7_mods_in_place_stats(&u1);
+    CHECK(u1.opens == u0.opens + 1 && u1.reads == u0.reads + 1 && u1.bytes == u0.bytes + 8 && u1.ns >= u0.ns);
+    CHECK(bytes_at(where("music/m.ogg")) == "music" && where("field/low.bin") == "iro:/low.iro/field/low.bin");
     CHECK(cache_files(f.cache).empty());
     // the same choice as ff7_mods_source, and the next mod's copy (#122)
     CHECK(source_of("field/a.bin") == "0a:Field\\A.bin");
@@ -2248,7 +2252,8 @@ static void test_direct_redirect(const std::string &dir) {
     CHECK(where("save/notes.bin") == f.top + "/notes.bin" && where("notes.bin") == f.top + "/notes.bin");   // one file, one path
 }
 
-// An open for writing gets the copy, and so does every open after it: the game reads back what it wrote. A delete too.
+// An open for writing gets the copy, and so does every open after it: the game reads back what it wrote. A copy that was deleted is
+// made anew. (The game's own DeleteFileA and MoveFileA on such a file: tests/headless/test_savestate_files.cpp.)
 static void test_direct_write(const std::string &dir) {
     const DeviceOn on;
     const DirectFixture f(dir);
@@ -2261,7 +2266,7 @@ static void test_direct_write(const std::string &dir) {
     CHECK(where("field/a.bin") == copy && bytes_at(where("data/field/a.bin")) == "written");
     CHECK(ff7_mods_copy_unused(copy.c_str()) == 0 && path_now(copy) == copy);
     CHECK(where("field/a.bin", 1) == "iro:/low.iro/field/a.bin");                // the mod below: as it was
-    std::filesystem::remove(copy);                                             // deleted: the mod's file again, as before
+    std::filesystem::remove(copy);                                             // gone: the mod's file again, as before
     CHECK(where("field/a.bin") == copy && slurp(copy) == "stored a");
     CHECK(where("field/none.bin", 0, true) == "<none>");
 }
@@ -2386,6 +2391,7 @@ static void test_direct_limit_and_prepare(const std::string &dir) {
     log = prepare_logged(f.sd + "/prep3.log", prep_opts(1ull << 30), r, &rc);
     CHECK(rc == 0 && r.mods == 1 && r.planned == 0 && r.extracted == 0 && r.in_place == 3 && !r.wiped);
     CHECK(has(log, "[mods] prepare: 1 mod(s), 0 files planned (3 more read in place), 0 present, 0 extracted (0.0 MB)"));
+    CHECK(has(log, ", nothing to unpack: no size read, no folder listed\n") && !has(log, "unchanged since"));   // (no run before this one)
     CHECK(ff7_mods_test_prepare_listings() == l0 && ff7_mods_test_prepare_heads() == h0 && ff7_mods_test_prepare_plan_paced() == 0);
     CHECK(cache_files(f.cache).empty() && !exists(f.low + "/.ff7r-prepared"));
 }

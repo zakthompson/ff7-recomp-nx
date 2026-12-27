@@ -97,8 +97,8 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * now for the size limit.
  * Logs, per run: the fast path "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present, 0 extracted
  * (0.0 MB), <over_budget> over the budget, <too_big> left to first use, <ms> ms, unchanged since the last run (inputs
- * <hash>): no size read, no folder listed"; else "[mods] prepare: plan <ms> ms (<n> compressed size(s): <c> from
- * .ff7r-sizes, <r> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms" (with a
+ * <hash>): no size read, no folder listed" ("nothing to unpack" for "unchanged ..." when no mod has a plan); else
+ * "[mods] prepare: plan <ms> ms (<n> compressed size(s): <c> from .ff7r-sizes, <r> read in <k> read(s) taking <ms> ms, <f> folder(s) listed taking <ms> ms), paused <ms> ms" (with a
  * budget; paused: the plan's, S1c Task 16; the head reads' and the listings' times are wall time, their pauses in them);
  * "[mods] prepare: <archive>: <n> extracted, <MB> MB, <ms> ms" per mod with entries to extract (ms: its entries' time,
  * summed across the workers); and "[mods] prepare: <mods> mod(s), <planned> files planned, <present> present,
@@ -237,6 +237,12 @@ void ff7_mods_cache_stop(int (*stop)(void *ctx), void *ctx);
 /* 1: FFNx's post shaders (shaders/FFNx.post.*) stay ours whatever the mods replace: they draw
  * Sharpen and the CRT filter, which a mod's copy does not have (#132). 0 (default): as any file. */
 void ff7_mods_keep_post_shaders(int on);
+
+/* What was read from the archives in place since the start, by all threads (a ff7_mods_load does not reset it): files opened,
+ * which takes no request to the card; the requests, their bytes, and the time in them, added up over the threads. FF7_PERF
+ * (nx_cardtime.c). */
+typedef struct { unsigned long long opens, reads, bytes, ns; } ff7_mods_in_place_use;
+void ff7_mods_in_place_stats(ff7_mods_in_place_use *use);
 
 /* The mod cache's counted size in bytes while a size limit is set (<files>/modcache.txt
  * "limit_mb=N", issue #75), else 0. */

@@ -1,6 +1,7 @@
 /* src/nx/nx_cardtime.c on the host (tests/nx/freeze_host for libnx and the device table): a made-up card whose calls take a set time.
  * What each thread's calls took per window, the file of the longest, names that go with the file and not with its structure, the
- * table put back, and threads at work while the main thread reads (tools/test_nx_pure.sh runs that with the thread sanitizer). */
+ * mods' files read in place (made-up numbers), the table put back, and threads at work while the main thread reads (tools/test_nx_pure.sh runs that with the thread sanitizer). */
+#include "mods.h"
 #include "nx_cardtime.h"
 #include "nx_perf_sys.h"
 #include <pthread.h>
@@ -22,6 +23,8 @@ u64 armGetSystemTick(void) { return t_now; }
 Handle threadGetCurHandle(void) { return t_handle; }
 Result svcGetThreadId(u64 *id, Handle h) { (void)h; *id = 100 + t_handle; return 0; }
 void svcSleepThread(int64_t ns) { (void)ns; }
+static ff7_mods_in_place_use g_use;
+void ff7_mods_in_place_stats(ff7_mods_in_place_use *u) { *u = g_use; }
 int nx_perf_sys_role(uint32_t h) { return h == 1 ? 2 : h == 2 ? 0 : h == 3 ? 3 : -1; }
 void nx_logf(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vsnprintf(g_log + strlen(g_log), 1000, fmt, ap); va_end(ap); strcat(g_log, "\n"); }
 
@@ -129,6 +132,14 @@ int main(int argc, char **argv)
     for (int i = 0; i < 200; i++) dev()->open_r(&g_r, &many[i], "f", 0, 0);
     for (int i = 0; i < 200; i++) dev()->close_r(&g_r, &many[i]);
     CHECK(strstr(text(), "main 400 calls"));
+    /* the mods' files read in place: since the last window, whatever the threads did, and said to be no calls of theirs */
+    CHECK(!*text());
+    g_use = (ff7_mods_in_place_use){ 531, 540, 3u << 19, 12340000 };
+    CHECK(!strcmp(text(), "nx: perf: card: mods in place, not among the calls: 531 opens, 540 reads 1.5 MB 12.3 ms"));
+    CHECK(!*text());
+    g_use.opens++;   /* an open alone does not reach the card */
+    dev()->stat_r(&g_r, "f", NULL);
+    CHECK(!strcmp(text(), "nx: perf: card: main 1 calls, longest stat 5.0 ms f | mods in place, not among the calls: 1 opens, 0 reads 0.0 MB 0.0 ms"));
     /* a thread without a role by its id, and those past the table counted */
     for (uint32_t h = 50; h < 70; h++) {
         pthread_t th;
@@ -136,7 +147,16 @@ int main(int argc, char **argv)
         pthread_create(&th, NULL, worker, (void *)(uintptr_t)h);
         pthread_join(th, NULL);
     }
+    g_use.reads += 7;
     CHECK(strstr(text(), "id 150 60000 calls, longest open 50.0 ms game/50 | ") && strstr(g_text, " | 300000 calls of further threads"));
+    CHECK(strstr(g_text, " | mods in place, not among the calls: 0 opens, 7 reads 0.0 MB 0.0 ms"));
+    /* too little room: the threads are cut, not this */
+    for (uint32_t i = 0; i < 2; i++) {
+        char small[160];
+        g_use.reads++;
+        dev()->stat_r(&g_r, i ? deep : "f", NULL);
+        CHECK(nx_cardtime_text(small, sizeof small) == (int)strlen(small) && strstr(small, "calls: 0 opens, 1 reads 0.0 MB 0.0 ms") && !strstr(small, "main") == (i == 1));
+    }
     nx_cardtime_stop();
     CHECK(devoptab_list[2] == &g_card);
     nx_cardtime_stop();
