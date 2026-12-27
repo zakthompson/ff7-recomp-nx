@@ -445,7 +445,9 @@ bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::func
                     if (progress) progress(++done, total);
                 }
                 if (over()) break;
-                if (i && !d.left && ::rmdir(d.path.c_str()) == 0) f.dirs[d.up].left--;
+                if (!i || d.left) continue;
+                if (::rmdir(d.path.c_str()) == 0) f.dirs[d.up].left--;
+                else f.whole = false;
             }
             if (stopped) break;
             // Not trusted, and nothing in it but its own files: deleted, so the next load makes and stamps it. One with a file

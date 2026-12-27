@@ -596,20 +596,20 @@ static int ranges_ok(const uint8_t *d, uint32_t len) {
     }
     return 1;
 }
-/* The state reads a mod's archive in place, and nothing opens that file now: said by the archive's name. */
-static int refuse_mod(const char *iro, const char **why) {
+/* The state reads a mod's archive in place, and that file cannot be opened now: said by the archive's name, with the reason. */
+static int refuse_mod(const char *iro, const char *reason, const char **why) {
     static char msg[256];
     const int n = (int)strcspn(iro + 5, "/");
     fprintf(stderr, "[savestate] refused: R_FILES names a mod's file that cannot be opened now (\"%s\")\n", iro);
-    snprintf(msg, sizeof msg, "it uses a file of the mod \"%.*s\", which is off, gone or changed (or the SD card is full)",
-             n < 80 ? n : 80, iro + 5);
+    snprintf(msg, sizeof msg, "it uses a file of the mod \"%.*s\", %s", n < 80 ? n : 80, iro + 5, reason);
     *why = msg;
     return -1;
 }
 /* R_FILES: slot, mode[8], position, path length, path; each entry whole, its mode one the HLE
  * opens with, its path under the game or save-state folder, or a mod's file read in place (iro:/, only to read) that the
  * mods loaded now have. ff7_mods_path_now is asked for a copy's path too: what has to be unpacked for the reopen is unpacked
- * here, before the load holds the heap's lock. */
+ * here, before the load holds the heap's lock. (A copy that cannot be made here is no refusal if the state names the copy: the
+ * reopen then tries it once more, under that lock.) */
 static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
     size_t q = 0;
     while (q < len) {
@@ -630,8 +630,10 @@ static int files_ok(const uint8_t *d, uint32_t len, const char **why) {
             snprintf(reason, sizeof reason, "names %s (\"%.120s\")", r, path);
             return refuse_rec("R_FILES", reason, why);
         }
-        char now[512];
-        if (ro && !ff7_mods_path_now(path, now, sizeof now) && iro) return refuse_mod(path, why);
+        char now[1024];                      /* (longer than a file handle's path, 512: to tell the two reasons apart) */
+        const char *at_now = ro ? ff7_mods_path_now(path, now, sizeof now) : NULL;
+        if (iro && !at_now) return refuse_mod(path, "which is off, gone or changed (or the SD card is full)", why);
+        if (iro && strlen(at_now) >= 512) return refuse_mod(path, "whose path is too long as a copy on the SD card", why);
         q += 24 + (size_t)plen;
     }
     return 0;

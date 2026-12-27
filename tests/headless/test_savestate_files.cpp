@@ -1,6 +1,7 @@
 // test_savestate_files.cpp - save states with a mod's file open (src/host/ff7_savestate.c, R_FILES): read from its archive in
 // place (iro:/...) or as its copy in the mod cache, saved and loaded in one process and in new ones, with FF7_MODS_DIRECT
-// on and off, the mod switched off, its archive replaced, and with paths no game writes.
+// on and off, the mod switched off, its archive replaced, and with paths no game writes. And the game's own DeleteFileA and
+// MoveFileA on a file read in place, which need the same mapped image.
 //
 // The game's image is mapped, not run: the test opens and reads through the game's own CreateFileA and ReadFile. Each step is
 // a process of its own. The Mac has no iro: device for its C library: this program's fopen stands in for it, over the same
@@ -188,6 +189,18 @@ static void step_load_direct_no_room() {              // no copy can be made (a 
     CHECK(n.rfind("Cannot load the state: it uses a file of the mod \"top.iro\"", 0) == 0);
     CHECK(ff7_savestate_loads_applied() == 0 && read_(H0, 9) == "w");
 }
+// A name that fits in the state as iro:/... and not as its copy: refused for that, not for the mod being off.
+static const std::string kLong = "long/" + std::string(230, 'a') + "/" + std::string(230, 'b') + ".bin";
+static void step_copy_path_too_long() {
+    mods_load("1");
+    CHECK(open_(("data/" + kLong).c_str()) == H0 && read_(H0, 2) == "fa" && path_of(H0) == "iro:/low.iro/" + kLong);
+    CHECK(saved("4") && loaded("4") && read_(H0, 9) == "r");
+    mods_load("0");
+    const std::string n = state(1, "4");
+    std::printf("%s\n", n.c_str());
+    CHECK(n == "Cannot load the state: it uses a file of the mod \"low.iro\", whose path is too long as a copy on the SD card");
+    CHECK(ff7_savestate_loads_applied() == 1);
+}
 // Slot 2: made with FF7_MODS_DIRECT=0, so it names the copies.
 static void step_save_copies() {
     no_copies();
@@ -259,10 +272,39 @@ static void step_refused() {
     CHECK(ff7_savestate_loads_applied() == 0);
 }
 
+// The game deletes or moves a mod's file that is read in place: that happens to its copy, and the next open has the mod's file again.
+static bool delete_(const char *path) {
+    std::strcpy((char *)G2H(g_own), path);
+    return hle_call_guest(hle_resolve("DeleteFileA"), 1, &g_own) != 0;
+}
+static bool move_(const char *from, const char *to) {
+    std::strcpy((char *)G2H(g_own), from);
+    std::strcpy((char *)G2H(g_own + 1024), to);
+    const uint32_t a[2] = { g_own, g_own + 1024 };
+    return hle_call_guest(hle_resolve("MoveFileA"), 2, a) != 0;
+}
+static void step_delete_and_move() {
+    const std::string copy = copy_of("Field/A.bin"), moved = g_root + "/game/data/field/moved.bin";
+    no_copies();
+    fs::create_directories(g_root + "/game/data/field");
+    mods_load("1");
+    CHECK(open_("data\\field\\a.bin") == H0 && path_of(H0) == "iro:/top.iro/Field/A.bin");
+    CHECK(delete_("data\\field\\a.bin") && !fs::exists(copy) && read_(H0, 9) == kA.substr(0, 9));
+    CHECK(open_("data\\field\\a.bin") == H0 + 1 && path_of(H0 + 1) == copy && read_(H0 + 1, 9) == kA.substr(0, 9));
+    CHECK(!delete_("data\\field\\none.bin"));
+    no_copies();
+    mods_load("1");
+    CHECK(move_("data\\field\\a.bin", "data\\field\\moved.bin") && !fs::exists(copy) && fs::file_size(moved) == kA.size());
+    CHECK(open_("data\\field\\moved.bin") == H0 + 2 && read_(H0 + 2, 9) == kA.substr(0, 9));
+    CHECK(open_("data\\field\\a.bin") == H0 + 3 && path_of(H0 + 3) == copy && read_(H0 + 3, 9) == kA.substr(0, 9));
+    fs::remove_all(g_root + "/game/data");
+}
+
 static const struct { const char *name; void (*fn)(); } kSteps[] = {
 #define STEP(n) { #n, step_##n }
-    STEP(save_direct), STEP(load_direct), STEP(load_direct_knob_off), STEP(load_direct_no_room), STEP(save_copies), STEP(load_copies),
-    STEP(load_copies_knob_off), STEP(mod_off), STEP(archive_replaced), STEP(refused),
+    STEP(save_direct), STEP(load_direct), STEP(load_direct_knob_off), STEP(load_direct_no_room), STEP(copy_path_too_long), STEP(save_copies),
+    STEP(load_copies), STEP(load_copies_knob_off), STEP(mod_off), STEP(archive_replaced), STEP(refused),
+    STEP(delete_and_move),
 };
 
 int main(int argc, char **argv) {
@@ -291,7 +333,7 @@ int main(int argc, char **argv) {
     for (const char *d : { "/game", "/mods" }) fs::create_directory(g_root + d);
     fs::create_symlink(fs::canonical(std::string(argv[1]) + "/ff7_en.exe"), g_root + "/game/ff7_en.exe");
     mods_top();
-    write_iro(g_root + "/mods/low.iro", { { "field\\low.bin", 0, "low" } });
+    write_iro(g_root + "/mods/low.iro", { { "field\\low.bin", 0, "low" }, { kLong, 0, "far" } });
     int failed = 0;
     for (const auto &s : kSteps) {
         std::printf("%s\n", s.name);

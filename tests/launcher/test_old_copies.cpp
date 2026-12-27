@@ -473,6 +473,20 @@ TEST(folder_that_cannot_go_is_not_done) {
     CHECK(!there(f.small) && slurp(f.cleared).find("small.iro") != std::string::npos);
 }
 
+// A subfolder that the deletes have emptied and that cannot be deleted itself: the mod's folder is not done
+TEST(subfolder_that_cannot_go_is_not_done) {
+    OldCache f;
+    for (const char *n : {"/.ff7r-prepared", "/two.bin"}) ::unlink((f.small + n).c_str());
+    f.s.set_int("modcache_prepare_mb", 0);
+    CHECK(::chmod(f.small.c_str(), 0555) == 0);
+    CHECK(f.play());
+    CHECK(::chmod(f.small.c_str(), 0755) == 0);
+    CHECK(is_dir(f.small + "/x") && !there(f.small + "/x/one.bin"));
+    CHECK(slurp(f.cleared).find("small.iro") == std::string::npos && slurp(f.cleared).find("big.iro") != std::string::npos);
+    CHECK(f.play());
+    CHECK(!there(f.small + "/x") && slurp(f.cleared).find("small.iro") != std::string::npos);
+}
+
 // A folder that the card does not list to its end, with a stamp and without: nothing known of it, so it stays and is not done
 TEST(folder_that_cannot_be_listed_is_not_done) {
     for (const bool stamp : {true, false}) {
