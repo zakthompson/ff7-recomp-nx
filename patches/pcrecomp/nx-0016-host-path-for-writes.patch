@@ -1,0 +1,102 @@
+diff --git a/runtime/win32hle/kernel32_ext.c b/runtime/win32hle/kernel32_ext.c
+index e175b9f..3b6ff25 100644
+--- a/runtime/win32hle/kernel32_ext.c
++++ b/runtime/win32hle/kernel32_ext.c
+@@ -22,6 +22,10 @@
+ __attribute__((weak)) const char *hle_host_path(const char *guest, char *buf, unsigned n) {
+     (void)buf; (void)n; return guest;
+ }
++/* nx: see win32hle.h */
++__attribute__((weak)) const char *hle_host_path_write(const char *guest, char *buf, unsigned n) {
++    return hle_host_path(guest, buf, n);
++}
+ 
+ /* ---- file handles: a small table mapping a HANDLE to a FILE* ---- */
+ #define MAXF 64
+@@ -110,7 +114,7 @@ static void k_CreateFileA(void) {
+     uint64_t (*probe)(uint64_t, const char *, int) = __atomic_load_n(&hle_open_probe, __ATOMIC_ACQUIRE);
+     const uint64_t t0 = probe ? probe(0, NULL, 0) : 0;
+     char hp[1024];
+-    const char *host = name ? hle_host_path(name, hp, sizeof hp) : NULL;
++    const char *host = !name ? NULL : mode_ro(mode) ? hle_host_path(name, hp, sizeof hp) : hle_host_path_write(name, hp, sizeof hp);
+     if (host && disp == 3 && mode_ro(mode)) {   /* nx: a read the host's path index knows is missing: no fopen */
+         int (*absent)(const char *) = __atomic_load_n(&hle_path_absent, __ATOMIC_ACQUIRE);
+         if (absent && absent(host)) {
+diff --git a/runtime/win32hle/kernel32_ext_selftest.c b/runtime/win32hle/kernel32_ext_selftest.c
+index e02f4ef..e0fa0db 100644
+--- a/runtime/win32hle/kernel32_ext_selftest.c
++++ b/runtime/win32hle/kernel32_ext_selftest.c
+@@ -7,6 +7,7 @@
+  * handle still seeks between a write and a read.
+  * nx: the path index hooks (hle_path_absent, hle_path_changed): a read-only OPEN_EXISTING of a name the host says is
+  * missing fails with no fopen; every write-mode open and WritePrivateProfileStringA note the file once it is there.
++ * nx: an open that may write maps its name with hle_host_path_write, a read with hle_host_path.
+  */
+ #define RECOMP_GENERATED_CODE
+ #define _GNU_SOURCE
+@@ -25,6 +26,13 @@
+ #define OPEN_ALWAYS   4u
+ #define INVALID_H     0xFFFFFFFFu
+ 
++/* nx: the host's mappings, which CreateFileA asked for (the names are host paths already) */
++static int mapped_r, mapped_w;
++const char *hle_host_path(const char *guest, char *buf, unsigned n) { (void)buf; (void)n; mapped_r++; return guest; }
++const char *hle_host_path_write(const char *guest, char *buf, unsigned n) { (void)buf; (void)n; mapped_w++; return guest; }
++static int map_ok = 1;
++static void map_is(int r, int w) { if (mapped_r != r || mapped_w != w) map_ok = 0; mapped_r = mapped_w = 0; }
++
+ static int fails;
+ static void ok(const char *w, int c) { if (!c) { printf("FAIL %s\n", w); fails++; } }
+ #define GUEST_PROLOGUE(va) \
+@@ -214,11 +222,13 @@ static void guest(void) {
+     __atomic_store_n(&hle_open_probe, t_probe, __ATOMIC_RELEASE);
+     g_absent_name = g_ix_there;
+     int o0 = g_opened_n;
++    mapped_r = mapped_w = 0;
+     PUSH32(esp, 0); PUSH32(esp, 0); PUSH32(esp, OPEN_EXISTING); PUSH32(esp, 0);
+     PUSH32(esp, 0); PUSH32(esp, GENERIC_READ); PUSH32(esp, H2G(g_ix_there));
+     RECOMP_ICALL(V_Create);
+     ix_absent_ok = eax == INVALID_H && g_opened_n == o0 && absent_asked == 1 && probe_absent == 1 && changed_n == 0;
+     if (eax != INVALID_H) { PUSH32(esp, eax); RECOMP_ICALL(V_Close); }
++    map_is(1, 0);   /* a read */
+ 
+     /* 2) the same name, GENERIC_READ|GENERIC_WRITE, OPEN_EXISTING: a write is not asked; it opens (rb+) and is noted */
+     int a0 = absent_asked;
+@@ -228,6 +238,7 @@ static void guest(void) {
+     h = eax;
+     ix_rw_ok = h != INVALID_H && absent_asked == a0 && changed_n == 1 && !strcmp(changed_last, g_ix_there);
+     if (h != INVALID_H) { PUSH32(esp, h); RECOMP_ICALL(V_Close); }
++    map_is(0, 1);   /* a write: rb+ */
+ 
+     /* 3) CREATE_ALWAYS a new file: made, and noted once, after it is there */
+     changed_n = 0;
+@@ -237,6 +248,7 @@ static void guest(void) {
+     h = eax;
+     ix_create_ok = h != INVALID_H && changed_n == 1 && !strcmp(changed_last, g_ix_new);
+     if (h != INVALID_H) { PUSH32(esp, h); RECOMP_ICALL(V_Close); }
++    map_is(0, 1);   /* a write: wb+ */
+ 
+     /* 4) the new file, GENERIC_READ, OPEN_EXISTING, the host not saying it is missing: asked, opened, not noted */
+     changed_n = 0; a0 = absent_asked; o0 = g_opened_n;
+@@ -359,6 +371,7 @@ int main(void) {
+     ok("index: WritePrivateProfileStringA notes its file once", ix_ini_ok);
+     ok("index: every note is how 0 (a file), made after the file was there", changed_how_bad == 0 && changed_not_there == 0);
+     ok("index: the probe's ok is 1, 0 or -1", probe_bad == 0);
++    ok("an open that may write is mapped with hle_host_path_write, a read with hle_host_path", map_ok);
+     remove(g_ix_there); remove(g_ix_new); remove(g_ix_always); remove(g_ix_ini);
+ 
+     if (fails == 0) printf("kernel32_ext_selftest: all checks passed\n");
+diff --git a/runtime/win32hle/win32hle.h b/runtime/win32hle/win32hle.h
+index d53a1f0..ad98c7e 100644
+--- a/runtime/win32hle/win32hle.h
++++ b/runtime/win32hle/win32hle.h
+@@ -90,6 +90,9 @@ const char *hle_name(uint32_t va);
+  * kernel32_ext.c returns `guest` unchanged; a title may define it to map drive
+  * letters, backslashes and case. `buf` (n bytes) is scratch the result may use. */
+ const char *hle_host_path(const char *guest, char *buf, unsigned n);
++/* nx: the same for a file that is opened for writing, deleted or renamed: a host that can read some files only (from
++ * inside an archive) gives a writable one here. The weak default is hle_host_path. */
++const char *hle_host_path_write(const char *guest, char *buf, unsigned n);
+ 
+ /* nx: a host's ReadFile probe (kernel32_ext.c): called before (phase 0) and after (phase 1, the bytes read) each
+  * ReadFile when set; NULL by default. */

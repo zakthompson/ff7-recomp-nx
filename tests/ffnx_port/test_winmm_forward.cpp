@@ -8,12 +8,14 @@
 //   kill_logged_once_per_id   the forward's "[winmm] timeKillEvent(N)" line is logged once per timer id
 //   teardown_releases_open_movie   ff7_ffnx_teardown (M4a, Q-M4a-4) releases a movie still open, with the game's own
 //                             release, before FFNx's cleanup, and says so; with none open it releases nothing
+//   writes_mapped_as_writes   FFNx's fopen that may write, and its delete, ask for a path that can be written
 // Host test: win32_compat.cpp and ff7_winmm.c are compiled for real (tools/test_ffnx_abi.sh); the
 // symbols they need from the rest of the port are stubbed below.
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <unistd.h>
 #include <mmsystem.h>
 #include "guest_mem.h"
@@ -26,7 +28,10 @@ uint32_t g_eax, g_ecx, g_edx, g_esp, g_ebx, g_esi, g_edi, g_ebp;
 uint32_t hle_call_guest(uint32_t, int, const uint32_t *) { return 0; }
 uint32_t ff7_thread_id(void) { return 1; }
 void *ff7_platform_window(int *, int *) { return nullptr; }
-const char *hle_host_path(const char *p, char *, unsigned) { return p; }
+static int g_map_r, g_map_w;                          // the mappings asked for: to read, to write
+const char *hle_host_path(const char *p, char *, unsigned) { g_map_r++; return p; }
+const char *hle_host_path_write(const char *p, char *, unsigned) { g_map_w++; return p; }
+FILE *ffnx_fopen(const char *path, const char *mode);
 void ff7_files_read_buffer(FILE *, const char *) {}   // src/hle/ff7_files.c (ffnx_fopen's read buffer)
 int ff7_probe_skip(const char *) { return 0; }        // src/hle/ff7_probe_skip.c (ffnx_fopen/stat/access)
 void ff7_probe_skip_written(const char *) {}
@@ -99,6 +104,18 @@ static void kill_logged_once_per_id() {
     CHECK(count_in_stderr([] { timeKillEvent(12); timeKillEvent(13); }, "[winmm] timeKillEvent(") == 1);
 }
 
+static void writes_mapped_as_writes() {
+    char path[] = "/tmp/ff7_winmm_mapXXXXXX";
+    const int fd = mkstemp(path);
+    if (fd >= 0) close(fd);
+    g_map_r = g_map_w = 0;
+    for (const char *mode : { "rb", "r" }) if (FILE *f = ffnx_fopen(path, mode)) fclose(f);
+    CHECK(g_map_r == 2 && g_map_w == 0);
+    for (const char *mode : { "wb", "w+b", "r+b", "rb+", "ab" }) if (FILE *f = ffnx_fopen(path, mode)) fclose(f);
+    CHECK(g_map_r == 2 && g_map_w == 5);
+    CHECK(DeleteFileA(path) && g_map_r == 2 && g_map_w == 6);
+}
+
 static void teardown_releases_open_movie() {
     // none open: nothing released, nothing said
     g_movie = nullptr; g_calls[0] = 0;
@@ -118,6 +135,7 @@ int main() {
     own_timer_not_forwarded();
     unknown_id_reports();
     kill_logged_once_per_id();
+    writes_mapped_as_writes();
     teardown_releases_open_movie();
     if (g_fail) { std::fprintf(stderr, "test_winmm_forward: %d FAILED\n", g_fail); return 1; }
     std::printf("test_winmm_forward: ok\n");

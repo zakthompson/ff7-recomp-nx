@@ -47,6 +47,7 @@ int ff7_interp_mark(uint32_t va) {
 }
 uint32_t ff7_interp_function_of(uint32_t) { return 0; }
 const char *ff7_mods_redirect(const char *, char *, unsigned) { return nullptr; }   // ff7_paths.c (linked for ff7_paths_parent)
+const char *ff7_mods_redirect_write(const char *, char *, unsigned) { return nullptr; }
 int ff7_mods_source(const char *, char *, unsigned) { return 0; }                  // ff7_paths.c (ff7_paths_source)
 unsigned long long ff7_mods_served_hash(void) { return 0; }                        // ff7_paths.c (the open watch)
 void mach_enter(void) {}

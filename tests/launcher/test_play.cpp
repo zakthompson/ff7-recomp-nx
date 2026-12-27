@@ -19,6 +19,7 @@
 #include "log.hpp"
 #include "mod_info.hpp"
 #include "fsutil.hpp"
+#include "iro_device.hpp"
 #include "mods.h"
 #include "mod_library.hpp"
 #include "paths.hpp"
@@ -722,6 +723,26 @@ TEST(engine_files_prepare_step) {
     set_log_hook_for_tests(nullptr);
     CHECK(logged("launcher: Play: mods prepared: 6 of 6 files there (0 extracted now, 0.0 MB), 0 over the budget, 0 "
                  "left to first use"));
+}
+
+// The console reads stored entries from the archive in place (src/mods/iro_device.hpp, turned on here): nothing to unpack
+TEST(engine_files_prepare_in_place) {
+    IroFx f;
+    g_lines.clear();
+    set_log_hook_for_tests(keep_line);
+    ff7mods::iro_device_test(true);
+    int unpacking = 0;
+    CHECK(f.play_on(Console::Switch1, [&](const ff7_mods_prepare_progress &q) { unpacking += q.phase == FF7_MODS_PREPARE_UNPACKING; }));
+    // the menu sounds' files keep their own copies: their paths are used after the next load
+    const std::string menu = ff7l::mod_files(f.p.mods() + "/profile.xml", f.p.cache("modfiles"), {"s/e10.bin"})[0];
+    ff7mods::iro_device_test(false);
+    set_log_hook_for_tests(nullptr);
+    CHECK(logged("launcher: Play: mods prepared: 0 of 0 files there (0 extracted now, 0.0 MB), 0 over the budget, 0 left to "
+                 "first use, 6 read from the mods' archives, "));
+    CHECK_EQ(unpacking, 0);
+    CHECK_EQ(f.extracted(), 0);
+    CHECK_EQ(menu, f.p.cache("modfiles") + "/sizes.iro/s/e10.bin");
+    CHECK_EQ(slurp(menu), std::string(10, '\x0a'));
 }
 
 TEST(engine_files_prepare_off_switch2) {

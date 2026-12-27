@@ -497,6 +497,7 @@ none set. Measurements: `docs/NX_CONSOLE_QUEUE.md`, Q-S1c-1 to Q-S1c-21.
 | `FF7_PROBE_SKIP` | 1 | FFNx probes for loose replacement files in folders the card does not have (`direct/<lgp>`, `mods/Textures`, `hext`, sound folders); each failed open cost about 0.5 ms. With 1, a folder neither the card nor an active mod has is answered "missing" without the card; a write under the folder turns skipping off for the run. `0`: every probe goes to the card. `src/hle/ff7_probe_skip.c`. |
 | `FF7_PATH_INDEX` | 1 | An in-memory listing of the game folder and mod cache, so a missing path is answered without a card access. `0` turns it off. `src/hle/ff7_path_index.c`, `src/host/ff7_boot.c`. |
 | `FF7_PATH_INDEX_MAX_KB` | 8192 | Memory the index may hold (1 to 4194304); over it, folders not listed yet stay unlisted and are looked up on the card, with one `[paths] index cap reached` line. |
+| `FF7_MODS_DIRECT` | 1 | A mod file stored uncompressed in its `.iro` is read from the `.iro` in place, not from a copy in the mod cache ("Files read in place" below). `0`: every file is unpacked, as in 0.2.1. Only where the `iro:` device exists (the consoles). Read by the game and by Play's Prepare. `src/mods/mods.cpp`, `src/mods/iro_device.cpp`. |
 | `FF7_GL_BUFRING` | 1 (Switch 1) | bgfx writes each dynamic buffer update through a ring of 3 GL buffers (`patches/bgfx/nx-0007`), so an update never waits for the GPU. `0`: stock. Ignored on Switch 2 (Vulkan). |
 | `FF7_GL_TRANSIENT_RING` | 1 (Switch 1) | bgfx's transient vertex and index buffers (the frame's overlay draws: quick menu, banners, booster icons, the `alt` label; the instance data too) are written through a ring of 3 GL buffers sized to the bytes used (`patches/bgfx/nx-0008`), not deleted and made again at the full 6 MB + 2 MB in every frame that uses one. A GL buffer is written at least 3 render frames after the frame it was drawn from in (the bound nx-0007 uses: the GPU at most 2 frames behind), in fact 6 (each of bgfx's two Frame objects has its own pair). Memory: the 3 GL buffers of each of the 4 transient buffers start small (a 256 KB step, up to the full size) in place of 16 MB held at once, and grow with the biggest frame; nothing is copied on the CPU. `FF7_PERF`'s `res` line gets `\| tbuf+ N MB ms` (the GL buffers made). `0`: bgfx's own. One line at start-up. Ignored on Switch 2 (Vulkan). The Mac build does not compile the OpenGL ES path: only the console shows the time saved. |
 | `FF7_GL_LOAD_DRAIN` | 1 (Switch 1) | After a load frame that made many textures the game waits for their uploads at once, while the old picture still shows, not in the two frames after it (`src/host/ff7_load_drain.h`, `patches/bgfx/nx-0009`, `patches/ffnx/nx-0032`; "Texture uploads after a load", below). `0`: it never waits there. Anything else: the default, with a note. One line at start-up; one more, once, if the limit is reached. Ignored on Switch 2 (Vulkan). |
@@ -1362,6 +1363,27 @@ launcher's first picture is up: a prepared cache of 43,000 files takes about 9 m
 for it, and so does Quick Launch, which then goes on by itself. Whether the
 pacing keeps the clock ticking is Q-S1c-8's to show: its boot 0 deletes Echo-S's folder (about 22,500 files) and boot 1
 Avalanche Arisen's, each through a changed line in `modcache.stamps`, with the tester watching the clock.
+
+#### Files read in place (0.2.2)
+
+A small file costs several times less in one read from its archive than as a file of its own in a big folder of the card
+(chibi field models on the Switch 1: 1.5 ms and 10.5 ms). So where the `iro:` device exists (`src/mods/iro_device.hpp`), a mod's
+stored entry opens as `iro:/<its cache folder>/<entry>`, and nothing of it is in the mod cache. The mod overlay decides per
+entry (`start_in_place`, `entry_path`), and these are still unpacked:
+
+- compressed entries;
+- what the game may write. An open for writing, a delete or a rename asks through `hle_host_path_write`
+  (`patches/pcrecomp/nx-0016` for the game's own `CreateFileA`) and gets the copy; every later open in that run gets it too, so the game
+  reads back what it wrote. Saves and the game's settings (`*.ff7`, `*.cfg`, and everything below `save/`) are always copies: what is
+  written into those stays over the runs. What is written into any other file of a mod is forgotten at the next start;
+- names the device refuses, an archive that cannot be opened a second time, and the launcher's own small cache.
+
+One line at load says how many archives and files (`[mods] read in place: ...`), and one more for each archive that is not, with
+the reason. Prepare plans only what is unpacked and says how many are not (`(<n> more read in place)`). Copies an earlier version made
+are not used any more (`ff7_mods_copy_unused`); an earlier version put back uses them again and unpacks what is missing.
+
+A file read in place has the archive's date less its place in the archive's list, in seconds: FFNx keeps decoded pictures by
+name, size and date, and a Conditional folder can put another file of the same size under one name.
 
 #### The mod cache's size in Settings, and the other walks (final review, fix E)
 

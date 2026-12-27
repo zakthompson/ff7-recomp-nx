@@ -52,6 +52,7 @@ FILE *ffnx_fopen(const char *path, const char *mode);
 int ffnx_stat(const char *path, struct stat *st);
 int ffnx_access(const char *path, int mode);
 const char *hle_host_path(const char *guest, char *buf, unsigned n);   // src/hle/ff7_paths.c
+const char *hle_host_path_write(const char *guest, char *buf, unsigned n);   // for a file that may be written, deleted or renamed
 #ifdef __cplusplus
 }
 #endif

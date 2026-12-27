@@ -20,6 +20,16 @@
  * archive is unchanged), so every consumer -- the game's CreateFile, FFNx's fopen, FFmpeg --
  * opens an ordinary file.
  *
+ * Where the iro: device exists (the consoles: iro_device.hpp), an entry stored without compression is not extracted but
+ * read from the archive in place: its path is "iro:/<the archive's cache folder>/<entry>", which the same calls open. Only
+ * with the game's mod cache (<files>/modcache). FF7_MODS_DIRECT, read at each load: 1 (the default), or 0: every entry is
+ * extracted, as before. Still extracted: compressed entries; what the game may write (an open for writing, from then on
+ * for the run; anything below save/; *.ff7 and *.cfg); a name the device refuses; an archive that cannot be opened a second
+ * time. One line at load, "[mods] read in place: <n> of <m> archive(s), <k> file(s) in them (FF7_MODS_DIRECT=1, the
+ * default), <ms> ms", and one per archive that is not read so, with the reason. The mod cache's size limit and Prepare
+ * have nothing to do with such an entry (Prepare says how many: "<n> files planned (<k> more read in place)"); a copy of it
+ * that an earlier version made stays in the cache, unused (ff7_mods_copy_unused).
+ *
  * Each archive's folder in the game's mod cache (<cache>/<lower-case archive file name>, the cache folder named
  * "modcache") carries a stamp, .ff7r-stamp, holding one line
  * "ff7r-modcache 1 <archive size> <archive mtime>\n" (decimal; the archive's stat at load): written when the load
@@ -149,6 +159,7 @@ typedef struct ff7_mods_prepare_opts {
 typedef struct ff7_mods_prepare_result {
     unsigned mods, planned, present, extracted, over_budget, too_big, failed;
     unsigned long long bytes_extracted; int cancelled, space_stop, wiped; long long ms;
+    unsigned in_place;                    /* files read from their archives in place: not planned, not in the counts above */
 } ff7_mods_prepare_result;
 /* 0, or -1 (no mods loaded, or the cache is not the game's mod cache: one line). o NULL: plan and report only. */
 int ff7_mods_prepare(const ff7_mods_prepare_opts *o, ff7_mods_prepare_result *r);
@@ -168,6 +179,21 @@ unsigned long long ff7_mods_test_prepare_heads(void);
 /* `rel` is a path relative to the game root ('/' separators, any case). If an active mod
  * replaces it, write the host path of the replacement into buf and return buf; else NULL. */
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
+
+/* The same for an open that may write, a delete or a rename: always a file on the card, never the iro: device (the
+ * entry's copy in the cache, made if it is not there). Every later open of that entry gets the copy too, for the run. */
+const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n);
+
+/* 1 if copy, a file's path in the mod cache as loaded now (<cache>/<folder>/<entry>), is an entry's that is read from its
+ * archive in place: no open uses the copy any more, so it can be deleted (then .ff7r-prepared of its folder must go too: an
+ * earlier version's says that the copies are there). 0: in use, or not known: a compressed entry's, one the game may
+ * write, a marker, no archive's that is loaded, or nothing is read in place (FF7_MODS_DIRECT=0, no device, no mods). */
+int ff7_mods_copy_unused(const char *copy);
+
+/* The path that opens the same archive entry now: path is one an earlier run gave for it, <cache>/<folder>/<entry> or
+ * iro:/<folder>/<entry> (a save state's open file). The device's, or its copy's in the cache, extracted if it is not there.
+ * NULL: not such a path, its archive is not loaded or has no such entry, it cannot be extracted, or buf is too small. */
+const char *ff7_mods_path_now(const char *path, char *buf, unsigned n);
 
 /* Where the mod cache's background work runs: the prune of unused cache folders (at ff7_mods_load), and the size limit's
  * scan (at ff7_mods_load) and eviction (in a redirect or Prepare). 1: on the caller's thread, before the call returns

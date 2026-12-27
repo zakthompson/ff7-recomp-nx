@@ -27,7 +27,7 @@ GM=("$O/guest_mem.o" "$O/guest_mem_posix.o" "$O/guest_mem_pick.o")
 "$CC" -O1 -g -Wall -Werror -I"$R" -I"$RW" -I"$ROOT/src/hle" -c "$ROOT/src/hle/ff7_winmm.c" -o "$O/ff7_winmm.o"
 "$CC" -O1 -g -Wall -Werror -c "$ROOT/src/host/ff7_trail.c" -o "$O/ff7_trail.o"   # win32_compat.cpp's FF7_TRAIL probe
 FF=(-I"$ROOT/src/ffnx_port/include" -I"$ROOT/src/ffnx_port/include_stub_ffmpeg" -I"$ROOT/src/host")
-printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned);\n' > "$O/winmm_pre.h"
+printf 'extern "C" const char *hle_host_path(const char *, char *, unsigned), *hle_host_path_write(const char *, char *, unsigned);\n' > "$O/winmm_pre.h"
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \
   -c "$ROOT/src/ffnx_port/win32_compat.cpp" -o "$O/win32_compat.o"
 "$CXX" -std=c++17 -O1 -g -Wall -Werror -DFFNX_ANDROID=1 -D_GNU_SOURCE -DNOMINMAX -include "$O/winmm_pre.h" "${INC[@]}" "${FF[@]}" \

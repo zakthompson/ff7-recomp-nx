@@ -15,11 +15,14 @@
 
 namespace ff7mods {
 
+constexpr char kIroPrefix[] = "iro:/";
+
 // The longest path served, with its NUL: a save state holds an open file's path in 512 bytes (ff7_savestate.c), the
 // smallest buffer such a path goes through.
 constexpr size_t kIroPathMax = 512;
 
-// Before the game's threads start (ff7_mods_load). mtime: the archive's, as stat'ed at load. False: not served, the
+// Before the game's threads start (ff7_mods_load). mtime: the archive's, as stat'ed at load; a file's own time is that
+// less its place in the archive's list, in seconds, so no two entries of an archive have the same. False: not served, the
 // caller extracts (no device, the archive cannot be opened again, a folder name already added or not a single name).
 // Entries left out, which iro_device_path answers "" for: compressed ones, those past the end of a cut archive, those
 // below a folder "save" (the game writes there), and names that are no plain path ("..", ':', an empty part).
@@ -53,6 +56,7 @@ int iro_path_stat(const char *path, struct stat *st, int *err);         // from 
 #if !defined(__SWITCH__)
 // Tests: the device on or off without newlib. before_read (may be null) is called before each request to the card with
 // its place in the archive, its buffer and its length; what it returns, if not 0, is the errno the request fails with.
+// Also before an archive is opened, with a null buffer: not 0, it cannot be.
 void iro_device_test(bool on, int (*before_read)(uint64_t off, void *buf, size_t n) = nullptr);
 #endif
 #endif

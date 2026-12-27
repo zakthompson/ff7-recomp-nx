@@ -31,8 +31,7 @@ IroDeviceStats iro_device_stats() { return {}; }
 namespace ff7mods {
 
 namespace {
-constexpr char kPrefix[] = "iro:/";
-constexpr size_t kPrefixLen = sizeof kPrefix - 1;
+constexpr size_t kPrefixLen = sizeof kIroPrefix - 1;
 constexpr uint64_t kWhole = 1u << 20;     // an entry up to this is fetched whole at its first read
 constexpr uint64_t kPiece = 256 * 1024;   // a larger one: the least asked for at a time (64 KB pieces were as slow as files)
 
@@ -62,6 +61,7 @@ public:
 #else
     ~Card() { if (fd_ >= 0) ::close(fd_); }
     bool open(const std::string &path) {
+        if (auto *before = g_before_read.load()) if (before(0, nullptr, 0)) return false;
         fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         struct stat st;
         if (fd_ < 0 || fstat(fd_, &st) != 0) return false;
@@ -116,7 +116,7 @@ private:
     uint64_t size_ = 0;
 };
 
-struct Where { uint64_t offset; uint32_t length; };
+struct Where { uint64_t offset; uint32_t length, index; };   // index: its place in the archive's list
 // Never changed once it is in the table, so it is read without the lock.
 struct Archive {
     std::string folder;                             // IroArchive::key
@@ -156,7 +156,7 @@ std::shared_ptr<const Archive> archive(const std::string &folder_key) {
 int look_up(const char *path, std::shared_ptr<const Archive> *a, Where *w) try {
     const size_t n = strnlen(path, kIroPathMax);
     if (n >= kIroPathMax) return ENAMETOOLONG;
-    if (std::strncmp(path, kPrefix, kPrefixLen) != 0) return ENOENT;
+    if (std::strncmp(path, kIroPrefix, kPrefixLen) != 0) return ENOENT;
     const std::string key = IroArchive::key(std::string(path + kPrefixLen, n - kPrefixLen));
     const size_t slash = key.find('\\');
     if (slash == std::string::npos) return ENOENT;
@@ -175,7 +175,9 @@ void fill_stat(struct stat *st, const Archive &a, const Where &w) {
     st->st_mode = S_IFREG | 0444;
     st->st_nlink = 1;
     st->st_size = (off_t)w.length;
-    st->st_mtime = st->st_ctime = st->st_atime = (time_t)a.mtime;
+    // each entry its own time: FFNx takes a picture it has decoded for the same file by its name, size and time, and a
+    // Conditional folder can put another entry of the same size under that name
+    st->st_mtime = st->st_ctime = st->st_atime = (time_t)(a.mtime - w.index);
     // stdio's buffer, where a C library asks (newlib's is 1 KB whatever this says): small, as the reads come from memory
     st->st_blksize = 1024;
     st->st_blocks = (blkcnt_t)((w.length + 511ull) / 512);
@@ -334,10 +336,11 @@ bool iro_device_add(const std::string &folder, const IroArchive &a, int64_t mtim
     if (made->folder.find('\\') != std::string::npos || !servable(made->folder) || !made->card.open(a.path())) return false;
     made->files.reserve(a.entries().size());
     const uint64_t size = made->card.size();
-    for (const IroArchive::Entry &e : a.entries()) {
+    for (uint32_t i = 0; i < a.entries().size(); i++) {
+        const IroArchive::Entry &e = a.entries()[i];
         std::string key = IroArchive::key(e.name);
         if ((e.flags & 0xFu) == 0 && e.offset <= size && e.length <= size - e.offset && servable(key))
-            made->files[std::move(key)] = Where{ e.offset, e.length };
+            made->files[std::move(key)] = Where{ e.offset, e.length, i };
         else made->files.erase(key);   // a name listed twice: the later entry counts, as in IroArchive
     }
     std::lock_guard<std::mutex> lk(g_lock);
@@ -355,7 +358,7 @@ void iro_device_clear() {
 
 std::string iro_device_path(const std::string &folder, const std::string &entry) {
     if (!iro_device_ready()) return std::string();
-    std::string p = kPrefix + folder + "/" + entry;
+    std::string p = kIroPrefix + folder + "/" + entry;
     std::replace(p.begin() + kPrefixLen, p.end(), '\\', '/');
     std::shared_ptr<const Archive> a;
     Where w{};

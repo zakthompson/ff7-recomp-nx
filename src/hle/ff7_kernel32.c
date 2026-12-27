@@ -298,7 +298,7 @@ static void k_CreateDirectoryA(void) {
     RET(made || (p && errno == EEXIST) ? 1 : 0, 2);
 }
 static void k_DeleteFileA(void) {
-    char hp[1024]; const char *p = hle_host_path(ASTR(0), hp, sizeof hp);
+    char hp[1024]; const char *p = hle_host_path_write(ASTR(0), hp, sizeof hp);
     int gone = p && unlink(p) == 0;
     if (gone) ff7_pathindex_note(p, FF7PI_REMOVED);
     RET(gone, 1);
@@ -306,7 +306,7 @@ static void k_DeleteFileA(void) {
 /* Win32 MoveFile fails when the target exists: Horizon's rename already does, POSIX's would overwrite, so no replace helper here. */
 static void k_MoveFileA(void) {
     char a[1024], b[1024];
-    const char *pa = hle_host_path(ASTR(0), a, sizeof a), *pb = hle_host_path(ASTR(1), b, sizeof b);
+    const char *pa = hle_host_path_write(ASTR(0), a, sizeof a), *pb = hle_host_path_write(ASTR(1), b, sizeof b);
     int was = pa ? ff7_pathindex_lookup(pa) : FF7PI_UNKNOWN;
     int moved = pa && pb && rename(pa, pb) == 0;
     if (moved) ff7_pathindex_note_moved(pa, pb, was);

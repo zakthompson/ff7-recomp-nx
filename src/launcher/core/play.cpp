@@ -227,8 +227,9 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
             "when it first needs them (%u of %u files there, %u extracted now, %.1f MB, %lld ms)", there, r.planned,
             r.extracted, mbx, r.ms);
     } else {
+        const std::string in_place = r.in_place ? std::to_string(r.in_place) + " read from the mods' archives, " : "";
         log("launcher: Play: mods prepared: %u of %u files there (%u extracted now, %.1f MB), %u over the budget, %u left to "
-            "first use, %lld ms%s", there, r.planned, r.extracted, mbx, r.over_budget, r.too_big, r.ms,
+            "first use, %s%lld ms%s", there, r.planned, r.extracted, mbx, r.over_budget, r.too_big, in_place.c_str(), r.ms,
             r.failed ? " (some could not be written: see launcher.log's [mods] lines; the game unpacks them at first use)" : "");
     }
 }

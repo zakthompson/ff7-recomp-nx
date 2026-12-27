@@ -338,14 +338,16 @@ LSTATUS RegCloseKey(HKEY) { return ERROR_SUCCESS; }
 // After the mapping (the mod overlay included: a mod's file is extracted and noted inside it), a read of a file the
 // path index knows is not there fails with ENOENT without the card (FF7_PERF: counted as "absent", not as a failed
 // open). A write that succeeded notifies the index.
+// A mod's file opened for writing (or deleted) is its copy on the card, never the archive it is read from in place.
 static const char *host_path(const char *p, char *buf, unsigned n) { return p ? hle_host_path(p, buf, n) : p; }
+static const char *host_path_write(const char *p, char *buf, unsigned n) { return p ? hle_host_path_write(p, buf, n) : p; }
 static bool writes(const char *mode) { return mode && (strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+')); }
 FILE *ffnx_fopen(const char *path, const char *mode) {
     if (writes(mode)) ff7_probe_skip_written(path);
     else if (ff7_probe_skip(path)) { errno = ENOENT; return nullptr; }
     FF7R_PERF_T0(t0);
-    char b[1024]; const char *h = host_path(path, b, sizeof b);
     const bool w = writes(mode);
+    char b[1024]; const char *h = w ? host_path_write(path, b, sizeof b) : host_path(path, b, sizeof b);
     if (!w && ff7_host_path_absent(h)) {
         FF7R_PERF(ff7r_perf_file(FF7R_PERF_FILE_ABSENT, t0, 0, h));
         errno = ENOENT;
@@ -411,7 +413,7 @@ BOOL CloseHandle(HANDLE h) {
     return FALSE;
 }
 BOOL DeleteFileA(LPCSTR name) {
-    char b[1024]; const char *h = host_path(name, b, sizeof b);
+    char b[1024]; const char *h = host_path_write(name, b, sizeof b);
     if (unlink(h) != 0) return FALSE;
     ff7_pathindex_note(h, FF7PI_REMOVED);
     return TRUE;

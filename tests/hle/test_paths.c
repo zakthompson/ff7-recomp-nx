@@ -16,6 +16,8 @@
 #include "ff7_path_index.h"
 
 const char *hle_host_path(const char *guest, char *buf, unsigned n);
+const char *hle_host_path_write(const char *guest, char *buf, unsigned n);
+const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
 void ff7_restore_guest_cwd(const char *cwd);
 int ff7_set_guest_cwd(const char *guest_path);
 
@@ -68,8 +70,20 @@ int ff7_mods_source(const char *rel, char *buf, unsigned n) {
     if (!g_mods_on || strcasecmp(rel, g_tex_rel)) return 0;
     return snprintf(buf, n, "%s", g_tex_name) < (int)n ? 1 : -1;
 }
+/* 0.2.2: the redirect of an open that may write: the copy of data/battle/stored.p, which a read gets as the device's path */
+const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n) {
+    if (!g_mods_on || strcasecmp(rel, "data/battle/stored.p")) return ff7_mods_redirect(rel, buf, n);
+    g_served = 2;
+    snprintf(buf, n, "/test/modcache/m/data/battle/stored.p");
+    return buf;
+}
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) {
     g_served = 0;
+    if (g_mods_on && !strcasecmp(rel, "data/battle/stored.p")) {
+        g_served = 2;
+        snprintf(buf, n, "iro:/m/data/battle/Stored.p");
+        return buf;
+    }
     if (!g_mods_on) return 0;
     g_redirects++;
     if (!strcasecmp(rel, g_tex_rel)) {
@@ -265,6 +279,25 @@ static void check_source(void) {
     ok_if(ff7_paths_source_opened() == 1, "source: mods off, opened from the game folder: 1");
 }
 
+/* 0.2.2: a mod's entry read in place: a read opens the device's path, a write the copy; both from either form of a path */
+static void check_write(void) {
+    static const char *const forms[] = { "data\\battle\\STORED.p", "/test/game/data/battle/stored.p", "C:\\FF7\\data\\battle\\stored.p" };
+    char b[256], c[256];
+    g_mods_on = 1;
+    ff7_pathindex_init(1, "/test/game", &FAKE);
+    ff7_pathindex_add_root("/test/modcache");
+    for (int i = 0; i < 3; i++) {
+        ok_if(!strcmp(hle_host_path(forms[i], b, sizeof b), "iro:/m/data/battle/Stored.p"), "write: a read gets the device's path");
+        ok_if(ff7_host_path_absent(b) == 0, "write: which the path index does not call missing");
+        ok_if(!strcmp(hle_host_path(b, c, sizeof c), b), "write: mapped again, it stays as it is");
+        ok_if(!strcmp(hle_host_path_write(forms[i], c, sizeof c), "/test/modcache/m/data/battle/stored.p"), "write: a write gets the copy");
+        ok_if(!strcmp(hle_host_path(forms[i], b, sizeof b), "iro:/m/data/battle/Stored.p"), "write: only that one mapping");
+    }
+    ok_if(!strcmp(hle_host_path_write("data\\battle\\rtaa.p", b, sizeof b), "data/battle/rtaa.p"), "write: no mod's: the game's own file");
+    g_mods_on = 0;
+    ff7_pathindex_init(0, "/test/game", &FAKE);
+}
+
 int main(void) {
     check_failure_logs();
     expect_parent("/a/b/game", "boosters.txt", 64, 0, "/a/b/boosters.txt");                                  /* paths_parent_basic */
@@ -299,6 +332,7 @@ int main(void) {
     ff7_restore_guest_cwd("");
     check_index();
     check_source();
+    check_write();
     if (fails) { printf("test_paths: %d FAILED\n", fails); return 1; }
     printf("test_paths: all passed\n");
     return 0;

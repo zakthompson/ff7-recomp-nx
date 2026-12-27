@@ -130,6 +130,13 @@ int ff7_paths_parent(char *out, size_t n, const char *name) {
 static int has_device_prefix(const char *s) { return ff7_paths_device_prefix(s); }
 
 static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping skips the mod overlay */
+static __thread int g_for_write; /* hle_host_path_write: a mod's file is one on the card */
+
+/* The file a mod puts in rel's place (under the game folder), or NULL */
+static const char *mod_file(const char *rel, char *buf, unsigned n) {
+    if (g_no_mods) return NULL;
+    return g_for_write ? ff7_mods_redirect_write(rel, buf, n) : ff7_mods_redirect(rel, buf, n);
+}
 
 #ifdef FF7_PERF_PROBES
 static __thread int t_map_flags;   /* FF7_PERF: this thread's mapping in progress (ff7_perf.h FF7R_PERF_OPEN_*) */
@@ -188,7 +195,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
         if (gl && !strncasecmp(buf, game_root, gl) && buf[gl] == '/') {
             char rel[1024], mod[1024];
             snprintf(rel, sizeof rel, "%s", buf + gl + 1);
-            if (!g_no_mods && ff7_mods_redirect(rel, mod, sizeof mod)) {
+            if (mod_file(rel, mod, sizeof mod)) {
                 MAP_FLAG(FF7R_PERF_OPEN_MOD);
                 if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, mod);
                 source_note(rel, 1);
@@ -272,7 +279,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
         if (len >= sizeof out) break;
     }
     /* 7th Heaven mods (src/mods/mods.h): a replaced game file opens its replacement. */
-    if (len && !g_no_mods && ff7_mods_redirect(out, buf, n)) {
+    if (len && mod_file(out, buf, n)) {
         MAP_FLAG(FF7R_PERF_OPEN_MOD);
         if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, buf);
         return buf;
@@ -321,6 +328,13 @@ const char *hle_host_path(const char *guest, char *buf, unsigned n) {
 #endif
     const char *r = host_path(guest, buf, n);
     FF7R_PERF(ff7r_perf_open(t0, r, t_map_flags));
+    return r;
+}
+
+const char *hle_host_path_write(const char *guest, char *buf, unsigned n) {
+    g_for_write = 1;
+    const char *r = hle_host_path(guest, buf, n);
+    g_for_write = 0;
     return r;
 }
 

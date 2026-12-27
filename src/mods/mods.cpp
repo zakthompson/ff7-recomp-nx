@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include <vector>
 #include "iro.hpp"
+#include "iro_device.hpp"
 #include "pace_gate.hpp"
 #include "fs_priority.hpp"
 #include "modinfo.hpp"
@@ -314,6 +315,11 @@ struct Mod {
     // active Conditionals, active ModFolders, then the mod root (always, unlike files).
     std::vector<std::string> hext_folders;
     std::set<std::string> left_out;         // an archive's entry names that are no file inside its folder (leave_out)
+    // By entry (its place in iro->entries()): 1, its file is read from the archive (iro_device.hpp), not from a copy in the
+    // cache. 0 from its first open for writing on: the copy then holds what the game wrote. Empty: no entry is. Under g.lock.
+    std::vector<char> in_place;
+    char &in_place_of(const IroArchive::Entry &e) { return in_place[(size_t)(&e - iro->entries().data())]; }
+    bool reads_in_place(const IroArchive::Entry &e) const { return !in_place.empty() && in_place[(size_t)(&e - iro->entries().data())]; }
 };
 
 struct Override {
@@ -974,6 +980,99 @@ std::string materialize(const Mod &m, int mi, const std::string &entry) {
     return out;
 }
 
+// ---- Stored entries read from their archives in place (mods.h FF7_MODS_DIRECT) ----
+// A file the game writes itself, by its name: a save, or its settings (ff7input.cfg, ff7sound.cfg). A mod may bring its
+// own: the game then writes into the copy in the cache, in every run, so such an entry is always a copy. (Below a folder
+// "save" the device refuses every name.)
+bool game_writes(const std::string &entry) {
+    const std::string n = lower(entry.size() > 4 ? entry.substr(entry.size() - 4) : entry);
+    return n == ".ff7" || n == ".cfg";
+}
+// A game path below a folder "save": any mod file may be asked for there (watched_prefixes: a mod's x is also save/x)
+bool below_save(const std::string &rel) { return rel.compare(0, 5, "save/") == 0 || rel.find("/save/") != std::string::npos; }
+
+// Gives the loaded archives to the device and marks the entries it serves. One line with the counts, one per archive that
+// is not served, saying why. Under g.lock, before the game's threads start.
+void start_in_place() {
+    const auto t0 = std::chrono::steady_clock::now();
+    unsigned archives = 0, served = 0;
+    size_t files = 0;
+    for (const auto &mp : g.mods) archives += mp->iro != nullptr;
+    if (!archives) return;
+    const char *env = std::getenv("FF7_MODS_DIRECT");
+    const std::string v = env ? env : "";
+    if (!v.empty() && v != "0" && v != "1") std::fprintf(stderr, "[mods] FF7_MODS_DIRECT=%s is not 0 or 1: 1, the default\n", v.c_str());
+    const char *off = v == "0" ? "FF7_MODS_DIRECT=0" : !iro_device_ready() ? "there is no iro: device here" : nullptr;
+    if (off) {
+        std::fprintf(stderr, "[mods] read in place: 0 of %u archive(s) (%s): their files are unpacked into the mod cache\n", archives, off);
+        return;
+    }
+    for (const auto &mp : g.mods) {
+        Mod &m = *mp;
+        if (!m.iro) continue;
+        const std::vector<IroArchive::Entry> &es = m.iro->entries();
+        const char *why = nullptr;
+        size_t n = 0;
+        if (std::none_of(es.begin(), es.end(), [](const IroArchive::Entry &e) { return (e.flags & 0xFu) == 0; }))
+            why = "all its files are compressed";
+        else if (m.mtime < 0) why = "its time cannot be read";
+        else if (!iro_device_add(m.cache_dir, *m.iro, m.mtime))   // (false for a second archive of one folder too: never the first's files)
+            why = "it cannot be opened a second time, or its folder's name is taken";
+        else {
+            m.in_place.assign(es.size(), 0);
+            for (size_t i = 0; i < es.size(); i++)
+                if ((es[i].flags & 0xFu) == 0 && !game_writes(es[i].name) && !is_cache_marker(lower(clean_rel(es[i].name))) &&
+                    !iro_device_path(m.cache_dir, es[i].name).empty()) {
+                    m.in_place[i] = 1;
+                    n++;
+                }
+            if (!n) why = "none of its stored files has a name the device takes";
+        }
+        if (why) {
+            std::fprintf(stderr, "[mods] %s: not read in place (%s): its files are unpacked into the mod cache\n", m.name.c_str(), why);
+            continue;
+        }
+        served++;
+        files += n;
+    }
+    std::fprintf(stderr, "[mods] read in place: %u of %u archive(s), %zu file(s) in them (FF7_MODS_DIRECT=1%s), %lld ms\n", served,
+                 archives, files, v == "1" ? "" : ", the default",
+                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+}
+
+// The path that opens m's entry now: the device's, or its copy's in the cache (made if it is not there; "" when it cannot
+// be). copy: it may be written, so it is the copy, from now on for every open. Under g.lock.
+std::string entry_path(Mod &m, int mi, const std::string &entry, bool copy) {
+    if (!m.in_place.empty())
+        if (const IroArchive::Entry *e = m.iro->find(entry); e && m.reads_in_place(*e)) {
+            if (copy) m.in_place_of(*e) = 0;
+            else if (std::string p = iro_device_path(m.cache_dir, e->name); !p.empty()) return p;   // the archive's spelling: one name per file
+        }
+    return materialize(m, mi, entry);
+}
+
+// The entry whose copy path is (<cache>/<folder>/<entry>) or which the device names so (iro:/<folder>/<entry>), of an
+// archive loaded now, and its mod's index; null: none. Under g.lock.
+const IroArchive::Entry *entry_at(const std::string &path, int *mi) {
+    const std::string pre = g.cache + "/", dev = kIroPrefix;
+    size_t at;
+    if (!g.cache.empty() && path.compare(0, pre.size(), pre) == 0) at = pre.size();
+    else if (path.compare(0, dev.size(), dev) == 0) at = dev.size();
+    else return nullptr;
+    const size_t slash = path.find('/', at);
+    if (slash == std::string::npos) return nullptr;
+    const std::string folder = lower(path.substr(at, slash - at)), name = path.substr(slash + 1);
+    if (is_cache_marker(lower(name))) return nullptr;   // the folder's own, whatever the archive holds
+    for (size_t i = 0; i < g.mods.size(); i++) {
+        const Mod &m = *g.mods[i];
+        if (!m.iro || m.cache_dir != folder) continue;
+        const IroArchive::Entry *e = m.iro->find(name);
+        *mi = (int)i;
+        return e && !m.left_out.count(e->name) ? e : nullptr;
+    }
+    return nullptr;
+}
+
 // ---- The cache folders' stamps, and the trusted ones in the path index (S1c) ----
 // The stamp's line for this archive (mods.h): its size and mtime as stat'ed at load.
 std::string stamp_line(const Mod &m) {
@@ -1080,24 +1179,32 @@ int trust_cache_folder(Mod &m) {
 
 // The trusted folders' listings into the path index before the game's first open, several folders at a time (as
 // read_dirs_ahead, at most 8 at once). Only the folders an active override's entry is in, each listed after its parent
-// has been (so none is listed twice), and none below a folder not there. All joined before it returns: a redirect
-// finds them listed. Under g.lock.
+// has been (so none is listed twice), and none below a folder not there. An entry read in place needs no copy, so no
+// listing. All joined before it returns: a redirect finds them listed. Under g.lock.
 void prelist_cache() {
     const auto t0 = std::chrono::steady_clock::now();
     std::unordered_map<std::string, std::vector<std::string>> kids;   // folder -> its subfolders to list
     std::vector<std::string> queue;                                   // the trusted mods' folders first
     std::set<std::string> seen;
-    for (const auto &mp : g.mods)
-        if (mp->cache_trusted && seen.insert(join(g.cache, mp->cache_dir)).second) queue.push_back(join(g.cache, mp->cache_dir));
+    std::set<int> copies;                                             // the mods with a file that is a copy in the cache
     std::set<std::pair<int, std::string>> dirs;                       // (mod, an entry's folder in the archive)
     for (const auto &kv : g.map)
         for (const Override &o : kv.second) {
             const Mod &m = *g.mods[o.mod];
             if (!m.cache_trusted || !m.iro || o.host) continue;
+            if (!m.in_place.empty())
+                if (const IroArchive::Entry *e = m.iro->find(o.file); e && m.reads_in_place(*e)) continue;
+            copies.insert(o.mod);
             const std::string rel = clean_rel(o.file);
             const size_t slash = rel.rfind('/');
             if (slash != std::string::npos) dirs.insert({ o.mod, rel.substr(0, slash) });
         }
+    for (size_t i = 0; i < g.mods.size(); i++) {
+        const Mod &m = *g.mods[i];
+        if (m.cache_trusted && (m.in_place.empty() || copies.count((int)i)) && seen.insert(join(g.cache, m.cache_dir)).second)
+            queue.push_back(join(g.cache, m.cache_dir));
+    }
+    if (queue.empty()) return;                                        // every file is read in place
     for (const auto &d : dirs) {
         std::string parent = join(g.cache, g.mods[d.first]->cache_dir), rel = d.second;
         for (size_t i = 0; i < rel.size();) {
@@ -1367,8 +1474,10 @@ bool card_refuses_name(const std::string &rel) {
 // it ever is); a path under flevel.lgp/ takes every override, since ff7_mods_redirect_nth falls back to lower mods'
 // field files (#122); a path the redirect refuses (refused_locked) takes none. Each archive mod's entries once, in D6's order: compressed (LZS, LZMA) first, then by stored
 // length, smallest first (ties: the archive's own order). Folder mods and patched copies (o.host) are files already.
+// Entries read in place are not in it: *in_place (may be null) gets their number.
 // Indexed like g.mods. Under g.lock; reads nothing from the card.
-std::vector<std::vector<const IroArchive::Entry *>> prepare_plan_locked() {
+std::vector<std::vector<const IroArchive::Entry *>> prepare_plan_locked(unsigned *in_place) {
+    if (in_place) *in_place = 0;
     std::vector<std::vector<const IroArchive::Entry *>> plan(g.mods.size());
     std::vector<std::set<const IroArchive::Entry *>> seen(g.mods.size());
     for (const auto &kv : g.map) {
@@ -1380,7 +1489,10 @@ std::vector<std::vector<const IroArchive::Entry *>> prepare_plan_locked() {
         for (const Override &o : kv.second) {
             const Mod &m = *g.mods[o.mod];
             if (m.iro && !o.host)
-                if (const IroArchive::Entry *e = m.iro->find(o.file); e && seen[o.mod].insert(e).second) plan[o.mod].push_back(e);
+                if (const IroArchive::Entry *e = m.iro->find(o.file); e && seen[o.mod].insert(e).second) {
+                    if (!m.reads_in_place(*e)) plan[o.mod].push_back(e);
+                    else if (in_place) ++*in_place;
+                }
             if (!every && always_active(o.cond, key)) break;
         }
     }
@@ -2078,6 +2190,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     const auto t_begin = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lk(g.lock);
     g_dirs.clear();
+    iro_device_clear();   // before the archives go: nothing here holds their files open after an unload
     g.mods.clear();
     g.map.clear();
     g.order_moves.clear();
@@ -2396,7 +2509,9 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     // the launcher's own (cache/modfiles, index off) and the tools' never use the stamps, and a stamp read per archive
     // per call there would be card time for nothing. Not tied to FF7_PATH_INDEX: an index-off run still stamps the
     // folders it makes, so a later run with the index on can trust them.
+    // Read in place, in the game's mod cache only too: the launcher keeps the paths of its menu files over later loads.
     if (is_game_cache(g.cache)) {
+        start_in_place();
         int archives = 0, trusted = 0, made = 0;
         for (const auto &mp : g.mods)
             if (mp->iro) {
@@ -2467,7 +2582,8 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         std::fprintf(stderr, "[mods] prepare: budget %.1f MB, not the setting's %.1f MB: 0.8 x the mod cache's %.1f MB size "
                              "limit\n", mb(budget), mb(o.budget_bytes), mb(limit));
     }
-    const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked();
+    const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked(&r.in_place);
+    const std::string more = r.in_place ? " (" + std::to_string(r.in_place) + " more read in place)" : std::string();
     // progress in one measure: the planned entries' stored bytes, each counted once it is dealt with (whatever became
     // of it), so bytes_done reaches bytes_total at the end of a whole run. Atomics: the workers add to them.
     std::atomic<unsigned> files_done{0};
@@ -2611,9 +2727,10 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             g_prepare_plan_paced = gate.ops();
             mods_done = mods_total;
             report(true);
-            std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, 0 extracted (0.0 MB), %u over the "
+            std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned%s, %u present, 0 extracted (0.0 MB), %u over the "
                                  "budget, %u left to first use, %lld ms, unchanged since the last run (inputs %s): no size "
-                                 "read, no folder listed\n", r.mods, r.planned, r.present, r.over_budget, r.too_big, r.ms, run_hex);
+                                 "read, no folder listed\n", r.mods, r.planned, more.c_str(), r.present, r.over_budget, r.too_big, r.ms,
+                         run_hex);
             return 0;
         }
     }
@@ -3328,11 +3445,11 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
     char failed_s[40] = "";
     if (r.failed) std::snprintf(failed_s, sizeof failed_s, ", %u failed", r.failed);
     const double secs = extract_ms > 0 ? (double)extract_ms / 1000.0 : 0.001;
-    std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned, %u present, %u extracted (%.1f MB), %u over the budget, "
+    std::fprintf(stderr, "[mods] prepare: %u mod(s), %u files planned%s, %u present, %u extracted (%.1f MB), %u over the budget, "
                          "%u left to first use, %lld ms%s%s%s, %d thread(s), extraction %lld ms, read %lld ms, unpack %lld ms, "
                          "write %lld ms, create %lld ms, close %lld ms, rename %lld ms, mkdir %lld ms, paused %lld ms, "
                          "%.1f MB/s written\n",
-                 r.mods, r.planned, r.present, r.extracted, mb(r.bytes_extracted), r.over_budget, r.too_big, r.ms,
+                 r.mods, r.planned, more.c_str(), r.present, r.extracted, mb(r.bytes_extracted), r.over_budget, r.too_big, r.ms,
                  r.cancelled ? ", cancelled" : "", r.space_stop ? ", stopped: card nearly full" : "", failed_s, ran, extract_ms,
                  ms_of(times.read_ns), ms_of(times.unpack_ns), ms_of(times.write_ns), ms_of(times.create_ns),
                  ms_of(times.close_ns), ms_of(times.rename_ns), ms_of(times.mkdir_ns), gate.paused_ms() - plan_paused_ms,
@@ -3342,7 +3459,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
 
 extern "C" void ff7_mods_test_prepare_plan(ff7_mods_plan_cb cb, void *ctx) {
     std::lock_guard<std::mutex> lk(g.lock);
-    const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked();
+    const std::vector<std::vector<const IroArchive::Entry *>> plan = prepare_plan_locked(nullptr);
     std::vector<size_t> idx;   // the archive mods' indices in g.mods (fair_walk's lists: theirs)
     std::vector<std::vector<const IroArchive::Entry *>> lists;
     for (size_t i = 0; i < plan.size(); i++)
@@ -3501,8 +3618,6 @@ extern "C" unsigned ff7_mods_count(void) {
     return (unsigned)g.map.size();
 }
 
-static thread_local unsigned g_redirect_skip = 0;   // ff7_mods_redirect_nth
-
 // The folders 7th Heaven watches, most specific first (GameLauncher MonitorPaths: the
 // data folder and FFNx's texture folder, then Settings.ExtraFolders -- FFNx's direct/
 // (LGP entries: a mod's char/x.hrc is read as direct/char/x.hrc), music/, sfx/, ... --
@@ -3577,16 +3692,18 @@ static int source_name_locked(const Override &o, char *buf, unsigned n) {
 
 static thread_local unsigned long long g_served_hash = 0;   // ff7_mods_served_hash: this thread's last redirect
 
-extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned n) {
+// skip: the active mods passed over (_nth); write: the file may be written, so it is one on the card
+static const char *redirect(const char *rel_in, unsigned skip, bool write, char *buf, unsigned n) {
     g_served_hash = 0;
     if (!rel_in || !n) return nullptr;
     std::lock_guard<std::mutex> lk(g.lock);
     if (g.map.empty()) return nullptr;
-    const Override *pick = pick_locked(norm_key(rel_in), g_redirect_skip);
+    const std::string rel = norm_key(rel_in);
+    const Override *pick = pick_locked(rel, skip);
     if (!pick) return nullptr;
     const Override &o = *pick;
-    const Mod &m = *g.mods[o.mod];
-    std::string host = m.iro && !o.host ? materialize(m, o.mod, o.file) : o.file;
+    Mod &m = *g.mods[o.mod];
+    std::string host = m.iro && !o.host ? entry_path(m, o.mod, o.file, write || below_save(rel)) : o.file;
     if (host.empty()) return nullptr;
     char name[600];
     if (source_name_locked(o, name, sizeof name) > 0) g_served_hash = ff7_paths_hash(name, 0);
@@ -3594,7 +3711,29 @@ extern "C" const char *ff7_mods_redirect(const char *rel_in, char *buf, unsigned
     return buf;
 }
 
+extern "C" const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) { return redirect(rel, 0, false, buf, n); }
+extern "C" const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n) { return redirect(rel, 0, true, buf, n); }
+
 extern "C" unsigned long long ff7_mods_served_hash(void) { return g_served_hash; }
+
+extern "C" int ff7_mods_copy_unused(const char *copy) {
+    if (!copy) return 0;
+    std::lock_guard<std::mutex> lk(g.lock);
+    int mi = 0;
+    const IroArchive::Entry *e = entry_at(copy, &mi);
+    return e && g.mods[mi]->reads_in_place(*e);
+}
+
+extern "C" const char *ff7_mods_path_now(const char *path, char *buf, unsigned n) {
+    if (!path || !n) return nullptr;
+    std::lock_guard<std::mutex> lk(g.lock);
+    int mi = 0;
+    const IroArchive::Entry *e = entry_at(path, &mi);
+    const std::string p = e ? entry_path(*g.mods[mi], mi, e->name, false) : std::string();
+    if (p.empty() || p.size() >= n) return nullptr;
+    std::memcpy(buf, p.c_str(), p.size() + 1);
+    return buf;
+}
 
 // Which mod file ff7_mods_redirect would serve rel with right now, named without touching the card (no stat, no
 // extraction). For a cache keyed on what a path opens (FFNx nx-0024's kept textures): a Conditional folder can change
@@ -3612,8 +3751,5 @@ extern "C" int ff7_mods_source(const char *rel_in, char *buf, unsigned n) {
 // The nth mod's copy of a game file (0 = the one ff7_mods_redirect gives), for FFNx's field chunk
 // loader: a model list that is too short for the scripts falls back to the next mod's (#122).
 extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n) {
-    g_redirect_skip = nth;
-    const char *r = ff7_mods_redirect(rel, buf, n);
-    g_redirect_skip = 0;
-    return r;
+    return redirect(rel, nth, false, buf, n);
 }

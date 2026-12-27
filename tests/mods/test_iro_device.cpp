@@ -89,6 +89,7 @@ static std::vector<Request> g_req;   // the single-threaded parts only
 static int g_err;                    // what the next requests fail with
 static size_t g_err_n;               // only those of this length (0: all)
 static int note(uint64_t off, void *buf, size_t n) {
+    if (!buf) return 0;              // an archive about to be opened
     g_req.push_back({ off, buf, n });
     return g_err && (!g_err_n || g_err_n == n) ? g_err : 0;
 }
@@ -258,9 +259,10 @@ static void test_stat() {
     for (const struct stat *st : { &a, &b }) {
         CHECK(S_ISREG(st->st_mode) && (st->st_mode & 0777) == 0444);   // read-only: access(W_OK) says no
         CHECK(st->st_size == (off_t)(3 * MB + 777));
-        CHECK(st->st_mtime == kMtime && st->st_ctime == kMtime && st->st_atime == kMtime);
+        CHECK(st->st_mtime == kMtime - 4 && st->st_ctime == kMtime - 4 && st->st_atime == kMtime - 4);   // the 5th entry
         CHECK(st->st_nlink == 1 && st->st_blksize == 1024);
     }
+    CHECK(iro_path_stat("iro:/mod.iro/saved/v1..2.bin", &b, &err) == 0 && b.st_mtime != a.st_mtime);   // each entry its own
     CHECK(g_req.empty());   // from memory
     iro_file_close(f);
 }
@@ -385,6 +387,9 @@ static void test_cut() {
     CHECK(!iro_device_add("", a, 0) && !iro_device_add("a/b", a, 0) && !iro_device_add("a\\b", a, 0) && !iro_device_add("a:b", a, 0) && !iro_device_add("..", a, 0));
     CHECK(std::remove(path.c_str()) == 0);
     CHECK(!iro_device_add("cut.iro", a, 0));
+    iro_device_test(true, [](uint64_t, void *buf, size_t) { return buf ? 0 : EIO; });   // or said to be
+    CHECK(!add("mod.iro", g_dir + "/mod.iro"));
+    iro_device_test(true, note);
     CHECK(iro_device_path("cut.iro", "one.bin").empty());
 }
 
@@ -446,7 +451,7 @@ static std::mutex g_mu;
 static std::condition_variable g_cv;
 static int g_in;
 static std::atomic<bool> g_met;
-static int meet(uint64_t, void *, size_t) {
+static int meet(uint64_t, void *, size_t) {   // set after the archive was opened
     std::unique_lock<std::mutex> lk(g_mu);
     g_in++;
     g_cv.notify_all();

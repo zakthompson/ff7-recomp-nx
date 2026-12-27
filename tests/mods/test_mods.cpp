@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "iro.hpp"
+#include "iro_device.hpp"
 #include "pace_gate.hpp"
 #include "modinfo.hpp"
 #include "mods.h"
@@ -2175,6 +2176,279 @@ static bool fake_read(uint32_t va, void *out, size_t n) {
 static void poke16(uint32_t va, uint16_t v) { g_mem[va] = v & 0xFF; g_mem[va + 1] = v >> 8; }
 #endif
 
+#if !defined(_WIN32)
+// ---- 0.2.2: stored entries read from their archives in place (iro_device.hpp; on the consoles, here turned on)
+#include <fcntl.h>
+struct DeviceOn { DeviceOn() { ff7mods::iro_device_test(true); } ~DeviceOn() { ff7mods::iro_device_test(false); setenv_("FF7_MODS_DIRECT", ""); } };
+// the path a redirect gives, and what it opens (a device path through the device)
+static std::string where(const char *rel, unsigned nth = 0, bool write = false) {
+    char buf[1024];
+    const char *r = write ? ff7_mods_redirect_write(rel, buf, sizeof buf) : nth ? ff7_mods_redirect_nth(rel, nth, buf, sizeof buf)
+                                                                                : ff7_mods_redirect(rel, buf, sizeof buf);
+    return r ? r : "<none>";
+}
+static std::string bytes_at(const std::string &path) {
+    if (path.rfind("iro:/", 0) != 0) return exists(path) ? slurp(path) : "<no file>";
+    int err = 0;
+    ff7mods::IroFile *f = ff7mods::iro_file_open(path.c_str(), O_RDONLY, &err);
+    if (!f) return "<no entry>";
+    std::string d;
+    char b[1000];
+    for (ssize_t n; (n = ff7mods::iro_file_read(f, b, sizeof b, &err)) > 0;) d.append(b, (size_t)n);
+    ff7mods::iro_file_close(f);
+    return d;
+}
+static std::string source_of(const char *rel) {
+    char b[600];
+    return ff7_mods_source(rel, b, sizeof b) == 1 ? b : "<none>";
+}
+static std::string path_now(const std::string &old) {
+    char b[1024];
+    const char *r = ff7_mods_path_now(old.c_str(), b, sizeof b);
+    return r ? r : "<none>";
+}
+static const std::string kAbcLzs("\x07" "ABC\xEE\xF3", 6);   // unpacks to ABCABCABC
+
+// direct/: top.iro (stored, one LZS entry, names the game writes), low.iro (all stored), packed.iro (all compressed)
+struct DirectFixture {
+    std::string sd, prof, cache, top, low;
+    explicit DirectFixture(const std::string &dir)
+        : sd(dir + "/direct"), prof(sd + "/mods/profile.xml"), cache(sd + "/modcache"), top(cache + "/top.iro"), low(cache + "/low.iro") {
+        std::filesystem::remove_all(sd);
+        mkdir_p(sd + "/mods");
+        write_iro(sd + "/mods/Top.iro", { { "Field\\A.bin", 0, "stored a" }, { "field\\z.bin", 1, kAbcLzs }, { "save\\save05.ff7", 0, "a save" },
+            { "save00.ff7", 0, "a save at the root" }, { "ff7input.cfg", 0, "settings" }, { "notes.bin", 0, "notes" }, { "\\field\\lead.bin", 0, "leading" },
+            { "flevel.lgp\\md1_1.chunk.3", 0, "top list" }, { "music\\m.ogg", 0, "music" }, { ".ff7r-stamp", 0, "not a stamp" } });
+        write_iro(sd + "/mods/low.iro", { { "field\\a.bin", 0, "below a" }, { "flevel.lgp\\md1_1.chunk.3", 0, "low list" }, { "field\\low.bin", 0, "low" } });
+        write_iro(sd + "/mods/packed.iro", { { "battle\\p.bin", 1, kAbcLzs } });
+        profile({ "Top.iro", "low.iro", "packed.iro" });
+    }
+    void profile(const std::vector<const char *> &mods) const {
+        std::ofstream o(prof);
+        o << "<Profile Language=\"en\">";
+        for (const char *m : mods) o << "<Mod Path=\"" << m << "\"/>";
+        o << "</Profile>";
+    }
+    std::string load(const char *log = "load.log") const {
+        CHECK(load_logged(sd + "/" + log, prof, cache) == 0);
+        return slurp(sd + "/" + log);
+    }
+};
+
+// A stored entry's redirect is its path on the device, in the archive's spelling, and nothing is written; a compressed one is
+// extracted; what the game may write is a file.
+static void test_direct_redirect(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    const std::string log = f.load();
+    CHECK(has_re(log, "\\[mods\\] read in place: 2 of 3 archive\\(s\\), 7 file\\(s\\) in them \\(FF7_MODS_DIRECT=1, the default\\), [0-9]+ ms\n"));
+    CHECK(count_of(log, "not read in place") == 1);
+    CHECK(has(log, "[mods] packed.iro: not read in place (all its files are compressed): its files are unpacked into the mod cache\n"));
+    for (const char *rel : { "data/field/a.bin", "DATA/FIELD/A.BIN", "direct/field/a.bin", "field/a.bin" }) CHECK(where(rel) == "iro:/top.iro/Field/A.bin");
+    CHECK(bytes_at(where("field/a.bin")) == "stored a" && bytes_at(where("music/m.ogg")) == "music");
+    CHECK(where("field/low.bin") == "iro:/low.iro/field/low.bin");
+    CHECK(cache_files(f.cache).empty());
+    // the same choice as ff7_mods_source, and the next mod's copy (#122)
+    CHECK(source_of("field/a.bin") == "0a:Field\\A.bin");
+    CHECK(where("field/a.bin") != "<none>" && ff7_mods_served_hash() == ff7_paths_hash("0a:Field\\A.bin", 0));
+    CHECK(where("direct/flevel.lgp/md1_1.chunk.3") == "iro:/top.iro/flevel.lgp/md1_1.chunk.3");
+    CHECK(where("direct/flevel.lgp/md1_1.chunk.3", 1) == "iro:/low.iro/flevel.lgp/md1_1.chunk.3" && ff7_mods_served_hash() == ff7_paths_hash("1a:flevel.lgp\\md1_1.chunk.3", 0));
+    CHECK(where("direct/flevel.lgp/md1_1.chunk.3", 2) == "<none>" && where("field/none.bin") == "<none>");
+    CHECK(cache_files(f.cache).empty());
+    // files: compressed, below save/ (its own name, or asked for there), the game's own kinds, a name the device refuses
+    CHECK(where("field/z.bin") == f.top + "/field/z.bin" && bytes_at(f.top + "/field/z.bin") == "ABCABCABC");
+    CHECK(where("battle/p.bin") == f.cache + "/packed.iro/battle/p.bin");
+    CHECK(where("save/save05.ff7") == f.top + "/save/save05.ff7" && bytes_at(f.top + "/save/save05.ff7") == "a save");
+    CHECK(where("save/save00.ff7") == f.top + "/save00.ff7" && where("ff7input.cfg") == f.top + "/ff7input.cfg");
+    CHECK(where("field/lead.bin") == f.top + "/field/lead.bin");
+    CHECK(cache_files(f.cache).size() == 6);
+    CHECK(where("notes.bin") == "iro:/top.iro/notes.bin");
+    CHECK(where("save/notes.bin") == f.top + "/notes.bin" && where("notes.bin") == f.top + "/notes.bin");   // one file, one path
+}
+
+// An open for writing gets the copy, and so does every open after it: the game reads back what it wrote. A delete too.
+static void test_direct_write(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    f.load();
+    const std::string copy = f.top + "/Field/A.bin";
+    CHECK(where("field/a.bin") == "iro:/top.iro/Field/A.bin");
+    CHECK(where("field/a.bin", 0, true) == copy && slurp(copy) == "stored a");
+    CHECK(ff7_mods_served_hash() == ff7_paths_hash("0a:Field\\A.bin", 0));
+    spit(copy, "written");
+    CHECK(where("field/a.bin") == copy && bytes_at(where("data/field/a.bin")) == "written");
+    CHECK(ff7_mods_copy_unused(copy.c_str()) == 0 && path_now(copy) == copy);
+    CHECK(where("field/a.bin", 1) == "iro:/low.iro/field/a.bin");                // the mod below: as it was
+    std::filesystem::remove(copy);                                             // deleted: the mod's file again, as before
+    CHECK(where("field/a.bin") == copy && slurp(copy) == "stored a");
+    CHECK(where("field/none.bin", 0, true) == "<none>");
+}
+
+// The knob, and an archive the device cannot have: extracted as before, one line.
+static void test_direct_off(const std::string &dir) {
+    {
+        const DirectFixture f(dir);
+        const std::string log = f.load();                                       // the PC and the Mac
+        CHECK(has(log, "[mods] read in place: 0 of 3 archive(s) (there is no iro: device here): their files are unpacked into the mod cache\n"));
+        CHECK(where("field/a.bin") == f.top + "/Field/A.bin" && ff7_mods_copy_unused((f.top + "/Field/A.bin").c_str()) == 0);
+        CHECK(path_now(f.top + "/Field/A.bin") == f.top + "/Field/A.bin" && path_now("iro:/top.iro/Field/A.bin") == f.top + "/Field/A.bin");
+    }
+    const DeviceOn on;
+    for (const char *v : { "0", "1", "maybe" }) {
+        const DirectFixture f(dir);
+        setenv_("FF7_MODS_DIRECT", v);
+        const std::string log = f.load();
+        const bool off = *v == '0';
+        CHECK(has(log, off ? "[mods] read in place: 0 of 3 archive(s) (FF7_MODS_DIRECT=0): their files are unpacked into the mod cache\n"
+                           : *v == '1' ? "(FF7_MODS_DIRECT=1), " : "(FF7_MODS_DIRECT=1, the default), "));
+        CHECK(has(log, "[mods] FF7_MODS_DIRECT=maybe is not 0 or 1: 1, the default\n") == (*v == 'm'));
+        CHECK(where("field/a.bin") == (off ? f.top + "/Field/A.bin" : "iro:/top.iro/Field/A.bin"));
+        if (off) CHECK(bytes_at(where("field/a.bin")) == "stored a" && !has(log, "not read in place"));
+    }
+    setenv_("FF7_MODS_DIRECT", "");
+    const DirectFixture f(dir);
+    f.profile({ "low.iro", "../other/low.iro" });                              // two archives of one name: both served, each its own
+    mkdir_p(f.sd + "/other");
+    write_iro(f.sd + "/other/low.iro", { { "field\\a.bin", 0, "the other" }, { "field\\only.bin", 0, "only here" } });
+    const std::string log = f.load();
+    CHECK(has(log, "read in place: 2 of 2 archive(s), 5 file(s) in them"));
+    CHECK(bytes_at(where("field/a.bin")) == "below a" && bytes_at(where("field/a.bin", 1)) == "the other" && bytes_at(where("field/only.bin")) == "only here");
+    // the first archive cannot be opened a second time: its files are copies, the other's are not
+    static int opens;
+    opens = 0;
+    ff7mods::iro_device_test(true, [](uint64_t, void *buf, size_t) { return !buf && opens++ == 0 ? 5 : 0; });
+    const std::string log2 = f.load();
+    CHECK(count_of(log2, "[mods] low.iro: not read in place (it cannot be opened a second time, or its folder's name is taken): its files are unpacked into the mod cache\n") == 1);
+    CHECK(has(log2, "read in place: 1 of 2 archive(s), 2 file(s) in them") && count_of(log2, "not read in place") == 1);
+    CHECK(where("field/a.bin") == f.low + "/field/a.bin" && bytes_at(where("field/a.bin")) == "below a" && bytes_at(where("field/a.bin", 1)) == "the other");
+}
+
+// The size limit neither counts nor deletes what is read in place; Prepare plans only what is not, says so, and for a set
+// with only stored entries does nothing.
+static void test_direct_limit_and_prepare(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    setenv_("FF7_MODCACHE_GUARD_S", "0");
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "12");
+    f.load();
+    for (int i = 0; i < 3; i++) for (const char *rel : { "field/a.bin", "music/m.ogg", "field/low.bin" }) CHECK(where(rel).rfind("iro:/", 0) == 0);
+    CHECK(ff7_mods_cache_bytes() == 0);
+    CHECK(bytes_at(where("field/z.bin")) == "ABCABCABC" && ff7_mods_cache_bytes() == 9);
+    for (const char *rel : { "field/a.bin", "music/m.ogg", "field/low.bin" }) CHECK(where(rel).rfind("iro:/", 0) == 0);
+    CHECK(ff7_mods_cache_bytes() == 9 && exists(f.top + "/field/z.bin"));
+    setenv_("FF7_MODCACHE_LIMIT_BYTES", "");
+    setenv_("FF7_MODCACHE_GUARD_S", "");
+
+    std::filesystem::remove_all(f.cache);
+    f.load();
+    std::set<std::string> plan;
+    for (const PlanRow &r : prepare_plan()) plan.insert(r.entry);
+    CHECK(plan == (std::set<std::string>{ "field\\z.bin", "save\\save05.ff7", "save00.ff7", "ff7input.cfg", "\\field\\lead.bin", "battle\\p.bin" }));
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    std::string log = prepare_logged(f.sd + "/prep1.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.planned == 6 && r.extracted == 6 && r.failed == 0 && r.in_place == 6);
+    CHECK(has(log, "[mods] prepare: 3 mod(s), 6 files planned (6 more read in place), 0 present, 6 extracted ("));
+    CHECK(cache_files(f.cache).size() == 6 && !exists(f.low + "/.ff7r-prepared"));
+    log = prepare_logged(f.sd + "/prep2.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.extracted == 0 && r.present == 6 && r.in_place == 6);
+    CHECK(has(log, "6 files planned (6 more read in place), 6 present, 0 extracted (0.0 MB)") && has(log, "unchanged since the last run"));
+
+    f.profile({ "low.iro" });                                                  // only stored entries
+    std::filesystem::remove_all(f.cache);
+    f.load();
+    const unsigned long long l0 = ff7_mods_test_prepare_listings(), h0 = ff7_mods_test_prepare_heads();
+    log = prepare_logged(f.sd + "/prep3.log", prep_opts(1ull << 30), r, &rc);
+    CHECK(rc == 0 && r.mods == 1 && r.planned == 0 && r.extracted == 0 && r.in_place == 3 && !r.wiped);
+    CHECK(has(log, "[mods] prepare: 1 mod(s), 0 files planned (3 more read in place), 0 present, 0 extracted (0.0 MB)"));
+    CHECK(ff7_mods_test_prepare_listings() == l0 && ff7_mods_test_prepare_heads() == h0 && ff7_mods_test_prepare_plan_paced() == 0);
+    CHECK(cache_files(f.cache).empty() && !exists(f.low + "/.ff7r-prepared"));
+}
+
+// A cache the version before prepared in full: the next Prepare extracts nothing, reads no size again and deletes nothing.
+// And back: that version (here the knob off) finds what is there and extracts only what is not.
+static void test_direct_update_and_back(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    std::filesystem::copy_file(dir + "/test.iro", f.sd + "/mods/test.iro");     // it has an LZMA entry
+    f.profile({ "Top.iro", "low.iro", "test.iro" });
+    ff7_mods_prepare_result r{};
+    int rc = -1;
+    auto run = [&](const char *direct, const char *log) {
+        setenv_("FF7_MODS_DIRECT", direct);
+        f.load();
+        return prepare_logged(f.sd + "/" + log, prep_opts(1ull << 30), r, &rc);
+    };
+    run("0", "old.log");
+    const unsigned all = r.planned;
+    CHECK(rc == 0 && all > 10 && r.extracted == all && r.in_place == 0);
+    const std::set<std::string> old = cache_files(f.cache);
+    CHECK(old.size() == all);
+    const unsigned long long h0 = ff7_mods_test_prepare_heads();
+    run("1", "new.log");
+    CHECK(rc == 0 && r.extracted == 0 && r.present == r.planned && r.planned > 0 && r.planned + r.in_place == all && r.wiped == 0);
+    CHECK(ff7_mods_test_prepare_heads() == h0 && cache_files(f.cache) == old);
+    CHECK(has(run("1", "new2.log"), "unchanged since the last run"));
+    // which copies no open uses any more: exactly those Prepare did not count
+    unsigned unused = 0;
+    for (const std::string &p : old) unused += ff7_mods_copy_unused(p.c_str()) != 0;
+    CHECK(unused == r.in_place);
+    CHECK(ff7_mods_copy_unused((f.top + "/Field/A.bin").c_str()) == 1 && ff7_mods_copy_unused((f.top + "/FIELD/a.BIN").c_str()) == 1);
+    CHECK(ff7_mods_copy_unused((f.top + "/save/save05.ff7").c_str()) == 0 && ff7_mods_copy_unused((f.top + "/save00.ff7").c_str()) == 0);
+    CHECK(ff7_mods_copy_unused((f.top + "/ff7input.cfg").c_str()) == 0 && ff7_mods_copy_unused((f.top + "/field/z.bin").c_str()) == 0);
+    CHECK(ff7_mods_copy_unused((f.top + "/.ff7r-stamp").c_str()) == 0 && ff7_mods_copy_unused((f.top + "/field/lead.bin").c_str()) == 0);
+    for (const char *no : { "", "field/a.bin", "/field/a.bin", "/top.iro", "/top.iro/", "/top.iro/none.bin", "/gone.iro/field/a.bin", "/top.iro/../low.iro/field/a.bin" })
+        CHECK(ff7_mods_copy_unused((f.cache + no).c_str()) == 0);
+    for (const std::string &p : old) if (ff7_mods_copy_unused(p.c_str())) std::filesystem::remove(p);
+    for (const char *m : { "/top.iro", "/low.iro", "/test.iro" }) std::filesystem::remove(f.cache + m + "/.ff7r-prepared");   // (mods.h: with them)
+    const std::string back = run("0", "back.log");
+    CHECK(rc == 0 && r.extracted == unused && r.present == all - unused && r.in_place == 0 && cache_files(f.cache) == old);
+    CHECK(bytes_at(where("field/a.bin")) == "stored a");
+}
+
+// A path an earlier run gave for an entry (a save state's open file) -> what opens it now
+static void test_direct_path_now(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    f.load();
+    CHECK(path_now(f.top + "/Field/A.bin") == "iro:/top.iro/Field/A.bin");       // its copy is not there: the device has it
+    CHECK(path_now(f.top + "/field/a.bin") == "iro:/top.iro/Field/A.bin");       // any case, one name
+    CHECK(path_now("iro:/top.iro/Field/A.bin") == "iro:/top.iro/Field/A.bin");
+    CHECK(path_now(f.top + "/field/z.bin") == f.top + "/field/z.bin" && bytes_at(f.top + "/field/z.bin") == "ABCABCABC");   // extracted
+    CHECK(path_now(f.top + "/save00.ff7") == f.top + "/save00.ff7");
+    for (const std::string &no : { std::string(), f.cache, f.cache + "/", f.top, f.top + "/none.bin", f.top + "/.ff7r-stamp", f.cache + "/gone.iro/a.bin",
+                                   f.top + "/../low.iro/field/a.bin", f.sd + "/mods/Top.iro", std::string("iro:/top.iro"), std::string("iro:/gone.iro/a"),
+                                   std::string("data/field/a.bin") })
+        CHECK(path_now(no) == "<none>");
+    char tiny[8];
+    CHECK(!ff7_mods_path_now((f.top + "/Field/A.bin").c_str(), tiny, sizeof tiny));
+    CHECK(ff7_mods_load(nullptr, nullptr) == 0);                               // unloaded: nothing, and the device lets the archives go
+    CHECK(path_now(f.top + "/Field/A.bin") == "<none>" && bytes_at("iro:/top.iro/Field/A.bin") == "<no entry>");
+}
+
+// The archive replaced between two loads: the new bytes. The launcher's own cache: files, as its callers keep the paths
+// over later loads. The path index lists no folder for what is read in place.
+static void test_direct_loads(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    ff7_pathindex_init(1, (f.sd + "/game").c_str(), &kCountingFs);
+    mkdir_p(f.low + "/field");
+    f.load();
+    CHECK(ff7_mods_load(nullptr, nullptr) == 0);
+    ff7_pathindex_init(1, (f.sd + "/game").c_str(), &kCountingFs);
+    std::string log = f.load();
+    CHECK(has(log, "[mods] cache index: 2 folders, "));                        // top.iro (its field/ is not there) and packed.iro; not low.iro
+    ff7_pathindex_init(0, nullptr, nullptr);
+    CHECK(bytes_at(where("field/low.bin")) == "low");
+    write_iro(f.sd + "/mods/low.iro", { { "pad", 0, std::string(100, 'p') }, { "field\\low.bin", 0, "another" } });
+    f.load();
+    CHECK(where("field/low.bin") == "iro:/low.iro/field/low.bin" && bytes_at(where("field/low.bin")) == "another");
+    const std::string menu = f.sd + "/cache/modfiles";
+    log = caught(f.sd + "/menu.log", [&] { CHECK(ff7_mods_load(f.prof.c_str(), menu.c_str()) == 0); });
+    CHECK(where("field/low.bin") == menu + "/low.iro/field/low.bin" && !has(log, "read in place"));
+}
+#endif
+
 int main(int argc, char **argv) {
     ff7mods::set_memory_reader(fake_read);
     if (argc < 2) { std::printf("usage: test_mods <dir>\n"); return 2; }
@@ -2732,6 +3006,13 @@ int main(int argc, char **argv) {
     test_mods_names_outside(dir);
     test_prepare_sizes_file(dir);
     test_prepare_sizes_stamp_changed(dir);
+    test_direct_redirect(dir);
+    test_direct_write(dir);
+    test_direct_off(dir);
+    test_direct_limit_and_prepare(dir);
+    test_direct_update_and_back(dir);
+    test_direct_path_now(dir);
+    test_direct_loads(dir);
 #endif
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
