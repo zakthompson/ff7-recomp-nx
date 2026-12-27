@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -395,8 +396,10 @@ bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::func
         ff7mods::PaceGate gate(true);
         for (CopyFolder &f : look) {
             const std::string root = p.modcache() + "/" + f.name;
-            if (stopped || !f.files || !there(root)) continue;   // no copy of it is ever unused, or it has none
-            if (!real_dir(root)) { f.whole = false; continue; }
+            if (stopped || !f.files) continue;   // (0: no copy of it is ever unused)
+            struct stat st;
+            if (::lstat(root.c_str(), &st) != 0) { f.whole = errno == ENOENT; continue; }   // not there: it has none. Else not known
+            if (!S_ISDIR(st.st_mode)) { f.whole = false; continue; }
             listed++;
             f.dirs.push_back({root});
             for (size_t i = 0; i < f.dirs.size() && !stopped; i++) {
@@ -424,35 +427,35 @@ bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::func
     if (!stopped) {
         if (total) note_change();
         if (total && progress) progress(0, total);
-        Pacer pace("old copies of mod files in " + p.modcache(), stop);
+        std::optional<Pacer> pace;   // (it logs its start and its end)
+        if (total) pace.emplace("old copies of mod files in " + p.modcache(), stop);
+        auto over = [&] { return stopped = stopped || (pace ? pace->over() : shutdown_requested() || (stop && stop())); };
         for (CopyFolder &f : look) {
-            if (pace.over()) break;
+            if (over()) break;
             const std::string root = p.modcache() + "/" + f.name;
             const bool any = std::any_of(f.dirs.begin(), f.dirs.end(), [](const CopyDir &d) { return !d.go.empty(); });
             if (any && !gone(root + "/.ff7r-prepared")) { f.whole = false; continue; }   // 0.2.1 would take the folder for whole
             for (size_t i = f.dirs.size(); i-- > 0;) {
                 CopyDir &d = f.dirs[i];
                 for (const auto &c : d.go) {
-                    if (pace.over()) break;
+                    if (over()) break;
                     if (gone(d.path + "/" + c.first)) { removed++; bytes += c.second; }
                     else { f.whole = false; d.left++; }
-                    pace.step();
+                    pace->step();
                     if (progress) progress(++done, total);
                 }
-                if (pace.over()) break;
+                if (over()) break;
                 if (i && !d.left && ::rmdir(d.path.c_str()) == 0) f.dirs[d.up].left--;
             }
-            if (pace.stopped) break;
+            if (stopped) break;
             // Not trusted, and nothing in it but its own files: deleted, so the next load makes and stamps it. One with a file
             // left stays as it is: whose copy that is, nobody knows.
             if (!f.trusted && f.whole && !f.dirs.empty() && !f.dirs[0].left) {
-                for (const std::string &n : f.marks) if (n != ".ff7r-stamp") gone(root + "/" + n);
-                gone(root + "/.ff7r-stamp");
-                ::rmdir(root.c_str());
+                for (const std::string &n : f.marks) if (n != ".ff7r-stamp") f.whole = gone(root + "/" + n) && f.whole;
+                f.whole = f.whole && gone(root + "/.ff7r-stamp") && ::rmdir(root.c_str()) == 0;
             }
             if (const std::string st = stamp_of(f.name); f.whole && !st.empty()) cleared[f.name] = st;
         }
-        stopped = pace.stopped;
         if (total) note_change();
         std::string text = kClearedHead, e;
         for (const auto &c : cleared) text += c.second + "\t" + c.first + "\n";

@@ -109,11 +109,12 @@ private:
 // use are unpacked into the game's mod cache now (ff7_mods_prepare), up to prepare_mb(s, c). Skipped, with one line,
 // when the setting is off, no mod is on, or the mod cache is cleared when the game closes. prepare_progress (may be
 // null) is called on this thread with the mods' lock held: once when the run begins (all zero), then at most every
-// 250 ms and at the end. It must not call ff7_mods_* nor wait on the UI thread. The run stops at the next entry or MB
-// once *cancel (may be null) is set or shutdown_requested(); Play goes on either way (a cancelled run, a stop for space
-// or a failure costs only the up-front unpacking: the game unpacks the rest at first use). Callers: the pool (the UI)
-// or a test, never the UI thread (it holds overlay_mutex for the whole run, possibly minutes). status (may be null): a line
-// for the dialog from a slow step before Prepare's own reports (the cache refresh's, CacheRefresh::refresh), on this
+// 250 ms and at the end; for the old copies (below) after every file, without that lock. It must not call ff7_mods_* nor
+// wait on the UI thread. The run stops at the next entry or MB once *cancel (may be null) is set or
+// shutdown_requested(); Play goes on either way (a cancelled run, a stop for space or a failure costs only the up-front
+// unpacking: the game unpacks the rest at first use). Callers: the pool (the UI) or a test, never the UI thread (it holds
+// overlay_mutex for the whole run, possibly minutes). status (may be null): a line for the dialog from a slow step before
+// Prepare's own reports (the cache refresh's, CacheRefresh::refresh), on this
 // thread; the same rules as prepare_progress.
 // The same step then deletes the copies in the mod cache that no open uses any more (CacheRefresh::remove_unused_copies),
 // reported through prepare_progress as FF7_MODS_PREPARE_OLD_COPIES; *cancel and the exit stop it too. Also with the

@@ -10,6 +10,7 @@
 #include <map>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "cache_refresh.hpp"
@@ -74,6 +75,7 @@ struct OldCache {
     LauncherSettings s;
     ModLibrary lib;
     std::string big, small, off, cleared;
+    std::function<Listed(const std::string &dir)> on_listing;   // null: as it is. Failed: no entry is given
     explicit OldCache(bool old_run = true) : p{td.path()}, s(p.config("launcher.json")), lib(p) {
         put(p.game() + "/FFNx.template.toml", "ff7_fps_limiter = 0\n");
         write_iro(p.mods() + "/Big.iro", {{"field\\a.bin", 0, "aaa"}, {"field\\b.bin", 0, "bbbb"}, {"field\\deep\\c.bin", 0, "c"},
@@ -116,8 +118,9 @@ struct OldCache {
         g_lines.clear();
         g_opens = g_listed = 0;
         set_log_hook_for_tests(keep_line);
-        set_dir_lister_for_tests([](const std::string &dir, const EachEntry &each) {   // counted; else as the Mac's
+        set_dir_lister_for_tests([this](const std::string &dir, const EachEntry &each) {   // counted; else as the Mac's
             g_listed++;
+            if (on_listing && on_listing(dir) == Listed::Failed) return Listed::Failed;
             for (const std::string &n : list_dir(dir)) {
                 struct stat st;
                 if (::lstat((dir + "/" + n).c_str(), &st) != 0) continue;
@@ -214,7 +217,7 @@ TEST(stop_and_go_on) {
         CHECK_EQ(logged("1 of 5 file(s) removed ("), 1);
         CHECK_EQ(logged(", stopped: the next Play goes on"), 1);
         CHECK(f.play());
-        CHECK(f.files() == kLeft || f.files().size() == kLeft.size() + 1);   // (Prepare's own marker of big.iro may be there)
+        CHECK_EQ(f.files(), kLeft);   // (big.iro/.ff7r-prepared, written again by this Play's Prepare, has gone with the rest)
         CHECK_EQ(logged(", stopped: the next Play goes on"), 0);
         CHECK(f.play());
         CHECK_EQ(g_listed, 0);
@@ -236,6 +239,25 @@ TEST(stop_between_folders) {
     CHECK(f.play());
     CHECK_EQ(g_listed, 2);   // small.iro and its x/
     CHECK_EQ(logged("launcher: old mod files: 1 folder(s) looked at, 1 of 1 file(s) removed ("), 1);
+}
+
+// The console switched off in the middle: some copies gone, .ff7r-prepared gone, no list. The next Play finishes
+TEST(killed_and_go_on) {
+    OldCache f;
+    const pid_t child = ::fork();
+    if (child == 0) {
+        f.play([](const ff7_mods_prepare_progress &q) { if (q.phase == FF7_MODS_PREPARE_OLD_COPIES && q.files_done == 2) ::_exit(7); });
+        ::_exit(1);
+    }
+    int st = 0;
+    CHECK(child > 0 && ::waitpid(child, &st, 0) == child && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    CHECK_EQ(f.files().size(), (size_t)12);   // of 15: big.iro's marker and two copies
+    CHECK(!there(f.big + "/.ff7r-prepared") && is_file(f.small + "/.ff7r-prepared") && !there(f.cleared));
+    CHECK(f.play());
+    CHECK_EQ(logged("launcher: old mod files: 2 folder(s) looked at, 3 of 3 file(s) removed ("), 1);
+    CHECK_EQ(f.files(), kLeft);
+    CHECK(f.play());
+    CHECK_EQ(g_listed, 0);
 }
 
 // A folder that is done is looked at again when copies can have come back
@@ -343,6 +365,32 @@ TEST(prepare_off_still_cleans) {
     CHECK_EQ(g_opens, 0);
 }
 
+// Prepare off: the dialog hears of it before the mods are loaded (that can take long), so B works from there on
+TEST(prepare_off_can_be_skipped_from_the_start) {
+    OldCache f;
+    const std::vector<std::string> was = f.files();
+    f.s.set_int("modcache_prepare_mb", 0);
+    std::atomic<bool> cancel{false};
+    std::vector<std::string> texts;
+    CHECK(f.play([&](const ff7_mods_prepare_progress &q) { texts.push_back(Play::prepare_text(q)); cancel = true; }, &cancel));
+    CHECK_EQ(texts, (std::vector<std::string>{"Looking for old mod files\xE2\x80\xA6"}));
+    CHECK_EQ(g_opens, 0);
+    CHECK_EQ(f.files(), was);
+    CHECK(!there(f.cleared));
+}
+
+// The card does not give env.txt and does not say that it is missing either: the knob stays as it was at the launcher's start
+TEST(knob_kept_when_env_txt_cannot_be_read) {
+    OldCache f;
+    const std::vector<std::string> was = f.files();
+    ::setenv("FF7_MODS_DIRECT", "0", 1);
+    put(f.p.config("env.txt"), "FF7_MODS_DIRECT=0\n");
+    CHECK(::chmod(f.td.at("config").c_str(), 0) == 0);
+    f.play();   // (env.txt cannot be written either: this Play fails after the step)
+    CHECK(::chmod(f.td.at("config").c_str(), 0755) == 0);
+    CHECK_EQ(f.files(), was);
+}
+
 // Skip or the exit before it, the cache cleared at close, no mod on: nothing goes
 TEST(not_when_skipped_or_not_wanted) {
     for (const int mb : {Play::kPrepareEverythingMb, 0}) {
@@ -406,6 +454,71 @@ TEST(what_cannot_be_deleted) {
     CHECK(f.play());
     CHECK_EQ(logged("1 folder(s) looked at, 2 of 2 file(s) removed (3 bytes)"), 1);
     CHECK(!there(f.small + "/two.bin"));
+}
+
+// A folder without a stamp whose own files cannot be deleted: it is still there, so it is not done
+TEST(folder_that_cannot_go_is_not_done) {
+    OldCache f;
+    f.s.set_int("modcache_prepare_mb", 0);
+    CHECK(f.play());
+    ::unlink((f.small + "/.ff7r-stamp").c_str());
+    put(f.small + "/.ff7r-sizes", "sizes");
+    ::unlink(f.cleared.c_str());
+    CHECK(::chmod(f.small.c_str(), 0555) == 0);
+    CHECK(f.play());
+    CHECK(::chmod(f.small.c_str(), 0755) == 0);
+    CHECK(is_file(f.small + "/.ff7r-sizes") && slurp(f.cleared).find("small.iro") == std::string::npos);
+    CHECK(slurp(f.cleared).find("big.iro") != std::string::npos);
+    CHECK(f.play());
+    CHECK(!there(f.small) && slurp(f.cleared).find("small.iro") != std::string::npos);
+}
+
+// A folder that the card does not list to its end, with a stamp and without: nothing known of it, so it stays and is not done
+TEST(folder_that_cannot_be_listed_is_not_done) {
+    for (const bool stamp : {true, false}) {
+        OldCache f;
+        f.s.set_int("modcache_prepare_mb", 0);
+        if (!stamp) ::unlink((f.small + "/.ff7r-stamp").c_str());
+        f.on_listing = [&](const std::string &dir) { return dir == f.small ? Listed::Failed : Listed::Whole; };
+        CHECK(f.play());
+        CHECK(is_file(f.small + "/two.bin") && is_file(f.small + "/x/one.bin") && is_file(f.small + "/.ff7r-prepared"));
+        CHECK_EQ(is_file(f.small + "/.ff7r-stamp"), stamp);
+        CHECK(!there(f.big + "/field") && slurp(f.cleared).find("big.iro") != std::string::npos);
+        CHECK(slurp(f.cleared).find("small.iro") == std::string::npos);
+        f.on_listing = nullptr;
+        CHECK(f.play());
+        CHECK_EQ(is_dir(f.small), stamp);
+        CHECK(!there(f.small + "/two.bin") && slurp(f.cleared).find("small.iro") != std::string::npos);
+    }
+}
+
+// The same when the card cannot even say whether the folder is there
+TEST(folder_that_cannot_be_looked_up_is_not_done) {
+    OldCache f;
+    f.on_listing = [&](const std::string &dir) {   // big.iro's last folder: small.iro is looked up next
+        if (dir == f.big + "/field/deep") CHECK(::chmod(f.p.modcache().c_str(), 0600) == 0);
+        return dir == f.big + "/field/deep" ? Listed::Failed : Listed::Whole;
+    };
+    CHECK(f.play([&](const ff7_mods_prepare_progress &q) {
+        if (q.phase == FF7_MODS_PREPARE_OLD_COPIES && q.files_total) CHECK(::chmod(f.p.modcache().c_str(), 0755) == 0);
+    }));
+    CHECK(::chmod(f.p.modcache().c_str(), 0755) == 0);
+    CHECK(is_file(f.cleared) && is_file(f.small + "/two.bin"));
+    CHECK(slurp(f.cleared).find("small.iro") == std::string::npos);
+    f.on_listing = nullptr;
+    CHECK(f.play());
+    CHECK_EQ(f.files(), kLeft);
+}
+
+// Nothing to delete: no lines of a delete
+TEST(no_delete_no_lines) {
+    OldCache f;
+    CHECK(f.play());
+    CHECK_EQ(logged("old copies of mod files in "), 2);   // its start and its end
+    ::unlink(f.cleared.c_str());
+    CHECK(f.play());
+    CHECK_EQ(logged("old copies of mod files in "), 0);
+    CHECK_EQ(logged("launcher: old mod files: 2 folder(s) looked at, 0 of 0 file(s) removed (0 bytes) in "), 1);
 }
 
 // The mod cache, or a mod's folder in it, that is a link: not followed

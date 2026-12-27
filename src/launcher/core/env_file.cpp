@@ -2,7 +2,10 @@
 // start of the line.
 #include "env_file.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <cerrno>
 
 #include "fsutil.hpp"
 #include "log.hpp"
@@ -40,7 +43,8 @@ bool EnvFile::save(std::string *err) { return write_atomic(path_, text_, err); }
 bool env_file_value(const std::string &path, const std::string &k, std::string *value, bool *ok) {
     bool read = false, found = false;
     const std::string text = read_file(path, &read), want = k + "=";
-    *ok = read || !is_file(path);
+    struct stat st;
+    *ok = read || (::stat(path.c_str(), &st) != 0 && errno == ENOENT);   // any other error: it may be there
     for (size_t pos = 0, nl; pos < text.size(); pos = nl + 1) {
         nl = std::min(text.find('\n', pos), text.size());
         if (nl - pos >= 1023 || text.compare(pos, want.size(), want) != 0) continue;   // nx_env_load drops an overlong line

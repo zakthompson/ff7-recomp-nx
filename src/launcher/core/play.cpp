@@ -205,6 +205,12 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
         if (lib.enabled_count() == 0 || s.get_bool("modcache_clear_on_close") || skipped() || !ff7_mods_direct() ||
             !CacheRefresh::may_have_unused_copies(p, lib))
             return;
+        if (progress) {   // before the load, which can take long: B works from here on
+            ff7_mods_prepare_progress q{};
+            q.phase = FF7_MODS_PREPARE_OLD_COPIES;
+            progress(q);
+        }
+        if (skipped()) return;
         std::lock_guard<std::mutex> lk(overlay_mutex());   // as below; the mods are loaded for the old copies alone
         ModsCacheSyncScope sync(cancel);
         if (ff7_mods_load(profile.c_str(), cache.c_str()) == 0 && !skipped()) remove_old_copies(p, lib, progress, cancel);

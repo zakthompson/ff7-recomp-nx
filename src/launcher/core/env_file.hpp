@@ -17,7 +17,7 @@ private:
     std::string path_, text_;
 };
 // k's value for a game started now, as nx_env_load (src/nx/nx_pure.c) reads path: the last "k=value" line. false: none
-// (also: no such file). *ok false: the file is there but cannot be read.
+// (also: no such file). *ok false: the file cannot be read, and the card does not say that there is none.
 bool env_file_value(const std::string &path, const std::string &k, std::string *value, bool *ok);
 // FF7_BATTLE30 = 1 when fps is 5, else 0 (GameActivity.java:1255); FF7NX_PAD_LAYOUT = xbox | nintendo; FF7_DEBUG = 1
 // with Settings > Troubleshooting > Debug mode, else 0 (the game's crash diagnostics: src/host/ff7_crash.c).
