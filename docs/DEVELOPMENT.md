@@ -171,7 +171,8 @@ builds one kit per console (`build/kit/kit-switch2-<VERSION>.zip`; `--console sw
 `kit-switch1-<VERSION>.zip`) from a clean tree (`--allow-dirty` packs uncommitted work, logged).
 `VERSION` comes from `git describe` against the `nx-v` tags (`<V>-<n>-g<hash>` after a tag; `0.0.0-g<hash>` before the
 first `nx-v` tag). It configures `build/nx-kit` like the `--game` build without the lift, partially links the runtime
-block (`tools/nx/make_runtime_block.py`), and packs the kit (`tools/nx/make_kit.py`). The gate, `tools/nx/kit_gate.py`,
+block (`tools/nx/make_runtime_block.py`; refused when it has two versions of one C++ class, `tools/nx/vtable_sizes.py`),
+and packs the kit (`tools/nx/make_kit.py`). The gate, `tools/nx/kit_gate.py`,
 checks it before the zip is written: no game bytes (no lifted file or function, no game file), no machine paths (the
 repo root is mapped to `ff7recomp` in every object), and none of borealis' assets that aren't the project's to ship.
 `--release` also refuses an unfinished licence list. It needs devkitPro, `build/ffmpeg-switch2` and `build/shaders`.

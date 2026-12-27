@@ -16,7 +16,8 @@ make_kit.KIT_CONSOLES' syslib). From it this writes <out_dir>/:
                   the archives on today's line; the one library before them, -lpthread, defines nothing).
                   --unique=* keeps every input section its own section, so the final --gc-sections sees the same
                   pieces GNU ld's did. Debug info is left out (--strip-debug), as make_kit has always stripped rt/.
-                  Checked: it defines each wrapped name and its __wrap_, and leaves no __real_ of one undefined.
+                  Checked: it defines each wrapped name and its __wrap_, and leaves no __real_ of one undefined;
+                  and no C++ class in it has its table in two sizes (vtable_sizes.py, on runtime.map).
   runtime.map     the -r link's map (which archive member came in for which symbol); it names this machine's paths, so
                   make_kit.py leaves it in the build folder and never ships it
   module_name.o   the .nx-module-name section devkitPro ld's --nx-module-name writes (neither lld nor Arm's ld has
@@ -61,6 +62,7 @@ def _import(name):
 
 make_kit = _import("make_kit")
 guest_undefs = _import("guest_undefs")
+vtable_sizes = _import("vtable_sizes")
 
 ELF = make_kit.ELF
 MODULE_NAME = os.path.splitext(ELF)[0]   # what --nx-module-name takes from the output name ff7-recomp-nx.elf
@@ -337,6 +339,17 @@ def check_block_symbols(nm, path):
                        "the -r step")
 
 
+def check_tables(nm, map_path, build_dir):
+    """KitError if the block's link (its map, run in build_dir) took two versions of one C++ class (vtable_sizes.py)."""
+    try:
+        bad, read = vtable_sizes.check(map_path, build_dir, nm)
+    except (OSError, RuntimeError) as e:
+        raise KitError(f"the classes' tables cannot be checked: {e}")
+    if bad:
+        raise KitError("two versions of one C++ class are in the program (its table has two sizes): " + " | ".join(bad))
+    log(f"{read}: one size each")
+
+
 def _tool(devkitpro, name):
     p = os.path.join(devkitpro, "devkitA64", "bin", "aarch64-none-elf-" + name)
     if not os.path.isfile(p):
@@ -387,6 +400,7 @@ def make_block(build_dir, out_dir, undefs_path=UNDEFS_TXT, *, devkitpro=None, co
         for w in r.stderr.strip().splitlines():
             log("ld -r: " + w)
         check_block_symbols(nm, j("runtime.o"))
+        check_tables(nm, j("runtime.map"), build_dir)
         module_name_object(MODULE_NAME, j("module_name.o"), as_tool)
         derive_linker_script(script, j("switch.ld"), syslib)
         make_kit._write(j("final.args"), "\n".join(fa) + "\n")

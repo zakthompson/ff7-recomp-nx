@@ -8,7 +8,8 @@
 #        switch1  libnx ($DEVKITPRO/cmake/Switch.cmake: the A57's flags), bgfx OpenGL ES (nx-gles), build/nx1-kit
 #   2. build what the game ELF links (the --game target list, plus nx_thread_detach, which --game's link builds)
 #   3. make_kit.py <build> build/kit --console <c>: build/kit/kit-<c>-<VERSION>.zip (kit format 2: the runtime block,
-#      made in <build>/runtime-block by tools/nx/make_runtime_block.py; clang compile args; the NACP and romfs image)
+#      made in <build>/runtime-block by tools/nx/make_runtime_block.py, which refuses two versions of one C++ class
+#      (vtable_sizes.py: 0.2.1's crash at Play); clang compile args; the NACP and romfs image)
 # usage: bash tools/nx/build_kit.sh [--console switch1|switch2] [--allow-dirty] [--release]
 #   --console      the kit's console (default switch2: the Switch 2 kit, 0.1.0's only one)
 #   --allow-dirty  pack a tree with uncommitted changes (make_kit.py logs it; refused without it, exit 2)
