@@ -1501,10 +1501,14 @@ some hundred files of each; no file differed from its archive's entry). Average 
 
 For the smallest files the gain is mostly the open, which takes 7.5 of the copy's 10.5 ms in the folder with thousands of
 files. In 64 KB pieces a file of some hundred KB gains nothing, so the device fetches an entry of up to 1 MB whole at its
-first read. The columns are different samples of a mod's files: small differences between them mean nothing. **No console has
-run the finished device yet:** what a load gains is still to be measured, with `FF7_PERF=1` and two runs of the same places,
-`FF7_MODS_DIRECT=0` and `1`. (The run with `0` unpacks the mods again; the next Play with `1` deletes those copies.) What to
-compare:
+first read. The columns are different samples of a mod's files: small differences between them mean nothing.
+
+On the tester's Switch 1 with 15 mods (2026-12-27, `FF7_PERF=1`, the longest frame of a load; "before" is one visit each, on
+earlier builds): entering Kalm 8.1 s before, 3.0 to 3.3 s now (five visits); loading a save on the map 6.9 s, now 4.3 s;
+Kalm to the map 1.5 s, now 1.1 s. The index of 13 archives with 58,298 files took 0.5 s at the start of the game. Deleting the
+old copies once took 6.5 minutes (41,140 files, 11.6 GB). Other fields and the Switch 2 have not been measured. To measure:
+`FF7_PERF=1` and two runs of the same places, `FF7_MODS_DIRECT=0` and `1`. (The run with `0` unpacks the mods again; the next
+Play with `1` deletes those copies.) What to compare:
 
 - `io open ... reads ...` in the frame log's window lines and `fopen`, `reads` in the hitch lines: the game thread's own
   calls, with the wait for the card, for a copy and a file in place alike. This is the fair comparison.
