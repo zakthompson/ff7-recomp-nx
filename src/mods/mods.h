@@ -28,8 +28,8 @@
  * time. One line at load, "[mods] read in place: <n> of <m> archive(s), <k> file(s) in them (FF7_MODS_DIRECT=1, the
  * default), <ms> ms", and one per archive that is not read so, or has stored files that are not, saying why. The
  * mod cache's size limit and Prepare have nothing to do with an entry read in place (Prepare says how many: "<n> files
- * planned (<k> more read in place)"); a copy of it that an earlier version made stays in the cache, unused
- * (ff7_mods_copy_unused).
+ * planned (<k> more read in place)"); a copy of it that an earlier version made is unused (ff7_mods_copy_unused) until the
+ * launcher's Play deletes it (cache_refresh.cpp remove_unused_copies).
  *
  * Each archive's folder in the game's mod cache (<cache>/<lower-case archive file name>, the cache folder named
  * "modcache") carries a stamp, .ff7r-stamp, holding one line
@@ -135,8 +135,9 @@ int ff7_mods_load(const char *profile_path, const char *cache_dir);
  * being extracted: extract_done of extract_total stored bytes (the queued entries only: files already there, over the
  * budget or left to first use are not in it), extract_files_done of extract_files entries queued. Removing (inside
  * Checking): mod's cache folder, made before stamps or by another copy of the archive, is being emptied (paced: it can be gigabytes); Checking
- * again after it. The first report of a run is Checking. */
-enum { FF7_MODS_PREPARE_CHECKING = 0, FF7_MODS_PREPARE_UNPACKING = 1, FF7_MODS_PREPARE_REMOVING = 2 };
+ * again after it. The first report of a run is Checking. OLD_COPIES is never Prepare's: the launcher's Play reports its
+ * delete of the unused copies with it (play.cpp: files_done of files_total, 0 while it looks for them). */
+enum { FF7_MODS_PREPARE_CHECKING = 0, FF7_MODS_PREPARE_UNPACKING = 1, FF7_MODS_PREPARE_REMOVING = 2, FF7_MODS_PREPARE_OLD_COPIES = 3 };
 typedef struct ff7_mods_prepare_progress { unsigned files_done, files_total; unsigned long long bytes_done, bytes_total;
                                            const char *mod; int phase; unsigned mods_done, mods_total;
                                            unsigned long long extract_done, extract_total;
@@ -190,6 +191,22 @@ const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n);
  * earlier version's says that the copies are there). 0: in use, or not known: a compressed entry's, one the game may
  * write, a marker, no archive's that is loaded, or nothing is read in place (FF7_MODS_DIRECT=0, no device, no mods). */
 int ff7_mods_copy_unused(const char *copy);
+
+/* 1: a load of the game's mod cache made now reads stored entries in place (FF7_MODS_DIRECT, and there is a device). */
+int ff7_mods_direct(void);
+
+/* The cache folders (their names in the cache) of the loaded archives whose stored entries are read in place, as far as
+ * they can be; files: how many (0: none can be, now or later: all compressed, or only ones the game writes). trusted: its
+ * stamp is this archive's. Not an archive that the device did not take: its files are copies, in this run. cb must not
+ * call ff7_mods_*. */
+typedef void (*ff7_mods_folder_cb)(const char *folder, int trusted, unsigned files, void *ctx);
+void ff7_mods_in_place_folders(ff7_mods_folder_cb cb, void *ctx);
+
+/* The file in the mod cache where the launcher keeps which folders it has cleared of unused copies (cache_refresh.cpp).
+ * Deleted here before such a copy can be made again: by a load that leaves an archive's stored entries to the cache, and
+ * by an open for writing of an entry read in place. A version from before it (0.2.1) deletes it at its load, as it does
+ * every name in the cache that is no mod's. */
+#define FF7_MODS_CACHE_CLEARED ".ff7r-cleared"
 
 /* The path that opens the same archive entry now: path is one an earlier run gave for it, <cache>/<folder>/<entry> or
  * iro:/<folder>/<entry> (a save state's open file). The device's, or its copy's in the cache, extracted if it is not there.

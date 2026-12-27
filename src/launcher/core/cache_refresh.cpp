@@ -12,6 +12,8 @@
 #include <cstring>
 #include <map>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "cancel.hpp"
 #include "fs_priority.hpp"
@@ -309,6 +311,156 @@ bool remove_set_aside(const Paths &p, const Stop &stop) {
 
 bool remove_mod_cache(const Paths &p, const std::string &key, const Stop &stop) {
     return delete_key(p, key, stop) == Gone::Yes;
+}
+
+// ---- The copies of files now read from their archives in place (0.2.2) ----
+namespace {
+// .ff7r-cleared: this line, then "<the archive's stamp>\t<its cache folder>" per folder. The number: which copies are unused
+// (ff7_mods_copy_unused's rule); a build that makes more of them unused raises it, and every folder is looked at again.
+const char kClearedHead[] = "ff7r-cleared 1\n";
+
+bool real_dir(const std::string &path) {   // a link: no
+    struct stat st;
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+std::string cleared_file(const Paths &p) { return p.modcache() + "/" FF7_MODS_CACHE_CLEARED; }
+
+std::map<std::string, std::string> read_cleared(const Paths &p) {   // cache folder -> its archive's stamp
+    std::map<std::string, std::string> out;
+    const std::string text = read_file(cleared_file(p));
+    const size_t head = sizeof kClearedHead - 1;
+    if (text.compare(0, head, kClearedHead) != 0) return out;
+    for (size_t pos = head, nl; (nl = text.find('\n', pos)) != std::string::npos; pos = nl + 1) {
+        const size_t t = text.find('\t', pos);
+        if (t < nl) out[text.substr(t + 1, nl - t - 1)] = text.substr(pos, t - pos);
+    }
+    return out;
+}
+std::map<std::string, std::string> archive_stamps(const ModLibrary &lib) {   // of the mods on: cache folder -> stamp
+    std::map<std::string, std::string> out;
+    for (const Mod &m : lib.mods)
+        if (const std::string path = lib.mods_dir() + "/" + m.file; m.enabled && is_file(path)) out[cache_name(m.file)] = ModLibrary::stamp(path);
+    return out;
+}
+
+// A folder below a mod's cache folder (the first: that one), as listed: a folder comes after the one it is in
+struct CopyDir {
+    std::string path;
+    size_t up = 0;                                               // the folder it is in
+    std::vector<std::pair<std::string, unsigned long long>> go;  // its unused copies: name, bytes
+    size_t left = 0;                                             // everything else in it (subfolders too, until they are deleted)
+};
+struct CopyFolder {
+    std::string name;
+    bool trusted = false, whole = true;   // whole: read to its end, and nothing in it failed to go
+    unsigned files = 0;                   // the archive's files read in place
+    std::vector<CopyDir> dirs;
+    std::vector<std::string> marks;       // its own .ff7r-* files
+};
+bool is_mark(const std::string &n) { return n == ".ff7r-stamp" || n == ".ff7r-prepared" || n == ".ff7r-sizes" || n == ".ff7r-sizes.part"; }
+bool gone(const std::string &file) { return ::unlink(file.c_str()) == 0 || errno == ENOENT; }
+}  // namespace
+
+bool may_have_unused_copies(const Paths &p, const ModLibrary &lib) {
+    if (!real_dir(p.modcache())) return false;
+    const std::map<std::string, std::string> cleared = read_cleared(p);
+    for (const auto &a : archive_stamps(lib)) {
+        const auto it = cleared.find(a.first);
+        if ((it == cleared.end() || it->second != a.second) && real_dir(p.modcache() + "/" + a.first)) return true;
+    }
+    return false;
+}
+
+bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::function<void(unsigned long long, unsigned long long)> &progress,
+                          const Stop &stop) {
+    using clock = std::chrono::steady_clock;
+    const clock::time_point start = clock::now();
+    const ff7mods::BackgroundFsPriority priority(true);
+    if (!real_dir(p.modcache())) return true;
+    std::map<std::string, std::string> cleared = read_cleared(p);
+    const std::map<std::string, std::string> stamps = archive_stamps(lib);
+    auto stamp_of = [&](const std::string &name) { const auto it = stamps.find(name); return it == stamps.end() ? std::string() : it->second; };
+    std::vector<CopyFolder> look;
+    ff7_mods_in_place_folders([](const char *folder, int trusted, unsigned files, void *c) {
+        static_cast<std::vector<CopyFolder> *>(c)->push_back({folder, trusted != 0, true, files, {}, {}});
+    }, &look);
+    std::erase_if(look, [&](const CopyFolder &f) { const auto it = cleared.find(f.name); return it != cleared.end() && it->second == stamp_of(f.name); });
+    if (look.empty()) return true;
+
+    // 1. The folders' listings: what goes
+    unsigned long long total = 0, removed = 0, bytes = 0, done = 0;
+    size_t listed = 0;
+    bool stopped = false;
+    {
+        ff7mods::PaceGate gate(true);
+        for (CopyFolder &f : look) {
+            const std::string root = p.modcache() + "/" + f.name;
+            if (stopped || !f.files || !there(root)) continue;   // no copy of it is ever unused, or it has none
+            if (!real_dir(root)) { f.whole = false; continue; }
+            listed++;
+            f.dirs.push_back({root});
+            for (size_t i = 0; i < f.dirs.size() && !stopped; i++) {
+                std::vector<std::string> subs;
+                CopyDir &d = f.dirs[i];
+                const Listed r = list_entries_quiet(d.path, &gate, [&](const DirEntry &e) {
+                    if (shutdown_requested() || (stop && stop())) return false;
+                    if (e.type == 'd') subs.push_back(e.name);
+                    if (e.type == 'f' && i == 0 && is_mark(e.name)) f.marks.push_back(e.name);
+                    else if (e.type == 'f' && ff7_mods_copy_unused((d.path + "/" + e.name).c_str())) {
+                        if (total++ == 0 && progress) progress(0, 0);
+                        d.go.push_back({e.name, e.size});
+                    } else d.left++;
+                    return true;
+                });
+                stopped = r == Listed::Stopped;
+                if (r == Listed::Failed) { f.whole = false; d.left++; }
+                const std::string path = d.path;
+                for (const std::string &n : subs) f.dirs.push_back({path + "/" + n, i});   // (d is not valid after this)
+            }
+        }
+    }
+
+    // 2. The deletes: a folder's subfolders before the folder they are in
+    if (!stopped) {
+        if (total) note_change();
+        if (total && progress) progress(0, total);
+        Pacer pace("old copies of mod files in " + p.modcache(), stop);
+        for (CopyFolder &f : look) {
+            if (pace.over()) break;
+            const std::string root = p.modcache() + "/" + f.name;
+            const bool any = std::any_of(f.dirs.begin(), f.dirs.end(), [](const CopyDir &d) { return !d.go.empty(); });
+            if (any && !gone(root + "/.ff7r-prepared")) { f.whole = false; continue; }   // 0.2.1 would take the folder for whole
+            for (size_t i = f.dirs.size(); i-- > 0;) {
+                CopyDir &d = f.dirs[i];
+                for (const auto &c : d.go) {
+                    if (pace.over()) break;
+                    if (gone(d.path + "/" + c.first)) { removed++; bytes += c.second; }
+                    else { f.whole = false; d.left++; }
+                    pace.step();
+                    if (progress) progress(++done, total);
+                }
+                if (pace.over()) break;
+                if (i && !d.left && ::rmdir(d.path.c_str()) == 0) f.dirs[d.up].left--;
+            }
+            if (pace.stopped) break;
+            // Not trusted, and nothing in it but its own files: deleted, so the next load makes and stamps it. One with a file
+            // left stays as it is: whose copy that is, nobody knows.
+            if (!f.trusted && f.whole && !f.dirs.empty() && !f.dirs[0].left) {
+                for (const std::string &n : f.marks) if (n != ".ff7r-stamp") gone(root + "/" + n);
+                gone(root + "/.ff7r-stamp");
+                ::rmdir(root.c_str());
+            }
+            if (const std::string st = stamp_of(f.name); f.whole && !st.empty()) cleared[f.name] = st;
+        }
+        stopped = pace.stopped;
+        if (total) note_change();
+        std::string text = kClearedHead, e;
+        for (const auto &c : cleared) text += c.second + "\t" + c.first + "\n";
+        if (!write_atomic(cleared_file(p), text, &e)) log("launcher: %s", e.c_str());
+    }
+    log("launcher: old mod files: %zu folder(s) looked at, %llu of %llu file(s) removed (%llu bytes) in %lld ms%s", listed, removed, total,
+        bytes, Pacer::ms(clock::now() - start), stopped ? ", stopped: the next Play goes on" : "");
+    return !stopped;
 }
 
 }  // namespace CacheRefresh

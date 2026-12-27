@@ -51,7 +51,11 @@ unsigned long long prepare_budget_bytes(int mb);
 // left_min (PrepareTimeLeft::minutes; negative: none) adds the time left while unpacking: ", less than a minute left" (0) or
 // ", about N min left". Removing (a stale cache folder emptied inside the plan): "Removing old files of <mod>…" (mod: the
 // archive's file name).
+// Old copies (CacheRefresh::remove_unused_copies): "Looking for old mod files…", then "Removing old mod files: 12,000 of
+// 48,000".
 std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min = -1);
+// The line under it, for a report's phase: how often this comes, and what B does
+const char *prepare_hint(int phase);
 
 // The time left while Prepare unpacks (S1c Task 15, fix G). Measured in work, not bytes: a file costs time of its own (its
 // create, close and rename), so thousands of files of a few hundred bytes are no small part of a run. The work still to do
@@ -111,6 +115,10 @@ private:
 // or a test, never the UI thread (it holds overlay_mutex for the whole run, possibly minutes). status (may be null): a line
 // for the dialog from a slow step before Prepare's own reports (the cache refresh's, CacheRefresh::refresh), on this
 // thread; the same rules as prepare_progress.
+// The same step then deletes the copies in the mod cache that no open uses any more (CacheRefresh::remove_unused_copies),
+// reported through prepare_progress as FF7_MODS_PREPARE_OLD_COPIES; *cancel and the exit stop it too. Also with the
+// setting off, when a folder has not been looked at (the mods are then loaded for it). Not when no mod is on, the cache is
+// cleared when the game closes, Prepare was cancelled, or FF7_MODS_DIRECT=0 (env.txt as it is now).
 bool write_engine_files(const Paths &p, LauncherSettings &s, ModLibrary &lib, const std::string &quickboot_override,
                         const std::string &kit_version, std::string *err, Console c = kThisConsole,
                         const std::function<void(const ff7_mods_prepare_progress &)> &prepare_progress = nullptr,

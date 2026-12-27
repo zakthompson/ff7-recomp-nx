@@ -63,5 +63,19 @@ bool remove_set_aside(const Paths &p, const Stop &stop = nullptr);   // false: s
 // modcache/<key> and cache/modfiles/<key> (cache_name), moved aside and deleted. False: stopped (the next Play goes on)
 bool remove_mod_cache(const Paths &p, const std::string &key, const Stop &stop = nullptr);
 
+// The copies that versions up to 0.2.1 unpacked and that no open uses any more, because the game reads those files from
+// their archives in place (mods.h ff7_mods_copy_unused, the one rule for what goes). With the game's mod cache loaded
+// (overlay_mutex held). Only the loaded archives' folders in modcache/ are looked at, from their listings; links are not
+// followed. All folders are listed first, then the files deleted, paced and at the background file priority; of each folder
+// .ff7r-prepared goes before its first copy: 0.2.1, put back, would take it for whole. Subfolders left empty go too. A mod's
+// folder and its stamp stay, but one that is not trusted and holds nothing else is deleted: the next load makes and stamps it.
+// A folder that is done is kept in modcache/.ff7r-cleared (mods.h FF7_MODS_CACHE_CLEARED) with its archive's
+// ModLibrary::stamp, and not listed again while both hold. progress (may be null): files deleted, of all; 0 of 0 once while
+// it still looks, from the first one found. false: stopped, by `stop` or the exit, at its next file; the next Play goes on.
+bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::function<void(unsigned long long, unsigned long long)> &progress = nullptr,
+                          const Stop &stop = nullptr);
+// Without the mods loaded: there is a mod on whose cache folder is not in .ff7r-cleared (a few small lookups)
+bool may_have_unused_copies(const Paths &p, const ModLibrary &lib);
+
 }  // namespace CacheRefresh
 }  // namespace ff7l

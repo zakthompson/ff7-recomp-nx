@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <mutex>
 
 #include "cache_refresh.hpp"
@@ -52,6 +53,9 @@ std::string thousands(unsigned long long n) {   // 1840 -> "1,840"
 std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min) {
     if (p.phase == FF7_MODS_PREPARE_REMOVING)   // a stale cache folder emptied inside Prepare (as the refresh's line)
         return p.mod && *p.mod ? "Removing old files of " + std::string(p.mod) + "\xE2\x80\xA6" : "Removing old files\xE2\x80\xA6";
+    if (p.phase == FF7_MODS_PREPARE_OLD_COPIES)
+        return p.files_total ? "Removing old mod files: " + thousands(p.files_done) + " of " + thousands(p.files_total)
+                             : "Looking for old mod files\xE2\x80\xA6";
     if (p.phase != FF7_MODS_PREPARE_UNPACKING) {
         if (p.mods_total == 0) return "Preparing mods\xE2\x80\xA6";
         return "Checking mods: " + std::to_string(p.mods_done) + " of " + std::to_string(p.mods_total);
@@ -63,6 +67,13 @@ std::string prepare_text(const ff7_mods_prepare_progress &p, int left_min) {
     if (left_min < 0) return t;
     if (left_min == 0) return t + ", less than a minute left";
     return t + ", about " + std::to_string(left_min) + " min left";
+}
+
+const char *prepare_hint(int phase) {
+    return phase == FF7_MODS_PREPARE_OLD_COPIES
+               ? "This is needed only once after the update. Press B to skip: the rest goes the next time you play."
+               : "This happens once, and again only when you change mods. Press B to skip: the game then unpacks the rest when it "
+                 "first needs them.";
 }
 
 void PrepareTimeLeft::add(double now_s, const ff7_mods_prepare_progress &p) {
@@ -155,12 +166,49 @@ void prepare_progress_cb(const ff7_mods_prepare_progress *p, void *c) {
     if (*x->progress) (*x->progress)(*p);
 }
 
-// Play's step "prepare" (write_engine_files, play.hpp). Never fails Play: each way it ends is one line.
+// FF7_MODS_DIRECT as the game will have it. env.txt is read once at each start, the launcher's and the game's: a line changed
+// while the launcher is open would hold for the game alone, and Prepare and the delete below would work against it.
+void follow_mods_direct(const Paths &p) {
+    static const char kKey[] = "FF7_MODS_DIRECT";
+    std::string v;
+    bool ok = false;
+    const bool set = env_file_value(p.config("env.txt"), kKey, &v, &ok);
+    const char *now = std::getenv(kKey);
+    if (!ok || (set ? now && v == now : !now)) return;
+    log("launcher: Play: %s is %s in env.txt now (was %s)", kKey, set ? v.c_str() : "not set", now ? now : "not set");
+    if (set) ::setenv(kKey, v.c_str(), 1);
+    else ::unsetenv(kKey);
+}
+
+// The copies no open uses any more (CacheRefresh::remove_unused_copies), reported as the phase OLD_COPIES. The mods are
+// loaded and overlay_mutex is held.
+void remove_old_copies(const Paths &p, const ModLibrary &lib, const std::function<void(const ff7_mods_prepare_progress &)> &progress,
+                       const std::atomic<bool> *cancel) {
+    CacheRefresh::remove_unused_copies(p, lib, [&](unsigned long long done, unsigned long long total) {
+        ff7_mods_prepare_progress q{};
+        q.phase = FF7_MODS_PREPARE_OLD_COPIES;
+        q.files_done = (unsigned)done;
+        q.files_total = (unsigned)total;
+        if (progress) progress(q);
+    }, [cancel] { return cancel && cancel->load(); });
+}
+
+// Play's step "prepare" (write_engine_files, play.hpp), and after it the old copies. Never fails Play: each way it ends is one line.
 void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &lib, Console c,
                   const std::function<void(const ff7_mods_prepare_progress &)> &progress, const std::atomic<bool> *cancel) {
     const int mb = prepare_mb(s, c);
+    const std::string profile = p.mods() + "/profile.xml", cache = p.modcache();
+    auto skipped = [cancel] { return (cancel && cancel->load()) || shutdown_requested(); };
+    follow_mods_direct(p);
     if (mb <= 0) {
         log("launcher: Play: mods not prepared (setting off)");
+        if (lib.enabled_count() == 0 || s.get_bool("modcache_clear_on_close") || skipped() || !ff7_mods_direct() ||
+            !CacheRefresh::may_have_unused_copies(p, lib))
+            return;
+        std::lock_guard<std::mutex> lk(overlay_mutex());   // as below; the mods are loaded for the old copies alone
+        ModsCacheSyncScope sync(cancel);
+        if (ff7_mods_load(profile.c_str(), cache.c_str()) == 0 && !skipped()) remove_old_copies(p, lib, progress, cancel);
+        ff7_mods_load(nullptr, nullptr);
         return;
     }
     if (lib.enabled_count() == 0) {
@@ -172,7 +220,7 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
         return;
     }
     if (progress) progress(ff7_mods_prepare_progress{});   // begun: the load (and its cache work) comes first
-    if ((cancel && cancel->load()) || shutdown_requested()) {   // B during the refresh's deletes: the mods are not even read
+    if (skipped()) {   // B during the refresh's deletes: the mods are not even read
         log("launcher: Play: mods prepare cancelled (%s): the game unpacks the rest when it first needs them (none looked at)",
             shutdown_requested() ? "exit requested" : "Skip");
         return;
@@ -180,7 +228,6 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
     bool have_toml = false;
     const std::string toml = read_file(p.game() + "/FFNx.toml", &have_toml);   // written by the ffnx_toml step
     const bool keep_post = have_toml && ffnx_keeps_post_shaders(toml);
-    const std::string profile = p.mods() + "/profile.xml", cache = p.modcache();
     log("launcher: Play: preparing the mods' files (%d mod(s) on, budget %s%s, FFNx's post shaders %s)", lib.enabled_count(),
         mb == kPrepareEverythingMb ? "everything" : std::to_string(mb).c_str(), mb == kPrepareEverythingMb ? "" : " MB",
         keep_post ? "kept" : "from the mods");
@@ -205,6 +252,7 @@ void prepare_mods(const Paths &p, const LauncherSettings &s, const ModLibrary &l
             ff7_mods_keep_post_shaders(keep_post ? 1 : 0);   // as FFNx's renderer will set it in the game
             rc = ff7_mods_prepare(&o, &r);
             ff7_mods_keep_post_shaders(0);   // the default, until the game's renderer says
+            if (!skipped()) remove_old_copies(p, lib, progress, cancel);
         }
         ff7_mods_load(nullptr, nullptr);   // unloaded: the archives closed and the memory given back before the game
     }

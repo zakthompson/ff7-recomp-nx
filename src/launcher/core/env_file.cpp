@@ -2,6 +2,8 @@
 // start of the line.
 #include "env_file.hpp"
 
+#include <algorithm>
+
 #include "fsutil.hpp"
 #include "log.hpp"
 
@@ -34,6 +36,20 @@ void EnvFile::set(const std::string &k, const std::string &v) {
 }
 
 bool EnvFile::save(std::string *err) { return write_atomic(path_, text_, err); }
+
+bool env_file_value(const std::string &path, const std::string &k, std::string *value, bool *ok) {
+    bool read = false, found = false;
+    const std::string text = read_file(path, &read), want = k + "=";
+    *ok = read || !is_file(path);
+    for (size_t pos = 0, nl; pos < text.size(); pos = nl + 1) {
+        nl = std::min(text.find('\n', pos), text.size());
+        if (nl - pos >= 1023 || text.compare(pos, want.size(), want) != 0) continue;   // nx_env_load drops an overlong line
+        const std::string line = text.substr(pos, nl - pos);
+        *value = line.substr(want.size(), line.find('\r') - want.size());
+        found = true;
+    }
+    return found;
+}
 
 bool write_launcher_env(const Paths &p, int fps, bool xbox_layout, bool debug, std::string *err) {
     EnvFile e;

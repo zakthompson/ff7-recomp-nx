@@ -2472,6 +2472,78 @@ static void test_direct_loads(const std::string &dir) {
     log = caught(f.sd + "/menu.log", [&] { CHECK(ff7_mods_load(f.prof.c_str(), menu.c_str()) == 0); });
     CHECK(where("field/low.bin") == menu + "/low.iro/field/low.bin" && !has(log, "read in place"));
 }
+// The launcher's list of cleared folders (FF7_MODS_CACHE_CLEARED) goes before a copy that may be unused later can be made
+// again, and stays otherwise, the load's prune included. And which folders it is told of.
+static void test_direct_cleared(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    const std::string list = f.cache + "/" FF7_MODS_CACHE_CLEARED;
+    auto load = [&](const char *knob) {
+        mkdir_p(f.cache);
+        spit(list, "a list");
+        setenv_("FF7_MODS_DIRECT", knob);
+        CHECK(ff7_mods_direct() == (*knob != '0'));
+        f.load();
+        return exists(list);
+    };
+    auto folders = [] {
+        std::string s;
+        ff7_mods_in_place_folders([](const char *folder, int trusted, unsigned files, void *c) {
+            *static_cast<std::string *>(c) += std::string(folder) + (trusted ? " t " : " - ") + std::to_string(files) + "\n";
+        }, &s);
+        return s;
+    };
+    mkdir_p(f.cache + "/packed.iro");                                          // without a stamp: not trusted
+    CHECK(load("1") && folders() == "top.iro t 4\nlow.iro t 3\npacked.iro - 0\n");
+    CHECK(where("field/a.bin").rfind("iro:/", 0) == 0 && where("field/z.bin") == f.top + "/field/z.bin" && where("save/save00.ff7") == f.top + "/save00.ff7");
+    CHECK(exists(list));                                                       // copies that are always in use
+    mkdir_p(f.top + "/notes.bin.part/x");
+    CHECK(where("notes.bin", 0, true) == "<none>" && !exists(list));           // before the copy, whether it can be made or not
+    std::filesystem::remove_all(f.top + "/notes.bin.part");
+    CHECK(load("1") && where("save/notes.bin") == f.top + "/notes.bin" && !exists(list));
+    CHECK(!load("0") && folders().empty());
+    CHECK(load("1"));
+    ff7mods::iro_device_test(false);                                           // no device: as the knob
+    CHECK(ff7_mods_direct() == 0);
+    f.load();
+    CHECK(!exists(list) && folders().empty());
+    static int opens;
+    opens = 0;
+    ff7mods::iro_device_test(true, [](uint64_t, void *buf, size_t) { return !buf && opens++ == 0 ? 5 : 0; });
+    CHECK(!load("1") && folders() == "low.iro t 3\npacked.iro - 0\n");        // Top.iro is not read in place in this run
+    spit(list, "a list");
+    CHECK(ff7_mods_load(f.prof.c_str(), (f.sd + "/cache/modfiles").c_str()) == 0 && exists(list) && folders().empty());   // the launcher's own cache
+    CHECK(ff7_mods_load(nullptr, nullptr) == 0 && folders().empty());
+}
+
+// A mod with nothing to unpack whose folder held another copy's files: Prepare deletes them where the load has moved them,
+// as it does for the others, and B stops it
+static void test_direct_aside(const std::string &dir) {
+    const DeviceOn on;
+    const DirectFixture f(dir);
+    for (const bool alone : { true, false }) {
+        f.profile(alone ? std::vector<const char *>{ "low.iro" } : std::vector<const char *>{ "Top.iro", "low.iro" });
+        for (const bool stop : { true, false }) {
+            std::filesystem::remove_all(f.cache);
+            mkdir_p(f.low + "/field");
+            for (int i = 0; i < 20; i++) spit(f.low + "/field/old" + std::to_string(i), "old");
+            spit(f.low + "/.ff7r-stamp", "ff7r-modcache 1 77 1700000000\n");
+            f.load();
+            CHECK(set_aside_in(f.cache).size() == 1 && exists(f.low + "/.ff7r-stamp"));
+            struct Ctx { bool stop, removing; } ctx = { stop, false };
+            ff7_mods_prepare_opts o = prep_opts(1ull << 30);
+            o.progress = [](const ff7_mods_prepare_progress *p, void *c) { if (p->phase == FF7_MODS_PREPARE_REMOVING) static_cast<Ctx *>(c)->removing = true; };
+            o.cancelled = [](void *c) { return static_cast<Ctx *>(c)->stop && static_cast<Ctx *>(c)->removing ? 1 : 0; };
+            o.ctx = &ctx;
+            ff7_mods_prepare_result r{};
+            int rc = -1;
+            const std::string log = prepare_logged(f.sd + "/aside.log", o, r, &rc);
+            CHECK(rc == 0 && ctx.removing && r.mods == (alone ? 1u : 2u) && r.failed == 0);
+            CHECK(set_aside_in(f.cache).size() == (stop ? 1u : 0u) && r.wiped == !stop && r.cancelled == (int)stop);
+            CHECK(has(log, "[mods] prepare: low.iro: mod cache folder " + f.low + " emptied (") == !stop && !has(log, "low.iro: 0 extracted"));
+        }
+    }
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -3040,6 +3112,8 @@ int main(int argc, char **argv) {
     test_direct_update_and_back(dir);
     test_direct_path_now(dir);
     test_direct_loads(dir);
+    test_direct_cleared(dir);
+    test_direct_aside(dir);
 #endif
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);

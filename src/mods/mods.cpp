@@ -582,7 +582,7 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     std::vector<std::string> names, gone;
     list_names(cache, names);
     for (const std::string &n : names)
-        if (!keep.count(lower(n)) && n.compare(0, sizeof FF7_MODS_CACHE_ASIDE - 1, FF7_MODS_CACHE_ASIDE) != 0)
+        if (!keep.count(lower(n)) && n != FF7_MODS_CACHE_CLEARED && n.compare(0, sizeof FF7_MODS_CACHE_ASIDE - 1, FF7_MODS_CACHE_ASIDE) != 0)
             gone.push_back(join(cache, n));
     if (gone.empty()) return;
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
@@ -991,6 +991,19 @@ bool game_writes(const std::string &entry) {
 // A game path below a folder "save": any mod file may be asked for there (watched_prefixes: a mod's x is also save/x)
 bool below_save(const std::string &rel) { return rel.compare(0, 5, "save/") == 0 || rel.find("/save/") != std::string::npos; }
 
+// Why a load made now reads no stored entry in place; null: it does.
+const char *direct_off() {
+    const char *v = std::getenv("FF7_MODS_DIRECT");
+    return v && !std::strcmp(v, "0") ? "FF7_MODS_DIRECT=0" : !iro_device_ready() ? "there is no iro: device here" : nullptr;
+}
+
+// A copy that a later run may not use can be made from now on: the launcher looks at the cache folders again (mods.h
+// FF7_MODS_CACHE_CLEARED). Before the first such copy, so that no power cut leaves one the list does not know of.
+void forget_cleared() {
+    const std::string list = join(g.cache, FF7_MODS_CACHE_CLEARED);
+    if (std::remove(list.c_str()) == 0) ff7_pathindex_note(list.c_str(), FF7PI_REMOVED);
+}
+
 // Gives the loaded archives to the device and marks the entries it serves. One line with the counts, one per archive that
 // is not served, saying why, or that has stored entries the device refuses. Under g.lock, before the game's threads start.
 void start_in_place() {
@@ -1002,8 +1015,8 @@ void start_in_place() {
     const char *env = std::getenv("FF7_MODS_DIRECT");
     const std::string v = env ? env : "";
     if (!v.empty() && v != "0" && v != "1") std::fprintf(stderr, "[mods] FF7_MODS_DIRECT=%s is not 0 or 1: 1, the default\n", v.c_str());
-    const char *off = v == "0" ? "FF7_MODS_DIRECT=0" : !iro_device_ready() ? "there is no iro: device here" : nullptr;
-    if (off) {
+    if (const char *off = direct_off()) {
+        forget_cleared();
         std::fprintf(stderr, "[mods] read in place: 0 of %u archive(s) (%s): their files are unpacked into the mod cache\n", archives, off);
         return;
     }
@@ -1012,14 +1025,16 @@ void start_in_place() {
         if (!m.iro) continue;
         const std::vector<IroArchive::Entry> &es = m.iro->entries();
         const char *why = nullptr;
+        bool copies = false;   // the device could have served it, but not in this run
         size_t n = 0, refused = 0;
         std::string first;
         if (std::none_of(es.begin(), es.end(), [](const IroArchive::Entry &e) { return (e.flags & 0xFu) == 0; }))
             why = "all its files are compressed";
-        else if (m.mtime < 0) why = "its time cannot be read";
-        else if (!iro_device_add(m.cache_dir, *m.iro, m.mtime))   // (false for a second archive of one folder too: never the first's files)
+        else if (m.mtime < 0) { why = "its time cannot be read"; copies = true; }
+        else if (!iro_device_add(m.cache_dir, *m.iro, m.mtime)) {   // (false for a second archive of one folder too: never the first's files)
             why = "it cannot be opened a second time, or its folder's name is taken";
-        else {
+            copies = true;
+        } else {
             m.in_place.assign(es.size(), 0);
             for (size_t i = 0; i < es.size(); i++) {
                 const IroArchive::Entry &e = es[i];
@@ -1036,6 +1051,7 @@ void start_in_place() {
                                      "archive's end; the first: %s): unpacked into the mod cache\n", m.name.c_str(), refused, first.c_str());
             else if (!n) why = "its stored files are only ones the game writes";
         }
+        if (copies) forget_cleared();
         if (why) {
             std::fprintf(stderr, "[mods] %s: not read in place (%s): its files are unpacked into the mod cache\n", m.name.c_str(), why);
             continue;
@@ -1055,6 +1071,7 @@ std::string entry_path(Mod &m, int mi, const std::string &entry, bool copy) {
     const bool in_place = e && m.reads_in_place(*e);
     if (in_place && !copy)
         if (std::string p = iro_device_path(m.cache_dir, e->name); !p.empty()) return p;   // the archive's spelling: one name per file
+    if (in_place) forget_cleared();   // the next run reads the archive's again, whatever the game writes into this one
     std::string p = materialize(m, mi, entry);
     if (in_place && copy && !p.empty()) m.in_place_of(*e) = 0;   // (no copy, a full card: reads go on from the archive)
     return p;
@@ -2701,7 +2718,9 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         bool same = true;
         for (size_t mi = 0; mi < g.mods.size() && same; mi++) {
             const Mod &m = *g.mods[mi];
-            if (!m.iro || plan[mi].empty()) continue;
+            if (!m.iro) continue;
+            if (!m.aside.empty()) same = false;   // its old files are to be deleted, whether it has a plan or not
+            if (plan[mi].empty() || !same) continue;
             Marker &mk = marks[mi];
             if (m.cache_trusted) {
                 PaceGate::Op op(&gate);
@@ -2794,8 +2813,9 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         const std::vector<const IroArchive::Entry *> &todo = plan[mi];
         r.mods++;
         r.planned += (unsigned)todo.size();
-        if (todo.empty() || cancel_seen.load()) continue;
-        mods_done = checking++;
+        // (nothing to unpack: only the old files that the load has moved aside are deleted)
+        if (cancel_seen.load() || (todo.empty() && (m.aside.empty() || !o.budget_bytes))) continue;
+        if (!todo.empty()) mods_done = checking++;
         report(false);
         cur_mod = m.name.c_str();
         if (!o.budget_bytes) {   // plan and report only: nothing read or written
@@ -2824,10 +2844,10 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         };
         auto emptied = [&] {
             r.wiped++;
-            std::fprintf(stderr, "[mods] prepare: %s: mod cache folder %s emptied (%s): its files are extracted again\n",
-                         m.name.c_str(), folder.c_str(), why_old);
+            std::fprintf(stderr, "[mods] prepare: %s: mod cache folder %s emptied (%s)%s\n", m.name.c_str(), folder.c_str(), why_old,
+                         todo.empty() ? "" : ": its files are extracted again");
         };
-        if (!m.cache_trusted) {
+        if (!m.cache_trusted && !todo.empty()) {
             if (m.size < 0 || m.mtime < 0) { give_up("the archive's size and time cannot be read"); continue; }
             const std::string stamp = join(folder, kStampName), want = stamp_line(m);
             bool stamped = false;
@@ -2886,6 +2906,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
             m.aside.clear();
             emptied();
         }
+        if (todo.empty()) continue;
         Work w;
         w.mi = mi;
         w.folder = folder;
@@ -3731,6 +3752,20 @@ extern "C" int ff7_mods_copy_unused(const char *copy) {
     int mi = 0;
     const IroArchive::Entry *e = entry_at(copy, &mi);
     return e && g.mods[mi]->reads_in_place(*e);
+}
+
+extern "C" int ff7_mods_direct(void) { return direct_off() == nullptr; }
+
+extern "C" void ff7_mods_in_place_folders(ff7_mods_folder_cb cb, void *ctx) {
+    std::lock_guard<std::mutex> lk(g.lock);
+    if (!is_game_cache(g.cache) || direct_off()) return;
+    for (const auto &mp : g.mods) {
+        const Mod &m = *mp;
+        if (!m.iro) continue;
+        const std::vector<IroArchive::Entry> &es = m.iro->entries();
+        if (m.in_place.empty() && std::any_of(es.begin(), es.end(), [](const IroArchive::Entry &e) { return (e.flags & 0xFu) == 0; })) continue;
+        cb(m.cache_dir.c_str(), m.cache_trusted, (unsigned)std::count(m.in_place.begin(), m.in_place.end(), 1), ctx);
+    }
 }
 
 extern "C" const char *ff7_mods_path_now(const char *path, char *buf, unsigned n) {

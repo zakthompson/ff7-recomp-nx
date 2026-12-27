@@ -1375,12 +1375,33 @@ entry (`start_in_place`, `entry_path`), and these are still unpacked:
 - what the game may write. An open for writing, a delete or a rename asks through `hle_host_path_write`
   (`patches/pcrecomp/nx-0016` for the game's own `CreateFileA`) and gets the copy; every later open in that run gets it too, so the game
   reads back what it wrote. Saves and the game's settings (`*.ff7`, `*.cfg`, and everything below `save/`) are always copies: what is
-  written into those stays over the runs. What is written into any other file of a mod is forgotten at the next start;
+  written into those stays over the runs. What is written into any other file of a mod is read back in that run only: from the
+  next start the archive's file is read again, and the next Play deletes the changed copy ("The old copies" below);
 - names the device refuses, an archive that cannot be opened a second time, and the launcher's own small cache.
 
 One line at load says how many archives and files (`[mods] read in place: ...`), and one more for each archive that is not, or
 that has stored files the device refuses (their number and the first name), with the reason. Prepare plans only what is unpacked and says how many are not (`(<n> more read in place)`). Copies an earlier version made
-are not used any more (`ff7_mods_copy_unused`); an earlier version put back uses them again and unpacks what is missing.
+are not used any more (`ff7_mods_copy_unused`), and Play deletes them; an earlier version put back unpacks them again.
+
+**The old copies** (`CacheRefresh::remove_unused_copies`). Up to 0.2.1 every file of an `.iro` was unpacked, so after the update most of the mod
+cache is dead weight (about 12 GB and 48,000 files for 15 mods). Play deletes it after Prepare, with the mods still loaded, paced and at the
+background file priority as the other deletes. The dialog says "Removing old mod files: 12,000 of 48,000"; B or the exit stops it
+at the next file, the game starts, and the next Play goes on. It also runs with "Prepare mods before playing" off (the mods are then loaded for it,
+only while a folder is not done). Not with `FF7_MODS_DIRECT=0`, no mod on, "Clear it when the game closes", or after Skip.
+
+- What goes: files that `ff7_mods_copy_unused` names, in the cache folders of the mods that are on, and the subfolders left empty. Compressed files' copies,
+  `*.ff7`, `*.cfg`, files that are no entry's, links and other mods' folders stay. A folder's `.ff7r-prepared` goes before its first copy: 0.2.1, put back,
+  would take the folder for whole and unpack during play.
+- A folder that is done is written to `modcache/.ff7r-cleared` (a line with the archive's size and date, and the folder's name) and not listed again while the
+  archive is the same. The overlay deletes that file before a copy can come back: at a load with `FF7_MODS_DIRECT=0`, without the device, or with an
+  archive the device does not take, and at an open for writing of a file read in place. 0.2.1 deletes it too: its load removes every name in `modcache/` that is
+  no mod's (in the game on a thread of its own, so a run closed within its first moments can leave it). Then every folder is looked at again.
+- A folder without a stamp ("not trusted" at every load) is deleted when nothing but its `.ff7r-*` files is left in it; the next load makes and stamps it. With a file left it
+  stays as it is, not trusted.
+- Log: `launcher: old mod files: <n> folder(s) looked at, <n> of <n> file(s) removed (<n> bytes) in <ms> ms[, stopped: the next Play goes on]`, after the
+  paced delete's own lines.
+- `env.txt` is read at each start, by the launcher and by the game. Play reads `FF7_MODS_DIRECT` from it again, so a line changed while the launcher is open
+  counts for Prepare and this delete as it does for the game.
 
 **Save states** (`files_ok` and `apply` in `src/host/ff7_savestate.c`; docs/SAVESTATES.md, "Loading"). A state names the files that
 the game's own `CreateFileA` has open by their host path, so one saved with a mod's file open holds `iro:/...` or a path in `modcache/`. The load

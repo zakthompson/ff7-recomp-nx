@@ -225,7 +225,8 @@ void play_after_sounds(const std::string &override_, unsigned seq) {
 // (blockInputs, as before); B is read from the controller's state by a poll on this thread and sets the job's cancel
 // flag (Skip). The job also stops for shutdown_requested (the exit path: borealis' exit joins the pool).
 // S1c Task 15: the line shows the run's phase (Play::prepare_text); the time left is the main thread's PrepareTimeLeft,
-// fed at each shown report with the time that the program ran (RunClock). The cache refresh's slow steps
+// fed at each shown report with the time that the program ran (RunClock). The delete of the old copies after Prepare comes the
+// same way, with a hint of its own (Play::prepare_hint). The cache refresh's slow steps
 // (write_engine_files' status) show their own line first. The UI thread does none of this work: it only copies numbers and sets text.
 struct PlayDialog {
     std::atomic<bool> cancel{false};
@@ -237,6 +238,7 @@ struct PlayDialog {
     std::string mod;
     std::atomic<bool> queued{false};   // a sync with the latest numbers waits in borealis' queue
     std::atomic<bool> began{false};    // the prepare run has begun (its first report)
+    const char *hint = nullptr;   // main thread: Play::prepare_hint's text on show
     bool can_skip = false;   // main thread: something B can stop is running (a delete of the cache refresh, or Prepare)
     std::chrono::steady_clock::time_point last_post{};   // Prepare's progress: one thread at a time (mods.h)
     bool done = false;     // main thread: the write has ended (the B poll stops)
@@ -281,7 +283,7 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
     if (!first && !last && !turn && now - d->last_post < std::chrono::milliseconds(250)) return;
     if (d->queued.exchange(true)) return;   // the queued one shows these numbers when it runs
     d->last_post = now;
-    brls::sync([d, box, line, hint, first]() {
+    brls::sync([d, box, line, hint]() {
         d->queued = false;
         auto b = box.lock();
         if (g_exited || d->done || !b || !*b) return;
@@ -306,9 +308,8 @@ void play_progress(const std::shared_ptr<PlayDialog> &d, std::weak_ptr<bool> box
         d->left.add(d->run_s(), q);
         line->setText(Play::prepare_text(q, d->left.minutes()));
         d->can_skip = true;
-        if (first && !d->cancel)
-            hint->setText("This happens once, and again only when you change mods. Press B to skip: the game then unpacks "
-                          "the rest when it first needs them.");
+        const char *text = Play::prepare_hint(q.phase);
+        if (text != d->hint && !d->cancel) hint->setText(d->hint = text);
     });
 }
 
