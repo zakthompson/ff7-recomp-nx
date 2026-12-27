@@ -11,14 +11,17 @@
 
 void nx_perf_reset(nx_perf *p) { memset(p, 0, sizeof *p); }
 
-int nx_perf_slot(nx_perf *p, int mode)
+int nx_perf_slot(nx_perf *p, int mode) { return nx_perf_slot_in(p, mode, 0); }
+
+int nx_perf_slot_in(nx_perf *p, int mode, int scene)
 {
     int i = 0;
-    while (i < p->nmodes && p->m[i].mode != mode) i++;
+    while (i < p->nmodes && (p->m[i].mode != mode || p->m[i].scene != scene)) i++;
     if (i < p->nmodes) return i;
     if (i == NX_PERF_MODES) { p->dropped++; return -1; }
     memset(&p->m[i], 0, sizeof p->m[i]);
     p->m[i].mode = mode;
+    p->m[i].scene = scene;
     p->nmodes++;
     return i;
 }
@@ -153,6 +156,76 @@ void nx_perf_tag_pace(nx_perf_mode *m, int turn)
     if (m->pace_tag != turn) m->pace_mixed = 1;
 }
 
+/* ---- the GPU's passes ---- */
+
+void nx_perf_pass_view(nx_perf_passes *s, uint32_t view, int role)
+{
+    if (view < NX_PERF_PASS_VIEWS && role >= 0 && role < NX_PERF_PASS_N) s->next[view] = (unsigned char)role;
+}
+
+void nx_perf_pass_sent(nx_perf_passes *s, uint32_t frame, int mode, int scene)
+{
+    nx_perf_pass_frame *f = &s->ring[s->sent++ % NX_PERF_PASS_FRAMES];
+    f->frame = frame;
+    f->kept = 1;
+    f->mode = mode;
+    f->scene = scene;
+    memcpy(f->role, s->next, sizeof f->role);
+    memset(s->next, NX_PERF_PASS_OTHER, sizeof s->next);
+}
+
+int nx_perf_pass_result(nx_perf_passes *s, uint32_t frame, uint32_t view, uint64_t begin, uint64_t end, int lost, nx_perf_pass_sum *done)
+{
+    int whole = 0;
+    if (s->open && (int32_t)(frame - s->of.frame) < 0) return 0;
+    if (s->open && lost) s->bad = 1;
+    if (s->open && frame != s->of.frame) {
+        s->open = 0;
+        if (!s->bad && s->last - s->first <= NX_PERF_PASS_LONG) {
+            done->mode = s->of.mode;
+            done->scene = s->of.scene;
+            done->seen = s->seen;
+            memcpy(done->ns, s->ns, sizeof done->ns);
+            whole = 1;
+        }
+    }
+    if (!s->open) {
+        s->open = 1;
+        s->bad = 1;   /* until its roles are found */
+        s->of.frame = frame;
+        for (int i = 0; i < NX_PERF_PASS_FRAMES; i++) {
+            if (!s->ring[i].kept || s->ring[i].frame != frame) continue;
+            s->of = s->ring[i];
+            s->bad = lost;
+        }
+        s->first = s->last = begin;
+        s->seen = 0;
+        memset(s->ns, 0, sizeof s->ns);
+    }
+    if (end < begin || end < s->last) { s->bad = 1; return whole; }
+    const int role = s->bad || view >= NX_PERF_PASS_VIEWS ? NX_PERF_PASS_OTHER : s->of.role[view];
+    s->ns[role] += end - s->last;
+    s->seen |= 1u << role;
+    s->last = end;
+    return whole;
+}
+
+void nx_perf_pass_add(nx_perf_mode *m, const nx_perf_pass_sum *f)
+{
+    m->pass_n++;
+    m->pass_seen |= f->seen;
+    for (int i = 0; i < NX_PERF_PASS_N; i++) {
+        m->pass_ns[i] += f->ns[i];
+        if (f->ns[i] > m->pass_max[i]) m->pass_max[i] = f->ns[i];
+    }
+}
+
+void nx_perf_prims(nx_perf_mode *m, uint64_t prims)
+{
+    m->prims_n++;
+    m->prims += prims;
+}
+
 int nx_perf_present_bucket(uint64_t us)
 {
     static const uint64_t edge[NX_PERF_PRESENT - 1] = { 17500, 25000, 34000, 50000 };
@@ -190,6 +263,26 @@ static void avg(out_t *o, const nx_perf_stat *s)
 {
     if (!s->n) { outf(o, "-"); return; }
     outf(o, "%.1f", ms(s->sum_us / s->n));
+}
+
+/* FF7_GPU_PASSES' part of a frame line */
+static void passes(out_t *o, const nx_perf_mode *m)
+{
+    static const struct { const char *name; int role; } col[] = {
+        { "shadow", NX_PERF_PASS_SHADOW }, { "scene", NX_PERF_PASS_SCENE }, { "menu", NX_PERF_PASS_MENU },
+        { "post", NX_PERF_PASS_POST }, { "over", NX_PERF_PASS_OVERLAY }, { "other", NX_PERF_PASS_OTHER } };
+    uint64_t sum = 0;
+    outf(o, " | pass");
+    for (size_t i = 0; i < sizeof col / sizeof col[0]; i++) {
+        const int r = col[i].role;
+        sum += m->pass_ns[r];
+        if (m->pass_seen & 1u << r) outf(o, " %s %.2f/%.2f", col[i].name, m->pass_ns[r] / 1e6 / m->pass_n, m->pass_max[r] / 1e6);
+        else outf(o, " %s -/-", col[i].name);
+    }
+    if (m->pass_n) outf(o, " sum %.2f", sum / 1e6 / m->pass_n);
+    else outf(o, " sum -");
+    if (m->prims_n) outf(o, " prims %" PRIu64, m->prims / m->prims_n);
+    else outf(o, " prims -");
 }
 
 static double mb(uint64_t bytes) { return bytes / (1024.0 * 1024.0); }
@@ -274,6 +367,8 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     if (m->native_tag) outf(&o, " | native %s", m->native_mixed ? "mixed" : native[m->native_tag]);
     static const char *const pace[] = { "", "lock", "edge", "none" };
     if (m->pace_tag) outf(&o, " | pace %s", m->pace_mixed ? "mixed" : pace[m->pace_tag]);
+    if (m->scene) outf(&o, " | scene %s", m->scene == NX_PERF_SCENE_RGB10A2 ? "rgb10a2" : "rgba16");
+    if (m->pass_n || m->prims_n) passes(&o, m);
     /* resources and files */
     outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",
          m->mode, (unsigned)m->tex.n, mb(m->tex.bytes), ms(m->tex.sum_us), ms(m->tex_rt.sum_us), (unsigned)m->upd_rt.n,

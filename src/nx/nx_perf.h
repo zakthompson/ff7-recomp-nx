@@ -29,6 +29,13 @@ enum { NX_PERF_NATIVE_ON = 1, NX_PERF_NATIVE_OFF = 2, NX_PERF_NATIVE_PART = 3, N
  * neither did (not held, or a picture is in reserve: src/host/ff7_pace.h) */
 enum { NX_PERF_PACE_LOCK = 1, NX_PERF_PACE_EDGE = 2, NX_PERF_PACE_NONE = 3 };
 
+/* FF7_SCENE_FORMAT: the colour format of the target the scene is drawn into, the windows' "| scene" tag (0: the setting is not in use) */
+enum { NX_PERF_SCENE_RGBA16 = 1, NX_PERF_SCENE_RGB10A2 = 2 };
+
+/* FF7_GPU_PASSES: what a render view draws. menu: the scene once the battle has cleared the depth for its windows; other: a view nobody
+ * named (the copies of a capture, a supersampled picture made smaller) */
+enum { NX_PERF_PASS_OTHER, NX_PERF_PASS_SHADOW, NX_PERF_PASS_SCENE, NX_PERF_PASS_MENU, NX_PERF_PASS_POST, NX_PERF_PASS_OVERLAY, NX_PERF_PASS_N };
+
 typedef struct { uint32_t n, max_us; uint64_t sum_us; } nx_perf_stat;
 typedef struct { uint32_t n, max_us; uint64_t sum_us, bytes; } nx_perf_io;
 typedef struct { uint32_t va, calls; uint64_t us; } nx_perf_fn;
@@ -52,6 +59,7 @@ typedef struct {
 
 typedef struct nx_perf_mode {
     int mode;
+    int scene;                       /* FF7_SCENE_FORMAT: NX_PERF_SCENE_*, 0 = not in use. A slot is a mode's in one format */
     uint32_t frames;                 /* drawn frames (intervals between two drawn frames) */
     uint32_t undrawn;                /* frames the catch-up skipped (not drawn, not presented) inside those intervals */
     nx_perf_stat work;               /* interval - limiter wait - bgfx::frame: the game thread's own work */
@@ -106,6 +114,11 @@ typedef struct nx_perf_mode {
     int native_mixed;                /* the turn changed inside the window */
     int pace_tag;                    /* FF7_PACE: NX_PERF_PACE_*, 0 = off, or no frame counted */
     int pace_mixed;                  /* more than one of them inside the window */
+    uint32_t pass_n;                 /* FF7_GPU_PASSES: the frames measured */
+    uint32_t pass_seen;              /* the passes any of them had, a bit each */
+    uint64_t pass_ns[NX_PERF_PASS_N], pass_max[NX_PERF_PASS_N];   /* the GPU's time in each pass: summed over them, the longest */
+    uint32_t prims_n;                /* drawn frames whose primitives were counted (0: FF7_GPU_PASSES is off) */
+    uint64_t prims;                  /* ... and those, copies of instanced draws included */
 } nx_perf_mode;
 
 typedef struct nx_perf {
@@ -118,6 +131,8 @@ void nx_perf_reset(nx_perf *p);
 /* The slot of a mode (made on first use, in order of appearance, as nx_frames does); -1 when all slots are taken
  * (counted in dropped). */
 int nx_perf_slot(nx_perf *p, int mode);
+/* The same for a mode in one of FF7_SCENE_FORMAT's formats (NX_PERF_SCENE_*; 0: not in use, nx_perf_slot's own). */
+int nx_perf_slot_in(nx_perf *p, int mode, int scene);
 void nx_perf_stat_add(nx_perf_stat *s, uint64_t us);
 void nx_perf_io_add(nx_perf_io *s, uint64_t us, uint64_t bytes);
 /* A drawn-frame interval ending now: its length, the limiter's waits and bgfx::frame's time inside it, and how many
@@ -153,8 +168,45 @@ void nx_perf_tag_apm(nx_perf_mode *m, uint32_t conf);
 void nx_perf_tag_finish(nx_perf_mode *m, int finish);
 /* FF7_FIELD_NATIVE=alt's turn at a frame of this mode (NX_PERF_NATIVE_*; 0: no turns): "| native on|off|part|none|mixed". */
 void nx_perf_tag_native(nx_perf_mode *m, int turn);
-/* FF7_PACE at a frame of this mode (NX_PERF_PACE_*; 0: nothing to say): "| pace lock|edge|none|mixed", last. */
+/* FF7_PACE at a frame of this mode (NX_PERF_PACE_*; 0: nothing to say): "| pace lock|edge|none|mixed". */
 void nx_perf_tag_pace(nx_perf_mode *m, int turn);
+
+/* ---- the GPU's passes (FF7_GPU_PASSES) ----
+ * bgfx numbers the views of each frame anew, so the same number is the menu in one frame and a capture's copy in the next, and the GPU's
+ * times come some frames later. The game thread notes each view's role as it sets it (nx_perf_pass_view) and keeps the roles of the last
+ * NX_PERF_PASS_FRAMES frames under the number bgfx gave them (nx_perf_pass_sent); a result finds its own frame's by that number.
+ * A view's time runs from the end of the view before it, so the copies bgfx makes ahead of a view are in it and the passes add up to the
+ * frame. The renderer waits for the GPU before each stamp (patches/bgfx/nx-0013), else a stamp would say when the shapes were read, not
+ * when the pixels were done. A frame is counted as a whole or not at all: when a result of the next one comes. */
+#define NX_PERF_PASS_FRAMES 8
+#define NX_PERF_PASS_VIEWS  256      /* the views with a role: the overlay's is 255, a game's frame has about ten */
+#define NX_PERF_PASS_LONG   250000000ull   /* ns: no frame of ours; the console slept, or the HOME menu was open */
+typedef struct { uint32_t frame; int kept, mode, scene; unsigned char role[NX_PERF_PASS_VIEWS]; } nx_perf_pass_frame;
+typedef struct nx_perf_passes {
+    unsigned char next[NX_PERF_PASS_VIEWS];              /* the roles of the frame being made */
+    nx_perf_pass_frame ring[NX_PERF_PASS_FRAMES];
+    unsigned sent;
+    int open, bad;                                       /* a frame's results are coming in; it will not be counted */
+    nx_perf_pass_frame of;                               /* that frame (a copy: the ring goes on) */
+    uint64_t first, last;                                /* its first stamp, the end of its last view so far */
+    uint64_t ns[NX_PERF_PASS_N];
+    uint32_t seen;
+} nx_perf_passes;
+typedef struct { int mode, scene; uint32_t seen; uint64_t ns[NX_PERF_PASS_N]; } nx_perf_pass_sum;
+/* A view of the frame being made gets a role (the last one counts); a number or a role out of range is left alone. */
+void nx_perf_pass_view(nx_perf_passes *s, uint32_t view, int role);
+/* That frame was handed to the renderer under this number, drawn in this mode and format; the next one starts with no roles. */
+void nx_perf_pass_sent(nx_perf_passes *s, uint32_t frame, int mode, int scene);
+/* A view's result, begin and end in ns; lost: some before it were dropped on the way. Returns 1 when the frame before it is whole and
+ * *done holds it. A result of an older frame than the last one's is ignored; a frame that is not in the ring any more, that lost a
+ * result, whose stamps run backwards or that took longer than NX_PERF_PASS_LONG is not counted. */
+int nx_perf_pass_result(nx_perf_passes *s, uint32_t frame, uint32_t view, uint64_t begin, uint64_t end, int lost, nx_perf_pass_sum *done);
+/* A whole frame into its mode's window, and a drawn frame's primitives. The mode's frame line then ends in "| pass shadow <avg>/<max>
+ * scene .. menu .. post .. over .. other .. sum <avg> prims <avg>": real ms, averages over all the frames measured (a pass a frame does
+ * not have is 0 in it), so that the passes add up to the sum; "-/-": no frame had that pass. */
+void nx_perf_pass_add(nx_perf_mode *m, const nx_perf_pass_sum *f);
+void nx_perf_prims(nx_perf_mode *m, uint64_t prims);
+
 /* The present bucket (0..NX_PERF_PRESENT-1) of a swap-to-swap interval in us. */
 int nx_perf_present_bucket(uint64_t us);
 
@@ -163,6 +215,7 @@ int nx_perf_present_bucket(uint64_t us);
  *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| shown ok N repeat N lost N
  *             room A/MIN early A/MIN queue A start A two N gpu late N] [| apm 0xC | apm mixed]
  *             [| finish keep|skip|mixed] [| native on|off|part|none|mixed] [| pace lock|edge|none|mixed]
+ *             [| scene rgba16|rgb10a2] [| pass shadow A/X scene A/X menu A/X post A/X over A/X other A/X sum A prims N]
  *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)

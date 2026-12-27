@@ -62,8 +62,9 @@ int nx_frames_window_text(const nx_frames *f, char *buf, size_t n);
  * counters and no lock; the slots are static, nothing is allocated. A full queue (the pump stalled for 4 windows, 20 s)
  * loses the new window, counted and said in the next slot that is queued. */
 #define NX_FRAMES_QSLOTS 4
-#define NX_FRAMES_QTEXT  4096    /* 8 modes' lines (~150 bytes each), the OunceVK line, the start lines; FF7_PERF's
-                                  * three lines per mode and its sys line (S1c) */
+#define NX_FRAMES_QTEXT  8192    /* 8 modes' lines (~150 bytes each), the OunceVK line, the start lines; FF7_PERF's
+                                  * three lines per mode (1 KB or so with everything on, and a mode twice with FF7_SCENE_FORMAT=alt) and
+                                  * its sys line */
 typedef struct nx_frames_queue {
     _Atomic uint32_t head;       /* slots committed (the game thread writes it) */
     _Atomic uint32_t tail;       /* slots written out (the pump writes it) */

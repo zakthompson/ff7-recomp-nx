@@ -16,6 +16,13 @@ CC="${CC:-clang}"
 # pairing, the next render frames' maxima and command split
 "$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/hle" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_shown.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/tests/nx/test_ff7_perf_hitch.c" -lpthread -o "$O/test_ff7_perf_hitch"
 "$O/test_ff7_perf_hitch"
+# FF7_GPU_PASSES and FF7_SCENE_FORMAT through src/host/ff7_perf.c: the views' roles, results two frames late, a full queue, the windows
+"$CC" -O1 -g -Wall -Werror -DFF7_PERF_TEST_CLOCK=1 -DFF7_PERF_PROBES=1 -I"$ROOT/src/nx" -I"$ROOT/src/host" -I"$ROOT/src/hle" "$ROOT/src/host/ff7_perf.c" "$ROOT/src/host/ff7_refresh.c" "$ROOT/src/host/ff7_shown.c" "$ROOT/src/host/ff7_pace.c" "$ROOT/src/nx/nx_perf.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/tests/nx/test_ff7_perf_passes.c" -lpthread -o "$O/test_ff7_perf_passes"
+"$O/test_ff7_perf_passes"
+# src/host/ff7_scene_format.h (FF7_SCENE_FORMAT, patches/ffnx/nx-0047): the setting, alt's turns, when the target may change; and
+# FF7_GPU_PASSES' setting
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_scene_format.c" -o "$O/test_scene_format"
+"$O/test_scene_format"
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"

@@ -1,0 +1,116 @@
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 5798697fc..9537dbcd3 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -60,6 +60,12 @@ extern "C" { void (*bgfx_nx_queued)(void) = NULL; }
+ // query that bgfx issues and polls in any case, some frames later and in order: the frame's number and the GPU's own time stamps
+ // (GL_TIMESTAMP results, 614.4 MHz) at its begin and end. The host sets it once, before the game thread starts.
+ extern "C" { uint32_t bgfx_nx_gl_frame = 0; void (*bgfx_nx_gpu_done)(uint32_t _frame, uint64_t _begin, uint64_t _end) = NULL; }
++// ff7-recomp-nx nx-0013 (FF7_GPU_PASSES, Switch 1's OpenGL ES): the GPU's time in each view. bgfx's own per-view timer queries
++// (BGFX_DEBUG_PROFILER) say when the GPU's front end had gone through a view's shapes, not when their pixels were done, and its view
++// statistics keep one result per view number, whichever frame it was of. When this is non-NULL, the OpenGL renderer waits for the GPU
++// before each of those stamps and calls it on the render thread with every result, some frames later and in order: the frame's number,
++// the view's, and the two stamps (as bgfx_nx_gpu_done's). NULL: the queries go as bgfx makes them. The host sets it once.
++extern "C" { void (*bgfx_nx_gpu_view)(uint32_t _frame, uint32_t _view, uint64_t _begin, uint64_t _end) = NULL; }
+ // ff7-recomp-nx nx-0006: the frame number the last Context::frame returned (the API thread writes it; the host reads it
+ // on that thread right after bgfx::frame). The render thread's submit event (4) carries the same number for the frame
+ // it renders, and each resource command is timed by type (20/21, a: its CommandBuffer::Enum), so the host can pair a
+diff --git a/src/renderer_gl.h b/src/renderer_gl.h
+index 96b7a3191..1778ec33d 100644
+--- a/src/renderer_gl.h
++++ b/src/renderer_gl.h
+@@ -1237,6 +1237,8 @@ typedef double GLdouble;
+ #if BX_PLATFORM_NX
+ // ff7-recomp-nx nx-0012 (bgfx.cpp): non-NULL, called with each result of the whole-frame timer query.
+ extern "C" void (*bgfx_nx_gpu_done)(uint32_t _frame, uint64_t _begin, uint64_t _end);
++// ff7-recomp-nx nx-0013 (bgfx.cpp): non-NULL, the views' timer queries wait for the GPU, and it is called with each result.
++extern "C" void (*bgfx_nx_gpu_view)(uint32_t _frame, uint32_t _view, uint64_t _begin, uint64_t _end);
+ #endif // BX_PLATFORM_NX
+ 
+ namespace bgfx
+@@ -1841,6 +1843,18 @@ namespace bgfx { namespace gl
+ 			query.m_frameNum = _frameNum;
+ 			query.m_ready     = false;
+ 
++#if BX_PLATFORM_NX
++			// ff7-recomp-nx nx-0013: a frame's first view: the work before it is not the view's. Each later one begins where the
++			// view before it was waited for
++			if (BGFX_CONFIG_MAX_VIEWS != _resultIdx
++			&&  m_nxFrame != _frameNum
++			&&  NULL != nxGpuView() )
++			{
++				m_nxFrame = _frameNum;
++				GL_CHECK(glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT) );
++			}
++#endif // BX_PLATFORM_NX
++
+ 			GL_CHECK(glQueryCounter(query.m_begin
+ 				, GL_TIMESTAMP
+ 				) );
+@@ -1855,10 +1869,29 @@ namespace bgfx { namespace gl
+ 			Query& query = m_query[_idx];
+ 			query.m_ready = true;
+ 
++#if BX_PLATFORM_NX
++			// ff7-recomp-nx nx-0013: nouveau's memory barrier is one wait for idle (nvc0_memory_barrier: SERIALIZE), so the stamp
++			// after it says when the view's last pixel was done
++			const bool nxView = BGFX_CONFIG_MAX_VIEWS != query.m_resultIdx && NULL != nxGpuView();
++			if (nxView)
++			{
++				GL_CHECK(glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT) );
++			}
++#endif // BX_PLATFORM_NX
++
+ 			GL_CHECK(glQueryCounter(query.m_end
+ 				, GL_TIMESTAMP
+ 				) );
+ 
++#if BX_PLATFORM_NX
++			// ff7-recomp-nx nx-0013: the results are read once a frame, at the end of the frame's own query, as without the views':
++			// to ask for one that is not there yet makes nouveau send the commands made so far
++			if (nxView)
++			{
++				return;
++			}
++#endif // BX_PLATFORM_NX
++
+ 			while (update() )
+ 			{
+ 			}
+@@ -1914,6 +1947,16 @@ namespace bgfx { namespace gl
+ 					}
+ #endif // BX_PLATFORM_NX
+ 
++#if BX_PLATFORM_NX
++					// ff7-recomp-nx nx-0013: a view's
++					NxGpuViewFn nxView = nxGpuView();
++					if (NULL != nxView
++					&&  BGFX_CONFIG_MAX_VIEWS != query.m_resultIdx)
++					{
++						nxView(query.m_frameNum, query.m_resultIdx, result.m_begin, result.m_end);
++					}
++#endif // BX_PLATFORM_NX
++
+ 					return true;
+ 				}
+ 			}
+@@ -1950,6 +1993,19 @@ namespace bgfx { namespace gl
+ 
+ 		TimerQueryArrayT<Query> m_query;
+ 		bx::RingBufferControl m_control;
++
++#if BX_PLATFORM_NX
++		// ff7-recomp-nx nx-0013: NULL without the entry point: a stamp without the wait would be a wrong number
++		typedef void (*NxGpuViewFn)(uint32_t, uint32_t, uint64_t, uint64_t);
++		static NxGpuViewFn nxGpuView()
++		{
++			return NULL != glMemoryBarrier
++				? __atomic_load_n(&bgfx_nx_gpu_view, __ATOMIC_ACQUIRE)
++				: NULL
++				;
++		}
++		uint32_t m_nxFrame = UINT32_MAX;   // the last frame whose first view has begun
++#endif // BX_PLATFORM_NX
+ 	};
+ 
+ 	struct OcclusionQueryGL

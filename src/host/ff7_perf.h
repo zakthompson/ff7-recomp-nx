@@ -116,6 +116,7 @@ typedef struct ff7r_perf_bgfx {
     int64_t gpu_begin, gpu_end, gpu_freq;                 /* gpuTimeBegin, gpuTimeEnd, gpuTimerFreq */
     uint32_t gpu_frame;                                   /* gpuFrameNum: a new GPU result when it changes */
     uint32_t draws;                                       /* numDraw */
+    uint32_t prims;                                       /* numPrims, all kinds: logged with FF7_GPU_PASSES only */
     int gpu_timer;                                        /* bgfx_nx_perf_gpu_timer (patches/bgfx/nx-0005) */
 } ff7r_perf_bgfx;
 void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s);
@@ -163,6 +164,33 @@ unsigned ff7r_perf_windows(void);
 /* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
  * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);
+/* FF7_SCENE_FORMAT (FFNx nx-0047): the format the scene is drawn in from here (nx_perf.h's NX_PERF_SCENE_*; 0: not in use). A mode's
+ * windows are kept apart by it, and name it as "scene". */
+void ff7r_perf_scene(int format);
+
+/* ---- FF7_GPU_PASSES (Switch 1's OpenGL ES): the GPU's time in each render pass ----
+ * FF7_GPU_PASSES=1 with FF7_PERF=1: bgfx's per-view timer queries run, with a wait for the GPU before each stamp (patches/bgfx/nx-0013),
+ * and the window's frame line gets "pass" (src/nx/nx_perf.h). The waits cost time, so it is no mode to play in. */
+enum { FF7R_PASSES_OFF, FF7R_PASSES_ON, FF7R_PASSES_NO_PERF, FF7R_PASSES_NO_TIMERS, FF7R_PASSES_BAD };
+/* The setting's text, FF7_PERF's state and whether this renderer has the timers: what to do. */
+static inline int ff7r_passes_choose(const char *e, int perf, int timers)
+{
+    if (!e || !*e || (e[0] == '0' && !e[1])) return FF7R_PASSES_OFF;
+    if (e[0] != '1' || e[1]) return FF7R_PASSES_BAD;
+    return !timers ? FF7R_PASSES_NO_TIMERS : perf ? FF7R_PASSES_ON : FF7R_PASSES_NO_PERF;
+}
+extern int g_ff7_gpu_passes;         /* set once, by ff7r_perf_passes_on, before the first frame of the game */
+void ff7r_perf_passes_on(void);
+/* What a view of the frame being made draws (nx_perf.h's NX_PERF_PASS_*), on the game thread; the last one said counts. */
+enum { FF7R_PASS_OTHER, FF7R_PASS_SHADOW, FF7R_PASS_SCENE, FF7R_PASS_MENU, FF7R_PASS_POST, FF7R_PASS_OVERLAY };
+void ff7r_perf_view(uint32_t view, int role);
+#ifdef FF7_PERF_PROBES
+#define FF7R_PASS(view, role) do { if (__atomic_load_n(&g_ff7_gpu_passes, __ATOMIC_RELAXED)) ff7r_perf_view(view, role); } while (0)
+#else
+#define FF7R_PASS(view, role) ((void)0)
+#endif
+/* bgfx's render thread (patches/bgfx/nx-0013's bgfx_nx_gpu_view): a view's two stamps, some frames later, in the GPU's own ticks. */
+void ff7r_perf_gpu_view(uint32_t frame, uint32_t view, uint64_t begin, uint64_t end);
 /* The field file's decompression (FFNx read_field_file's lzss_decode, nx-0022). */
 void ff7r_perf_lzss(uint64_t t0);
 /* Files on the game thread.

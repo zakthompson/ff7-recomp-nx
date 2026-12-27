@@ -3,6 +3,7 @@
 #include "ff7_perf.h"
 #include "ff7_pace.h"   /* ff7r_pace_sent */
 #include "ff7_refresh.h"
+#include "ff7_scene_format.h"
 #include "../nx/nx_perf.h"
 #include "../hle/ff7_path_index.h"   /* its listings, per interval (hitch "list") */
 #include <stdatomic.h>
@@ -31,6 +32,12 @@ _Static_assert((int)FF7R_PERF_FILE_FOPEN == (int)NX_PERF_F_FOPEN && (int)FF7R_PE
                (int)FF7R_PERF_FILE_ABSENT == (int)NX_PERF_F_ABSENT && (int)FF7R_PERF_FILE_LIST == (int)NX_PERF_F_LIST &&
                (int)FF7R_PERF_FILE_WRITE == (int)NX_PERF_F_WRITE && (int)FF7R_PERF_FILE_CLOSE == (int)NX_PERF_F_CLOSE,
                "ff7_perf.h's file kinds are nx_perf.h's");
+_Static_assert((int)FF7R_PASS_OTHER == (int)NX_PERF_PASS_OTHER && (int)FF7R_PASS_SHADOW == (int)NX_PERF_PASS_SHADOW &&
+               (int)FF7R_PASS_SCENE == (int)NX_PERF_PASS_SCENE && (int)FF7R_PASS_MENU == (int)NX_PERF_PASS_MENU &&
+               (int)FF7R_PASS_POST == (int)NX_PERF_PASS_POST && (int)FF7R_PASS_OVERLAY == (int)NX_PERF_PASS_OVERLAY,
+               "ff7_perf.h's passes are nx_perf.h's");
+_Static_assert((int)FF7_SCENE_RGBA16 == (int)NX_PERF_SCENE_RGBA16 && (int)FF7_SCENE_RGB10A2 == (int)NX_PERF_SCENE_RGB10A2,
+               "ff7_scene_format.h's formats are nx_perf.h's");
 
 #if !(defined(__SWITCH__) && defined(__aarch64__)) && !defined(FF7_PERF_TEST_CLOCK)   /* the test supplies its own */
 uint64_t ff7r_perf_ticks(void)
@@ -67,6 +74,7 @@ static __thread int t_game;          /* this thread is the game thread (marked b
 static int g_inited;
 static nx_perf g_p;                  /* the window (game thread only) */
 static int g_mode = -1, g_slot = -1; /* the current mode and its slot */
+static int g_scene, g_slot_scene;    /* FF7_SCENE_FORMAT: the target's format now, and the slot's */
 static uint64_t g_last;              /* the last drawn frame's boundary */
 static uint64_t g_limit_t0;          /* the limiter's entry, 0 when not inside it */
 static uint64_t g_pend_limit, g_pend_frame;   /* us since the last boundary */
@@ -425,9 +433,10 @@ void ff7r_perf_frame(int mode, uint64_t now, uint32_t apm_conf, int finish)
     ff7r_refresh_frame(mode);
     beat(FF7R_BEAT_GAME);
     atomic_store_explicit(&g_beat_mode, mode, memory_order_relaxed);
-    if (mode != g_mode || g_slot < 0) {
+    if (mode != g_mode || g_scene != g_slot_scene || g_slot < 0) {
         g_mode = mode;
-        g_slot = nx_perf_slot(&g_p, mode);
+        g_slot_scene = g_scene;
+        g_slot = nx_perf_slot_in(&g_p, mode, g_scene);
         atomic_store_explicit(&g_rt_slot, g_slot, memory_order_relaxed);
     }
     nx_perf_mode *m = cur();
@@ -527,7 +536,7 @@ int ff7r_perf_window_text(char *buf, size_t n)
     static nx_perf done;   /* game thread only */
     done = g_p;
     nx_perf_reset(&g_p);
-    g_slot = nx_perf_slot(&g_p, g_mode);
+    g_slot = nx_perf_slot_in(&g_p, g_mode, g_slot_scene);
     atomic_store_explicit(&g_rt_slot, g_slot, memory_order_relaxed);
     if (at + 2 < n) {
         const size_t sep = at ? 1 : 0;
@@ -563,7 +572,7 @@ void ff7r_perf_headless_frame(void)
     if (!started) { started = 1; win_start = now; return; }
     if (now - win_start < 5 * ff7r_perf_freq()) return;
     win_start = now;
-    static char text[4096];
+    static char text[8192];
     if (ff7r_perf_window_text(text, sizeof text) > 0) fprintf(stderr, "%s\n", text);
 }
 
@@ -595,6 +604,48 @@ void ff7r_perf_undrawn(void)
     if (m) nx_perf_undrawn_work(m, us > spent ? us - spent : 0);
 }
 
+/* ---- the GPU's passes (FF7_GPU_PASSES) ----
+ * The render thread puts each result into a ring that the game thread empties once a frame; neither waits for the other. A full ring
+ * drops what comes, and the next result that fits says so (lost). */
+#define PQ_N 1024                    /* about a hundred frames' */
+typedef struct { uint32_t frame, view; int lost; uint64_t begin, end; } pq_t;
+static pq_t g_pq[PQ_N];
+static _Atomic uint32_t g_pq_put, g_pq_got;
+static int g_pq_lost;                /* render thread only */
+static nx_perf_passes g_ps;          /* game thread only */
+int g_ff7_gpu_passes = 0;
+
+void ff7r_perf_passes_on(void) { __atomic_store_n(&g_ff7_gpu_passes, 1, __ATOMIC_RELEASE); }
+void ff7r_perf_view(uint32_t view, int role) { nx_perf_pass_view(&g_ps, view, role); }
+void ff7r_perf_scene(int format) { g_scene = format; }
+
+void ff7r_perf_gpu_view(uint32_t frame, uint32_t view, uint64_t begin, uint64_t end)
+{
+    if (!__atomic_load_n(&g_ff7_gpu_passes, __ATOMIC_ACQUIRE) || !on_acquire()) return;
+    const uint32_t put = atomic_load_explicit(&g_pq_put, memory_order_relaxed);
+    if (put - atomic_load_explicit(&g_pq_got, memory_order_acquire) >= PQ_N) { g_pq_lost = 1; return; }
+    g_pq[put % PQ_N] = (pq_t){ frame, view, g_pq_lost, begin, end };
+    g_pq_lost = 0;
+    atomic_store_explicit(&g_pq_put, put + 1, memory_order_release);
+}
+
+/* the GPU's ticks to ns: 614.4 MHz whatever clock its cores run at (ff7_refresh.h) */
+static uint64_t gpu_ns(uint64_t ticks) { return ticks * 625 / 384; }
+
+static void passes_take(void)
+{
+    const uint32_t put = atomic_load_explicit(&g_pq_put, memory_order_acquire);
+    uint32_t got = atomic_load_explicit(&g_pq_got, memory_order_relaxed);
+    for (; got != put; got++) {
+        const pq_t *q = &g_pq[got % PQ_N];
+        nx_perf_pass_sum f;
+        if (!nx_perf_pass_result(&g_ps, q->frame, q->view, gpu_ns(q->begin), gpu_ns(q->end), q->lost, &f)) continue;
+        const int s = nx_perf_slot_in(&g_p, f.mode, f.scene);   /* its own mode and format, not the ones that have begun since */
+        if (s >= 0) nx_perf_pass_add(&g_p.m[s], &f);
+    }
+    atomic_store_explicit(&g_pq_got, got, memory_order_release);
+}
+
 void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
 {
     if (!t0 || !t_game) return;
@@ -608,8 +659,13 @@ void ff7r_perf_bgfx_frame(uint64_t t0, const ff7r_perf_bgfx *s)
     }
     g_hp_last = -1;
     if (&bgfx_nx_frame_num) ff7r_pace_sent(bgfx_nx_frame_num);
+    if (g_ff7_gpu_passes) {
+        if (&bgfx_nx_frame_num) nx_perf_pass_sent(&g_ps, bgfx_nx_frame_num, g_mode, g_scene);
+        passes_take();
+    }
     nx_perf_mode *m = cur();
     if (!m) return;
+    if (g_ff7_gpu_passes) nx_perf_prims(m, s->prims);
     nx_perf_stat_add(&m->frame, us);
     if (s->cpu_freq > 0 && s->wait_submit >= 0)
         nx_perf_stat_add(&m->wait_submit, (uint64_t)s->wait_submit * 1000000ull / (uint64_t)s->cpu_freq);
@@ -739,7 +795,7 @@ void ff7r_perf_pace(int turn)
 void ff7r_perf_shown(int mode, const struct nx_perf_picture *p)
 {
     if (!FF7R_PERF_ON() || !t_game) return;
-    const int s = nx_perf_slot(&g_p, mode);   /* its own mode, not the one that has begun since */
+    const int s = nx_perf_slot_in(&g_p, mode, g_slot_scene);   /* its own mode, not the one that has begun since */
     if (s >= 0) nx_perf_shown_add(&g_p.m[s], p);
 }
 

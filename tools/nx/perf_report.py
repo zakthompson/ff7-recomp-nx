@@ -10,7 +10,8 @@ Task 37, the refreshes the queue calls fell in, which the GPU's end was not part
 frame-weighted average and the p95 of the windows' maxima; the render thread's swap-to-swap intervals per bucket;
 an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
-drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's and FF7_PACE=alt's two turns side by side; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's, FF7_PACE=alt's and
+FF7_SCENE_FORMAT=alt's two turns side by side; the GPU's time in each render pass (FF7_GPU_PASSES, real ms); resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK and
 FF7_MAP_CLOCK, S1c Tasks 14 and 36: its "nx: battle clock: ..." lines and a summary per battle and per visit to the lit
@@ -51,7 +52,11 @@ MODE_RE = re.compile(
     r"(?: \| terrain (?P<terrain>" + STAT + r") blocks (?P<tblocks>[\d.]+))?"
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
-    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|none|mixed))?\s*$")
+    r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|none|mixed))?"
+    r"(?: \| scene (?P<scene>rgba16|rgb10a2))?"
+    r"(?: \| pass shadow (?P<p_shadow>" + STAT + r") scene (?P<p_scene>" + STAT + r") menu (?P<p_menu>" + STAT + r") post (?P<p_post>" + STAT +
+    r") over (?P<p_over>" + STAT + r") other (?P<p_other>" + STAT + r") sum (?P<p_sum>" + AVG + r") prims (?P<prims>-|\d+))?\s*$")
+PASSES = ("shadow", "scene", "menu", "post", "over", "other")
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -119,7 +124,7 @@ def p95(values):
 
 
 def new_group():
-    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "field": [], "refresh": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
+    g = {"windows": 0, "frames": 0, "undrawn": 0, "draws": [], "wmesh": [], "wmesh_draws": [], "terrain": [], "lit": [], "field": [], "refresh": [], "passes": [], "fns": {}, "interp_calls": 0.0, "interp_steps": 0.0,
          "interp_ms": 0.0, "interp_max": 0.0, "fn_lost": 0, "present": [0] * len(PRESENT)}
     for k in TIMED:
         g[k] = {"wsum": 0.0, "w": 0, "maxes": []}
@@ -128,17 +133,20 @@ def new_group():
     return g
 
 
-def tag_key(apm, fin):
-    """a window's group within its mode: its apm tag (as before FF7_GL_NOFINISH), "finish X", "APM finish X" or "-" """
-    if not fin:
-        return apm
-    return f"finish {fin}" if apm == "-" else f"{apm} finish {fin}"
+def tag_key(apm, fin, scene=None):
+    """a window's group within its mode: its apm tag (as before FF7_GL_NOFINISH), "finish X", "APM finish X" or "-"; with
+    FF7_SCENE_FORMAT its format after them, "scene X" """
+    if fin:
+        apm = f"finish {fin}" if apm == "-" else f"{apm} finish {fin}"
+    if scene:
+        apm = f"scene {scene}" if apm == "-" else f"{apm} scene {scene}"
+    return apm
 
 
 def tag_head(tag):
     if tag == "-":
         return ""
-    return f" {tag}" if tag.startswith("finish") else f" apm {tag}"
+    return f" {tag}" if tag.startswith(("finish", "scene")) else f" apm {tag}"
 
 
 FIELD_KEYS = ("tiles", "tiles_ms", "models", "parts", "models_ms", "draw_ms")
@@ -159,6 +167,26 @@ def field_avg(rows):
     out = {k: sum(r[k] * r["game_frames"] for r in rows) / max(n, 1) for k in FIELD_KEYS}
     und = [r for r in rows if r["undrawn_ms"] is not None and r["undrawn"]]
     out["undrawn_ms"] = sum(r["undrawn_ms"] * r["undrawn"] for r in und) / sum(r["undrawn"] for r in und) if und else None
+    return out
+
+
+def passes_row(m, frames):
+    """a window's GPU passes (FF7_GPU_PASSES), or None: (avg, max) per pass, None for one no frame had; None too when nothing was measured"""
+    if not m.group("p_sum") or m.group("p_sum") == "-":
+        return None
+    return dict({k: stat(m.group("p_" + k)) for k in PASSES}, frames=frames, sum=float(m.group("p_sum")),
+                prims=None if m.group("prims") == "-" else int(m.group("prims")))
+
+
+def passes_avg(rows):
+    """the rows' averages, weighted by frames: per pass (None: no window had it), the sum and the primitives; the longest per pass"""
+    n = sum(r["frames"] for r in rows)
+    if not n:
+        return None
+    out = {k: sum((r[k] or (0.0,))[0] * r["frames"] for r in rows) / n if any(r[k] for r in rows) else None for k in PASSES}
+    out["max"] = {k: max((r[k][1] for r in rows if r[k]), default=None) for k in PASSES}
+    out["sum"] = sum(r["sum"] * r["frames"] for r in rows) / n
+    out["prims"] = sum((r["prims"] or 0) * r["frames"] for r in rows) / n
     return out
 
 
@@ -229,6 +257,9 @@ def add_mode_line(g, m, frames):
     row = refresh_row(m)
     if row:
         g["refresh"].append(row)
+    row = passes_row(m, frames)
+    if row:
+        g["passes"].append(row)
     if m.group("present") and m.group("present") != "-":
         for i, v in enumerate(m.group("present").split("/")):
             g["present"][i] += int(v)
@@ -315,6 +346,7 @@ def analyse(lines, start=None, end=None):
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
     bclk_lines, bclk_battles, bclk_visits = [], [], []
     hitches, hitches_lost = [], 0
+    scenes = {}   # FF7_SCENE_FORMAT's windows: mode -> format -> group
     pace = []     # FF7_PACE's windows: mode, turn, the refreshes
     native = []   # FF7_FIELD_NATIVE=alt's windows: mode, turn, frames, work, the field split
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
@@ -329,9 +361,11 @@ def analyse(lines, start=None, end=None):
         if m:
             mode, frames = int(m.group("mode")), int(m.group("n"))
             apm, fin = m.group("apm") or "-", m.group("fin")
-            groups = [modes.setdefault(mode, {}).setdefault(tag_key(apm, fin), new_group()),
+            groups = [modes.setdefault(mode, {}).setdefault(tag_key(apm, fin, m.group("scene")), new_group()),
                       by_apm.setdefault(mode, {}).setdefault(apm, new_group()),
                       by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
+            if m.group("scene"):
+                groups.append(scenes.setdefault(mode, {}).setdefault(m.group("scene"), new_group()))
             current[mode] = groups
             if m.group("pace"):
                 pace.append((mode, m.group("pace"), refresh_row(m)))
@@ -419,7 +453,7 @@ def analyse(lines, start=None, end=None):
         if m:
             gpu_lines.append(m.group(0))
     return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
-            "finish": fin_lines, "native": native, "pace": pace, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
+            "finish": fin_lines, "native": native, "pace": pace, "scenes": scenes, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
             "bclk": bclk_lines, "bclk_battles": bclk_battles, "bclk_visits": bclk_visits}
 
 
@@ -527,6 +561,31 @@ def pace_turns(rows):
     return out
 
 
+def passes_text(g):
+    """FF7_GPU_PASSES: the GPU's time in each pass, a frame"""
+    a = passes_avg(g["passes"])
+    if not a:
+        return []
+    cells = " ".join(f"{k} -" if a[k] is None else f"{k} {a[k]:.2f}/{a['max'][k]:.2f}" for k in PASSES)
+    return [f"  passes, real ms avg/max: {cells} sum {a['sum']:.2f}, prims {a['prims']:.0f}"]
+
+
+def scene_formats(scenes):
+    """FF7_SCENE_FORMAT=alt: the two formats side by side per mode; the line of a window names one, so none has both"""
+    if len({f for formats in scenes.values() for f in formats}) < 2:
+        return []
+    out = ["scene formats in turns (FF7_SCENE_FORMAT): mode format windows frames | gpu avg | passes avg, real ms: " + " ".join(PASSES) + " sum | prims"]
+    for mode in sorted(scenes):
+        for name in ("rgba16", "rgb10a2"):
+            g = scenes[mode].get(name)
+            if not g or not g["frames"]:
+                continue
+            a = passes_avg(g["passes"])
+            cells = " ".join(fmt(a[k], 2) for k in PASSES + ("sum",)) + f" | {a['prims']:.0f}" if a else "- | -"
+            out.append(f"  {mode} {name} {g['windows']} {g['frames']} | {fmt(avg_of(g, 'gpu'))} | {cells}")
+    return out
+
+
 def lit_sets(g):
     """FF7_LIGHT_LEAN=alt: the two sets' averages, from the windows that had one of them only"""
     parts = []
@@ -567,7 +626,7 @@ def group_lines(mode, tag, g):
         (", wmesh kept {:.0f} shadow {:.0f} of {}".format(*(sum(w[k] for w in g["wmesh"]) / len(g["wmesh"]) for k in (0, 1)),
                                                           g["wmesh"][-1][2]) if g["wmesh"] else "") + wmesh_draws_text(g) + terrain_text(g) + lit_text(g) + field_text(g),
         f"  avg/p95 of window max (ms): {timed_text(g)}",
-    ] + ([present] if present else []) + ([f"  refreshes: {refresh_text(g['refresh'])}"] if g["refresh"] else []) + lit_sets(g) + [
+    ] + ([present] if present else []) + ([f"  refreshes: {refresh_text(g['refresh'])}"] if g["refresh"] else []) + passes_text(g) + lit_sets(g) + [
         f"  res: tex+ {g['tex_n']:.0f} {g['tex_mb']:.1f}MB {g['tex_ms']:.0f}ms (rt {g['tex_rt_ms']:.0f}ms) "
         f"upd {g['upd_n']:.0f} {g['upd_mb']:.1f}MB {g['upd_ms']:.0f}ms prog+ {g['prog_n']:.0f} shader+ "
         f"{g['shader_n']:.0f} {g['progshader_ms']:.0f}ms",
@@ -770,6 +829,7 @@ def report(r):
     out.extend(finish_split(r["by_finish"]))
     out.extend(native_turns(r.get("native", [])))
     out.extend(pace_turns(r.get("pace", [])))
+    out.extend(scene_formats(r.get("scenes", {})))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))
     return out
 

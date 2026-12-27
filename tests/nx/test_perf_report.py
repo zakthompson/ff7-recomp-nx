@@ -294,6 +294,32 @@ def test_pace_turns():
     assert "frame timing in turns" not in "\n".join(mod.report(mod.analyse([rows[0], rows[5]])))
 
 
+def test_gpu_passes_and_scene_formats():
+    """FF7_GPU_PASSES=1: the passes' averages, weighted by frames; FF7_SCENE_FORMAT=alt: the two formats side by side per mode, passes too"""
+    mod = load()
+    line = ("nx: perf: mode {} n {} undrawn 0 | work 8.0/9.0 limit 8.5 bgfx.frame 0.2/0.3 | rt submit 5.2/14.9 flip 0.2/0.4 "
+            "swap 0.2/0.4 finish 0.0/0.0 cmds 0.1/0.3 waitSubmit 11.1 | gpu {}/9.3 | draws 263 | present 296/3/1/0/0 | finish skip | pace lock{}{}")
+    ps = " | pass shadow {} scene {} menu {} post {} over {} other {} sum {} prims {}"
+    rows = [line.format(1, 300, 8.0, " | scene rgba16", ps.format("1.00/1.20", "6.00/7.00", "0.50/0.60", "4.00/4.10", "0.20/0.30", "-/-", "11.70", 40000)),
+            line.format(1, 100, 9.0, " | scene rgba16", ps.format("1.00/1.40", "8.00/9.00", "0.50/0.60", "4.00/4.20", "0.20/0.30", "0.40/9.00", "14.10", 44000)),
+            line.format(1, 200, 6.0, " | scene rgb10a2", ps.format("1.00/1.20", "4.00/5.00", "0.25/0.30", "3.00/3.10", "0.20/0.30", "-/-", "8.45", 40000)),
+            line.format(3, 50, 2.0, " | scene rgba16", ps.format("-/-", "-/-", "-/-", "-/-", "-/-", "-/-", "-", "-"))]
+    text = "\n".join(mod.report(mod.analyse(rows)))
+    head = "scene formats in turns (FF7_SCENE_FORMAT): mode format windows frames | gpu avg | passes avg, real ms: shadow scene menu post over other sum | prims"
+    assert head in text, text
+    # scene (6*300 + 8*100)/400 = 6.5; other: 0 in the first window's frames, 0.4*100/400 = 0.1; sum (11.7*300 + 14.1*100)/400 = 12.3
+    assert "  1 rgba16 2 400 | 8.2 | 1.00 6.50 0.50 4.00 0.20 0.10 12.30 | 41000" in text, text
+    assert "  1 rgb10a2 1 200 | 6.0 | 1.00 4.00 0.25 3.00 0.20 - 8.45 | 40000" in text, text
+    assert "  passes, real ms avg/max: shadow 1.00/1.40 scene 6.50/9.00 menu 0.50/0.60 post 4.00/4.20 over 0.20/0.30 other 0.10/9.00 sum 12.30, prims 41000" in text
+    assert "mode 1 finish skip scene rgba16: 2 windows, 400 frames" in text and "mode 1 finish skip scene rgb10a2: 1 windows, 200 frames" in text
+    # the passes alone: no formats' table; neither: nothing of it
+    alone = line.format(1, 300, 8.0, "", ps.format("1.00/1.20", "6.00/7.00", "0.50/0.60", "4.00/4.10", "0.20/0.30", "-/-", "11.70", 40000))
+    text = "\n".join(mod.report(mod.analyse([alone])))
+    assert "scene formats" not in text and "mode 1 finish skip: 1 windows" in text and "other - sum 11.70, prims 40000" in text
+    text = "\n".join(mod.report(mod.analyse([line.format(1, 300, 8.0, "", "")])))
+    assert "passes" not in text and "scene" not in text and "mode 1 finish skip: 1 windows" in text
+
+
 def test_shown_pictures():
     """S1c Task 38: at which refresh the pictures were seen, per mode and per turn; Task 37's lines are still read (above)"""
     mod = load()

@@ -2,7 +2,8 @@
  * lines' format and their fit, the sys line, the percentage helper; the apm experiment; FF7_GL_NOFINISH's setting, its
  * battle alternation and tags, the swap/finish split and the present buckets; the battle clock policy (FF7_BATTLE_CLOCK:
  * the knob, the late-frame rule, the boost machine, the pump's machine and its battle lines), and the same on the lit
- * world map (FF7_MAP_CLOCK: a visit, a battle on the way, the exits). Built by tools/test_nx_pure.sh. */
+ * world map (FF7_MAP_CLOCK: a visit, a battle on the way, the exits); the scene target's formats' windows
+ * (FF7_SCENE_FORMAT) and the GPU's passes (FF7_GPU_PASSES). Built by tools/test_nx_pure.sh. */
 #include "nx_perf.h"
 #include <stdio.h>
 #include <stdint.h>
@@ -1333,11 +1334,164 @@ static int test_bclk_map_exit(void)
     return 0;
 }
 
+/* FF7_SCENE_FORMAT: the two turns' windows are logged apart, each naming its format */
+static int test_scene_slots(void)
+{
+    nx_perf_reset(&p);
+    const int a = nx_perf_slot_in(&p, 1, NX_PERF_SCENE_RGBA16), b = nx_perf_slot_in(&p, 1, NX_PERF_SCENE_RGB10A2);
+    CHECK(a == 0 && b == 1);
+    CHECK(nx_perf_slot_in(&p, 1, NX_PERF_SCENE_RGBA16) == a && nx_perf_slot_in(&p, 1, NX_PERF_SCENE_RGB10A2) == b);
+    CHECK(nx_perf_slot(&p, 1) == 2);     /* no format named: a slot of its own, as before */
+    CHECK(nx_perf_slot_in(&p, 1, 0) == 2);
+    for (int i = 0; i < 3; i++) nx_perf_interval(&p.m[i], 16700, 0, 0, 0);
+    char buf[4096];
+    CHECK(nx_perf_mode_lines(&p, a, buf, sizeof buf) > 0 && HAS(buf, "| present - | scene rgba16\n"));
+    CHECK(nx_perf_mode_lines(&p, b, buf, sizeof buf) > 0 && HAS(buf, "| present - | scene rgb10a2\n"));
+    CHECK(nx_perf_mode_lines(&p, 2, buf, sizeof buf) > 0 && HAS(buf, "| present -\n") && !HAS(buf, "scene") && !HAS(buf, "pass"));
+    return 0;
+}
+
+/* FF7_GPU_PASSES: the roles of the last frames' views, and the results that come frames later. Times in ns here */
+#define PMS(x) ((uint64_t)((x) * 1e6 + 0.5))
+static nx_perf_passes ps;
+static nx_perf_pass_sum got;
+
+/* an ordinary battle frame's views, and one's results from t: shadow 1, scene 6, menu 0.5, post 4, overlay 0.25 ms */
+static void battle_frame(uint32_t frame, int mode, int scene)
+{
+    nx_perf_pass_view(&ps, 0, NX_PERF_PASS_SHADOW);
+    nx_perf_pass_view(&ps, 1, NX_PERF_PASS_SCENE);
+    nx_perf_pass_view(&ps, 2, NX_PERF_PASS_MENU);
+    nx_perf_pass_view(&ps, 3, NX_PERF_PASS_POST);
+    nx_perf_pass_view(&ps, 255, NX_PERF_PASS_OVERLAY);
+    nx_perf_pass_sent(&ps, frame, mode, scene);
+}
+static int battle_results(uint32_t frame, uint64_t t)
+{
+    static const struct { uint32_t view; double ms; } v[] = { { 0, 1 }, { 1, 6 }, { 2, 0.5 }, { 3, 4 }, { 255, 0.25 } };
+    int n = 0;
+    for (int i = 0; i < 5; i++) {
+        n += nx_perf_pass_result(&ps, frame, v[i].view, t, t + PMS(v[i].ms), 0, &got);
+        t += PMS(v[i].ms);
+    }
+    return n;
+}
+
+static int test_pass_ring(void)
+{
+    memset(&ps, 0, sizeof ps);
+    /* three frames late: a swirl's frame with other views came between; each result goes to its own frame's roles */
+    battle_frame(10, 1, NX_PERF_SCENE_RGBA16);
+    nx_perf_pass_view(&ps, 1, NX_PERF_PASS_SCENE);
+    nx_perf_pass_view(&ps, 2, NX_PERF_PASS_OTHER);   /* the captures' copies where frame 10 had its menu */
+    nx_perf_pass_view(&ps, 3, NX_PERF_PASS_SCENE);
+    nx_perf_pass_view(&ps, 4, NX_PERF_PASS_POST);
+    nx_perf_pass_sent(&ps, 11, 12, NX_PERF_SCENE_RGB10A2);
+    battle_frame(12, 1, NX_PERF_SCENE_RGB10A2);
+    battle_frame(13, 1, NX_PERF_SCENE_RGB10A2);
+    CHECK(battle_results(10, PMS(100)) == 0);         /* a frame is whole when another's result comes */
+    CHECK(nx_perf_pass_result(&ps, 11, 1, PMS(120), PMS(122), 0, &got) == 1);
+    CHECK(got.mode == 1 && got.scene == NX_PERF_SCENE_RGBA16);
+    CHECK(got.ns[NX_PERF_PASS_SHADOW] == PMS(1) && got.ns[NX_PERF_PASS_SCENE] == PMS(6) && got.ns[NX_PERF_PASS_MENU] == PMS(0.5));
+    CHECK(got.ns[NX_PERF_PASS_POST] == PMS(4) && got.ns[NX_PERF_PASS_OVERLAY] == PMS(0.25) && got.ns[NX_PERF_PASS_OTHER] == 0);
+    CHECK(got.seen == (1u << NX_PERF_PASS_SHADOW | 1u << NX_PERF_PASS_SCENE | 1u << NX_PERF_PASS_MENU | 1u << NX_PERF_PASS_POST |
+                       1u << NX_PERF_PASS_OVERLAY));
+    /* a view's copies run before its first stamp: from the end of the view before it, so nothing between two views is lost */
+    CHECK(nx_perf_pass_result(&ps, 11, 2, PMS(123), PMS(123.5), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 11, 3, PMS(123.5), PMS(125.5), 0, &got) == 0);
+    /* a view nobody gave a role: other */
+    CHECK(nx_perf_pass_result(&ps, 11, 9, PMS(125.5), PMS(126.5), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 12, 0, PMS(140), PMS(141), 0, &got) == 1);
+    CHECK(got.mode == 12 && got.scene == NX_PERF_SCENE_RGB10A2);
+    CHECK(got.ns[NX_PERF_PASS_SCENE] == PMS(4) && got.ns[NX_PERF_PASS_OTHER] == PMS(2.5) && got.ns[NX_PERF_PASS_SHADOW] == 0);
+    CHECK(got.seen == (1u << NX_PERF_PASS_SCENE | 1u << NX_PERF_PASS_OTHER));
+    /* frame 13's never come (12 is whole when 14's first one does) */
+    battle_frame(14, 1, 0);
+    CHECK(nx_perf_pass_result(&ps, 14, 0, PMS(170), PMS(171), 0, &got) == 1 && got.ns[NX_PERF_PASS_SHADOW] == PMS(1));
+    /* one of an older frame after all, and one again: neither counted, and 14 is not cut short */
+    CHECK(nx_perf_pass_result(&ps, 13, 1, PMS(150), PMS(160), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 14, 1, PMS(171), PMS(173), 0, &got) == 0);
+    battle_frame(15, 1, 0);
+    CHECK(nx_perf_pass_result(&ps, 15, 0, PMS(180), PMS(181), 0, &got) == 1);
+    CHECK(got.ns[NX_PERF_PASS_SHADOW] == PMS(1) && got.ns[NX_PERF_PASS_SCENE] == PMS(2));
+    return 0;
+}
+
+static int test_pass_ring_bounds(void)
+{
+    memset(&ps, 0, sizeof ps);
+    /* views past the table: other, never outside it */
+    nx_perf_pass_view(&ps, NX_PERF_PASS_VIEWS, NX_PERF_PASS_SCENE);
+    nx_perf_pass_view(&ps, 4095, NX_PERF_PASS_SCENE);
+    nx_perf_pass_view(&ps, 1, NX_PERF_PASS_N);       /* no such role */
+    nx_perf_pass_sent(&ps, 1, 1, 0);
+    CHECK(!nx_perf_pass_result(&ps, 1, 1, PMS(1), PMS(2), 0, &got));
+    CHECK(!nx_perf_pass_result(&ps, 1, NX_PERF_PASS_VIEWS, PMS(2), PMS(3), 0, &got) && !nx_perf_pass_result(&ps, 1, 4095, PMS(3), PMS(4), 0, &got));
+    /* a role holds for its frame alone */
+    battle_frame(2, 1, 0);
+    nx_perf_pass_sent(&ps, 3, 1, 0);
+    CHECK(nx_perf_pass_result(&ps, 3, 1, PMS(10), PMS(12), 0, &got) == 1);
+    CHECK(got.ns[NX_PERF_PASS_OTHER] == PMS(3) && got.seen == 1u << NX_PERF_PASS_OTHER);
+    /* more frames sent than the ring holds before a result comes: frame 4's roles are gone, so its times are dropped */
+    battle_frame(4, 1, 0);
+    CHECK(battle_results(4, PMS(20)) == 1 && got.ns[NX_PERF_PASS_OTHER] == PMS(2) && got.ns[NX_PERF_PASS_SCENE] == 0);   /* 3 ended */
+    for (uint32_t f = 5; f < 5 + NX_PERF_PASS_FRAMES + 1; f++) battle_frame(f, 1, 0);
+    CHECK(battle_results(5, PMS(40)) == 1);           /* 4 was looked up while it was there */
+    CHECK(battle_results(6, PMS(60)) == 0);           /* 5 was not */
+    CHECK(battle_results(7, PMS(80)) == 1);
+    /* a frame longer than any pass can be (HOME, sleep), one whose stamps run backwards, one with a result lost on the way */
+    CHECK(nx_perf_pass_result(&ps, 8, 0, PMS(100), PMS(101), 0, &got) == 1);
+    CHECK(nx_perf_pass_result(&ps, 8, 1, PMS(101), PMS(9000), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 9, 0, PMS(9001), PMS(9000.5), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 10, 0, PMS(9100), PMS(9101), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 11, 1, PMS(9110), PMS(9111), 1, &got) == 0);   /* lost: 10's end or 11's begin */
+    CHECK(nx_perf_pass_result(&ps, 12, 0, PMS(9120), PMS(9121), 0, &got) == 0);
+    CHECK(nx_perf_pass_result(&ps, 13, 0, PMS(9130), PMS(9131), 0, &got) == 1 && got.ns[NX_PERF_PASS_SHADOW] == PMS(1));
+    /* the numbers wrap */
+    memset(&ps, 0, sizeof ps);
+    battle_frame(0xffffffffu, 1, 0);
+    battle_frame(0, 1, 0);
+    CHECK(battle_results(0xffffffffu, PMS(1)) == 0 && battle_results(0, PMS(20)) == 1);
+    return 0;
+}
+
+static int test_pass_line(void)
+{
+    nx_perf_reset(&p);
+    nx_perf_mode *m = &p.m[nx_perf_slot_in(&p, 1, NX_PERF_SCENE_RGB10A2)];
+    nx_perf_interval(m, 16700, 0, 0, 0);
+    nx_perf_prims(m, 40000);
+    nx_perf_prims(m, 42001);
+    char buf[4096];
+    /* on, but nothing measured (yet) */
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, " | scene rgb10a2 | pass shadow -/- scene -/- menu -/- post -/- over -/- other -/- sum - prims 41000\n"));
+    nx_perf_pass_sum a = { 0 };
+    a.ns[NX_PERF_PASS_SHADOW] = PMS(1);
+    a.ns[NX_PERF_PASS_SCENE] = PMS(6);
+    a.ns[NX_PERF_PASS_POST] = PMS(4);
+    a.seen = 1u << NX_PERF_PASS_SHADOW | 1u << NX_PERF_PASS_SCENE | 1u << NX_PERF_PASS_POST;
+    nx_perf_pass_add(m, &a);
+    /* the second frame has a menu and no shadow pass: averages over both frames, so that they add up to the sum */
+    a.ns[NX_PERF_PASS_SHADOW] = 0;
+    a.ns[NX_PERF_PASS_SCENE] = PMS(8);
+    a.ns[NX_PERF_PASS_MENU] = PMS(0.5);
+    a.seen = 1u << NX_PERF_PASS_SCENE | 1u << NX_PERF_PASS_MENU | 1u << NX_PERF_PASS_POST;
+    nx_perf_pass_add(m, &a);
+    CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
+    CHECK(HAS(buf, " | pass shadow 0.50/1.00 scene 7.00/8.00 menu 0.25/0.50 post 4.00/4.00 over -/- other -/- sum 11.75 prims 41000\n"));
+    return 0;
+}
+
 int main(void)
 {
     int fails = 0;
     fails += test_slots();
     fails += test_split();
+    fails += test_scene_slots();
+    fails += test_pass_ring();
+    fails += test_pass_ring_bounds();
+    fails += test_pass_line();
     fails += test_res_io_lines();
     fails += test_wmesh_line();
     fails += test_terrain_line();
