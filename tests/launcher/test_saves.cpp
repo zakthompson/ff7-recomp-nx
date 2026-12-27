@@ -1,9 +1,11 @@
 // Task 9: SaveStates, SaveFiles, PsxSaves and the SD file browser. Every fixture is built here, as bytes (no game bytes).
 #include "check.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <unistd.h>
 #include <utime.h>
 
 #include "file_browser.hpp"
@@ -13,8 +15,20 @@
 #include "save_files.hpp"
 #include "save_states.hpp"
 
-// the Mac's rename replaces, as ff7_rename_replace wants (tools/test_launcher.sh: -DFF7_RENAME_IMPL)
-extern "C" int ff7l_test_rename(const char *a, const char *b) { return rename(a, b); }
+// Horizon's rename (tools/test_launcher.sh: -DFF7_RENAME_IMPL): a taken name is refused. g_rescued: once, a save comes to that
+// path (a rescue of the mod cache) between the caller's look and its rename. g_refused: a rename to it fails as on a bad card.
+static std::string g_rescued, g_refused;
+extern "C" int ff7l_test_rename(const char *a, const char *b) {
+    if (g_rescued == b) {
+        g_rescued.clear();
+        FILE *f = fopen(b, "wb");
+        fputs("rescued", f);
+        fclose(f);
+    }
+    if (g_refused == b) { errno = EIO; return -1; }
+    if (access(b, F_OK) == 0) { errno = EEXIST; return -1; }
+    return rename(a, b);
+}
 
 using namespace ff7l;
 using Bytes = std::vector<uint8_t>;
@@ -304,6 +318,28 @@ TEST(savefiles_stale_swap_tmp_survives) {
     CHECK(SaveFiles::recover_swap(d, trash, &err));
     CHECK_EQ(list_dir(trash).size(), (size_t)3);
     CHECK(SaveFiles::recover_swap(d, trash, &err));   // nothing left: fine
+}
+
+// A rescue takes the number between the look and the rename: the next free one, not save-trash
+TEST(savefiles_swap_tmp_beside_a_rescue) {
+    ff7l_test::TempDir t;
+    const std::string d = t.at("save"), trash = t.at("save-trash");
+    std::string err;
+    put(d + "/swap.tmp", Bytes{9});
+    put(SaveFiles::file(d, 1), Bytes{1});
+    g_rescued = SaveFiles::file(d, 2);
+    CHECK(SaveFiles::recover_swap(d, trash, &err));
+    CHECK_EQ(g_rescued, "");
+    CHECK_EQ(str(SaveFiles::file(d, 2)), "rescued");
+    CHECK_EQ(list_dir(d), (std::vector<std::string>{"save00.ff7", "save01.ff7", "save02.ff7"}));
+    CHECK(list_dir(trash).empty());
+    if (is_file(SaveFiles::file(d, 3))) CHECK_EQ(slurp(SaveFiles::file(d, 3)), Bytes{9});
+    // another failure: save-trash, as before
+    put(d + "/swap.tmp", Bytes{8});
+    g_refused = SaveFiles::file(d, 4);
+    CHECK(SaveFiles::recover_swap(d, trash, &err));
+    g_refused.clear();
+    CHECK(list_dir(trash).size() == 1 && !is_file(d + "/swap.tmp") && !is_file(SaveFiles::file(d, 4)));
 }
 
 TEST(savefiles_describe_wrong_size_not_read) {
@@ -629,4 +665,49 @@ TEST(test_saves_help_names_minus_not_select) {
                                "Right picks another slot. \"Play from here\" starts the game at that moment."));
     CHECK(help.find("Select") == std::string::npos);
     CHECK(help.find("L1") == std::string::npos);
+}
+
+// "Clear the mod cache", an update or a removal can bring progress back while the player imports: it was moved, so what is at
+// the number then is the only copy
+TEST(psx_import_beside_a_rescue) {
+    ff7l_test::TempDir t;
+    const std::string d = t.at("save");
+    using Names = std::vector<std::string>;
+    Bytes pc = pc_save();
+    fill_slot(pc, 0, "CLOUD", 7, "Midgar");
+    put(t.at("in/save00.ff7"), pc);
+    auto import = [&](std::vector<std::string> *errs) { return PsxSaves::import_file(t.at("in/save00.ff7"), d, errs); };
+    std::vector<std::string> errs;
+    put(SaveFiles::file(d, 1), Bytes{1});
+    // what a cut left is no save, in no list, and in no import's way
+    put(d + "/import.tmp", Bytes{5});
+    put(d + "/import.tmp.part", Bytes{5});
+    CHECK(!SaveFiles::describe(d, 2).has_value());
+    g_rescued = SaveFiles::file(d, 2);
+    auto rs = import(&errs);
+    CHECK_EQ(g_rescued, "");
+    CHECK_EQ(str(SaveFiles::file(d, 2)), "rescued");
+    CHECK(rs.size() == 1 && rs[0].game_number == 3 && errs.empty());
+    CHECK_EQ(list_dir(d), (Names{"save00.ff7", "save01.ff7", "save02.ff7"}));
+    if (is_file(SaveFiles::file(d, 3))) CHECK(slurp(SaveFiles::file(d, 3)) == pc);
+    // the last free number is taken: as with none free
+    for (int n = 3; n < 10; n++) put(SaveFiles::file(d, n), Bytes{(uint8_t)n});
+    g_rescued = SaveFiles::file(d, 10);
+    CHECK(import(&errs).empty());
+    CHECK_EQ(str(SaveFiles::file(d, 10)), "rescued");
+    CHECK_EQ(errs, Names{"Not imported: all 10 save files (Save 1-10) are in use; delete one first"});
+    CHECK(!is_file(d + "/import.tmp") && list_dir(d).size() == 10);
+    // none free from the start, with a cut one's rest there
+    put(d + "/import.tmp", Bytes{5});
+    CHECK(import(&errs).empty());
+    CHECK(errs.size() == 2 && errs[1] == errs[0] && list_dir(d).size() == 10);
+    // the rename fails, and nothing is there: said, and no other number is tried
+    ::unlink(SaveFiles::file(d, 4).c_str());
+    ::unlink(SaveFiles::file(d, 6).c_str());
+    errs.clear();
+    g_refused = SaveFiles::file(d, 4);
+    CHECK(import(&errs).empty());
+    g_refused.clear();
+    CHECK(errs.size() == 1 && errs[0].find("Not imported: cannot write " + SaveFiles::file(d, 4)) == 0);
+    CHECK_EQ(list_dir(d).size(), (size_t)8);
 }

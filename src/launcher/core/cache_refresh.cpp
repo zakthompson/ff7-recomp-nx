@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -98,6 +99,10 @@ bool there(const std::string &path) {
     struct stat st;
     return ::lstat(path.c_str(), &st) == 0;
 }
+bool real_dir(const std::string &path) {   // a link: no
+    struct stat st;
+    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
 // false: stopped. what: its name in the log lines ("": path). *bytes (may be null) grows by what the files held.
 bool remove_tree_paced(const Paths &p, const std::string &path, const Stop &stop, unsigned long long *bytes = nullptr, const std::string &what = "") {
     if (!there(path)) return true;   // nothing there: no lines
@@ -152,6 +157,36 @@ void say(const std::function<void(const std::string &)> &status, const std::stri
     if (status) status(line);
 }
 
+// The folder of a mod that is gone, emptied by the prune beside the running game but for a save, which that one never moves
+// (mods.cpp prune_cache). The launcher's Play only loads the mods, and prunes too, when a mod is on; so it is finished here.
+// Such a folder has no stamp: the prune deletes that last. One with a stamp is still full, and the prune's work.
+void remove_pruned(const Paths &p, const ModLibrary &lib, const std::function<void(const std::string &)> &status, const Stop &stop) {
+    if (!real_dir(p.modcache())) return;
+    std::set<std::string> keep;
+    for (const Mod &m : lib.mods) keep.insert(cache_name(m.file));
+    std::vector<std::string> gone;
+    for (const std::string &n : list_dir(p.modcache())) {
+        if (is_aside(n) || keep.count(lower_ascii(n)) || !real_dir(p.modcache() + "/" + n)) continue;
+        struct stat st;   // no stamp, and the card says so
+        if (::lstat((p.modcache() + "/" + n + "/.ff7r-stamp").c_str(), &st) != 0 && errno == ENOENT) gone.push_back(n);
+    }
+    if (gone.empty()) return;
+    // The library has too few mods after a card error: mods/ itself says which are there, and only when read to its end
+    const Listed all = list_entries(p.mods(), nullptr, [&](const DirEntry &e) {
+        keep.insert(cache_name(e.name));
+        const size_t n = e.name.size();   // set aside by a trim or a placement that was cut
+        if (n > 4 && (e.name.compare(n - 4, 4, ".bak") == 0 || e.name.compare(n - 4, 4, ".old") == 0))
+            keep.insert(cache_name(e.name.substr(0, n - 4)));
+        return true;
+    });
+    if (all != Listed::Whole) return;
+    for (const std::string &n : gone) {
+        if (keep.count(lower_ascii(n))) continue;
+        say(status, "Removing old files\xE2\x80\xA6");
+        if (!remove_tree_paced(p, p.modcache() + "/" + n, stop)) return;
+    }
+}
+
 void save_or_log(LauncherSettings &s, const char *key) {
     std::string e;
     if (!s.save(&e)) log("launcher: %s not saved: %s", key, e.c_str());
@@ -190,6 +225,7 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
         log("launcher: mod cache format %d, this build's is %d: the mod cache cleared (%s%s)", was, kModCacheFormat,
             ModDownloader::human((long long)n).c_str(), whole ? "" : " so far: stopped, the next Play goes on");
     }
+    remove_pruned(p, lib, status, stop);
     if (!s.get_bool("cache_refresh")) return;   // (Android also returns while the game runs: the NX launcher is not running then)
     const std::string stamps_file = p.at("modcache.stamps");
     if (s.get_string("cache_app_version") != kit_version) {   // the kit was updated: the menu caches only (S1c Task 15)
@@ -345,10 +381,6 @@ namespace {
 // (ff7_mods_copy_unused's rule); a build that makes more of them unused raises it, and every folder is looked at again.
 const char kClearedHead[] = "ff7r-cleared 1\n";
 
-bool real_dir(const std::string &path) {   // a link: no
-    struct stat st;
-    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
 std::string cleared_file(const Paths &p) { return p.modcache() + "/" FF7_MODS_CACHE_CLEARED; }
 
 std::map<std::string, std::string> read_cleared(const Paths &p) {   // cache folder -> its archive's stamp

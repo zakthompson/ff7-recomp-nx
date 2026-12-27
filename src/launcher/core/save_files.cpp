@@ -32,10 +32,11 @@ bool recover_swap(const std::string &save_dir, const std::string &trash, std::st
     for (int n = 1; n <= FILES; n++) {
         const std::string f = file(save_dir, n);
         if (exists(f)) continue;
-        if (std::rename(tmp.c_str(), f.c_str()) == 0) {
+        if (rename_plain(tmp, f)) {
             log("save_files: recovered an interrupted swap as Save %d", n);
             return true;
         }
+        if (exists(f)) continue;   // taken meanwhile (a save that came back from the mod cache)
         break;
     }
     if (!trash.empty()) {

@@ -209,6 +209,46 @@ TEST(refresh_brings_progress_back) {
     }
 }
 
+// The archive was taken off the card by hand, and the game's own prune has emptied its folder but for the save: every Play
+// brings it back, whatever the settings are, and the mods are not loaded for it
+TEST(refresh_brings_a_gone_mods_save_back) {
+    Fix f;
+    f.s.set_bool("cache_refresh", false);
+    f.refresh();
+    auto pruned = [&] {
+        ::unlink((f.p.modcache() + "/a.iro/opt/deep/x.bin").c_str());
+        ::unlink((f.p.modcache() + "/a.iro/.ff7r-stamp").c_str());
+    };
+    auto stays = [&] {
+        f.refresh();
+        return read_file(f.deep) == "progress" && list_dir(f.p.saves()) == Names{"save03.ff7"} && !is_dir(f.p.trash());
+    };
+    CHECK(f.lib.mods.size() == 1);
+    f.lib.mods[0].enabled = false;
+    pruned();
+    CHECK(stays());             // the mod is there, and off
+    f.lib.mods.clear();
+    CHECK(stays());             // it is there, whatever the library could read
+    CHECK_EQ(::rename((f.p.mods() + "/A.iro").c_str(), (f.p.mods() + "/A.iro.bak").c_str()), 0);
+    CHECK(stays());             // as the trim, or a placement (.old), sets it aside
+    CHECK_EQ(::unlink((f.p.mods() + "/A.iro.bak").c_str()), 0);
+    for (Listed how : {Listed::Failed, Listed::Stopped}) {   // mods/ cannot be read, or not to its end
+        set_dir_lister_for_tests([&f, how](const std::string &dir, const EachEntry &) {
+            CHECK_EQ(dir, f.p.mods());
+            return how;
+        });
+        CHECK(stays());
+        set_dir_lister_for_tests(nullptr);
+    }
+    f.fill();
+    CHECK(stays() && is_file(f.p.modcache() + "/a.iro/opt/deep/x.bin"));   // still full: the prune's work
+    pruned();
+    CacheRefresh::refresh(f.p, f.s, f.lib, "kit", nullptr, [] { return true; });
+    CHECK_EQ(read_file(f.deep), std::string("progress"));   // skipped: the next Play
+    f.refresh();
+    CHECK(f.back() && list_dir(f.p.modcache()).empty());
+}
+
 // A mod that is a folder: the game wrote into its own file. Removed, replaced, or trimmed
 TEST(folder_mods_keep_saves) {
     for (bool movable : {true, false}) {

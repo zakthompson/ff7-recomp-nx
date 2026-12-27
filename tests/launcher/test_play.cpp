@@ -1253,6 +1253,7 @@ TEST(engine_files_prepare_no_detached_threads) {
     f.s.set_int("modcache_limit_mb", 1);
     f.s.set_string("cache_app_version", "v-test");   // not a kit update: the refresh leaves the cache as it is
     put(f.p.modcache() + "/gone.iro/old.bin", "a mod's file no longer in the profile");
+    put(f.p.modcache() + "/gone.iro/.ff7r-stamp", "a stamp");   // still full: the prune's, not the refresh's (cache_refresh.cpp remove_pruned)
     const std::string cap = f.td.at("stderr.txt");
     std::fflush(stderr);
     const int saved = dup(2);

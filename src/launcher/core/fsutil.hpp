@@ -13,6 +13,9 @@ namespace ff7l {
 bool write_atomic(const std::string &path, std::string_view data, std::string *err);
 // rename that replaces an existing target (ff7_rename_replace), for the .bad and .old moves
 bool rename_replace(const std::string &from, const std::string &to);
+// rename(2) and nothing else, for a player's save: never an unlink of what is at `to`. Horizon's refuses a taken name; the
+// Mac's replaces, so the caller looks first. false: errno
+bool rename_plain(const std::string &from, const std::string &to);
 // tmp in place of path, the old path kept as bak (put back if tmp cannot go in): the target is never lost for a moment
 // (ff7_replace_keep_bak). false leaves the old file at path, or at bak when even the put-back failed.
 bool replace_keep_bak(const std::string &tmp, const std::string &path, const std::string &bak);

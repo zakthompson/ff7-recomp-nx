@@ -39,7 +39,9 @@ constexpr int kModCacheFormat = 1;
 // null): a line for Play's dialog before each slow delete ("Removing old files of <mod>…", "Clearing the mod cache…").
 // Its deletes go file by file with short pauses (kDeleteBurstMs of deleting, then kDeletePauseMs of none), so the
 // console's file system is never kept busy without a break for the length of a big delete (see cache_refresh.cpp).
-// First it deletes what an earlier stop left set aside. Stopped, each step not finished is done again at the next one.
+// First it deletes what an earlier stop left set aside. Whatever "cache_refresh" says, it also deletes the folders in modcache/
+// of mods that are gone, once the game's prune has emptied them but for a save: the save comes back to the player. Stopped,
+// each step not finished is done again at the next one.
 void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const std::string &kit_version,
              const std::function<void(const std::string &)> &status = nullptr, const Stop &stop = nullptr);
 constexpr int kDeleteBurstMs = 20;

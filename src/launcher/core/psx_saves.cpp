@@ -1,8 +1,10 @@
 #include "psx_saves.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <unistd.h>
 
 #include "fsutil.hpp"
 #include "log.hpp"
@@ -54,19 +56,34 @@ void put_slot(std::vector<uint8_t> &pc, int slot, const uint8_t *src) {   // :16
     pc[dst + 1] = (uint8_t)(c >> 8);
 }
 
-// Writes the PC file to the first free saveNN.ff7 (:112-125). The Java writes in place; this goes through write_atomic
-// (M4b-R19).
+// Writes the PC file to the first free saveNN.ff7 (:112-125). The Java writes in place; this writes import.tmp (no list of
+// saves has that name) through write_atomic (M4b-R19), then gives it the number with a plain rename. While it runs, a delete
+// in the mod cache can bring a save back to that number (mods.h, "The player's saves"), as the only copy: Horizon's rename
+// then fails, and the next free number is tried.
 void write_first_free(const std::vector<uint8_t> &pc, const std::string &save_dir, Result *r) {
     make_dirs(save_dir);
+    const std::string tmp = save_dir + "/import.tmp";
+    struct Gone {   // on every way out (after the rename nothing has the name)
+        const std::string &f;
+        ~Gone() { ::unlink(f.c_str()); }
+    } gone{tmp};
+    bool written = false;
     for (int n = 0; n < FILES; n++) {
         char nm[32];
         std::snprintf(nm, sizeof nm, "/save%02d.ff7", n);
         const std::string f = save_dir + nm;
-        if (file_size(f) >= 0 || is_dir(f)) continue;
+        auto taken = [&] { return file_size(f) >= 0 || is_dir(f); };
+        if (taken()) continue;
         std::string err;
-        if (!write_atomic(f, std::string_view((const char *)pc.data(), pc.size()), &err)) throw ImportError("cannot write " + f + ": " + err);
-        r->game_number = n + 1;
-        return;
+        if (!written && !write_atomic(tmp, std::string_view((const char *)pc.data(), pc.size()), &err))
+            throw ImportError("cannot write " + f + ": " + err);
+        written = true;
+        if (rename_plain(tmp, f)) {
+            r->game_number = n + 1;
+            return;
+        }
+        err = std::strerror(errno);
+        if (!taken()) throw ImportError("cannot write " + f + ": " + err);
     }
     throw ImportError("all " + std::to_string(FILES) + " save files (Save 1-10) are in use; delete one first");
 }

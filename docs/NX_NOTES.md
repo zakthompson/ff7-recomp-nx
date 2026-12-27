@@ -1395,11 +1395,18 @@ interface and the details are in `mods.h`, "The player's saves":
   name for that (`.ff7r-removed-<n>@<folder>`; `@` alone: a folder mod). Before the launcher removes, updates or trims an archive it
   asks for the rule itself (`ff7_mods_rescue_archive`), while the mod's untouched saves can still be told from progress. The
   size limit does not delete saves. The prune beside the running game leaves them for the next Play: the game may have shown
-  that number as empty, and would save over it.
+  that number as empty, and would save over it. That Play finishes such a folder in its refresh (`remove_pruned` in
+  `cache_refresh.cpp`), also with no mod on, Prepare off or "Clear it after updates" off: a folder in `modcache/` without a stamp (the prune
+  deletes that last) whose mod is neither in the library nor in `mods/`. When `mods/` cannot be read to its end, nothing is deleted there.
 
 A move is a rename, or else a whole copy, read back before the source is deleted; so a cut leaves a save in one place or in two,
 and the next load deletes the second. A cut while a copy is written can leave a `saveNN.ff7.part`, which nothing reads. One
 `[mods]` line for each file copied, moved, deleted or left.
+
+A save can come back while the player uses "Import saves". The import writes `game/save/import.tmp` and gives it the first free number with a
+plain rename. Horizon's fails where a file is, so what came to that number meanwhile stays, and the import tries the next one. An
+`import.tmp` that a cut left is in no list; the next import replaces or deletes it. An interrupted swap's `swap.tmp` takes its number in
+the same way (`recover_swap`).
 
 What it costs at a load: nothing for a mod whose archive has no `saveNN.ff7`. For each such entry one look on the card for its
 copy; where there is one, it and the entry are read, and only if they differ the save folder is too. A copy whose entry the
@@ -1421,7 +1428,7 @@ Not covered:
 - `ff7input.cfg` and `ff7sound.cfg`: a mod may mean to replace those.
 
 Tests: `test_save_*` in `tests/mods/test_mods.cpp` (with Horizon's rule that a rename replaces nothing),
-`tests/launcher/test_mod_saves.cpp`, `check_save` in `tests/hle/test_paths.c`.
+`tests/launcher/test_mod_saves.cpp`, `*_beside_a_rescue` in `tests/launcher/test_saves.cpp`, `check_save` in `tests/hle/test_paths.c`.
 
 #### Files read in place (0.2.2)
 
