@@ -913,7 +913,7 @@ The GPU's time in each pass (`FF7_GPU_PASSES=1` with `FF7_PERF=1`, Switch 1). Ev
 - `shadow`: the shadow map. `scene`: what the game draws. `menu`: the same after a battle has cleared the depth for its windows. `post`: the pass that
   puts the scene on the screen, a CRT look included. `over`: the overlay (the quick menu, the label of an `alt` setting). `other`: the copies of a
   capture (the battle's swirl), a supersampled picture made smaller, and the clear of a frame that was not drawn (the catch-up), which goes to the
-  GPU with the next drawn one.
+  GPU with the next drawn one (when two or more in a row are not drawn, `menu` can hold such a clear too).
 - **Only at one GPU clock.** The same pass takes a sixth less time at 460.8 MHz than at 384 (8 ms become 6.7), more than what is looked for.
   Handheld, `FF7_BATTLE_CLOCK` unset or `2` boosts a battle to 460.8 MHz while frames run late, and back after 5 s without a late one: the waits of this
   setting can bring that about, and a boost can last into the next turn of an `alt` setting. So measure with `FF7_BATTLE_CLOCK=1`: battles at 384 MHz
@@ -922,6 +922,13 @@ The GPU's time in each pass (`FF7_GPU_PASSES=1` with `FF7_PERF=1`, Switch 1). Ev
 - `perf_report.py` keeps the clocks apart: the passes and the formats have a line per clock (the sys line's), and the windows in which it changed one
   of their own, `changed`, which is not to be compared. It knows them by the `apm` tags of the window's modes (`mixed`, or two different ones: also a
   battle's first and last window, part of which is the field) and by a sys line that does not fit the tag: its clock is one reading, up to 5 s old.
+  A line with `n 0` holds only results that came late: its frames count for their own mode and format, at the window's clock, and it does not make the window `changed`.
+- **Only in one boot.** nx.log goes on from boot to boot, and another CRT look is another boot, as it is a launcher setting. So `perf_report.py` keeps the
+  passes and the formats apart by boot too, each part headed by its boot and the CRT settings in force: the last `launcher: setting crt_...` lines before it. The launcher
+  logs a setting only when it is changed, and nx.log begins anew at 4 MB, so the heading can say "style not in the log": then change the style once
+  before such a run. Everything else the report says of a mode, the `gpu` column too, is over all the boots in the log.
+- A run with TV against one with Classic gives what the styled filter costs, not what leaving out its wasted reads saved: for that the old shader would have to
+  run too. And TV turns `Curvature` on unless it was set by hand, so the two runs differ in that as well.
 - The averages are over all the frames measured, and a frame without a pass counts as 0 in it, so the passes add up to `sum`; the longest is a
   single frame's. `-/-`: no frame had that pass. All `-/-` and `sum -`: no result came (no timer queries, or no memory barrier in the driver).
   `prims`: the primitives bgfx drew, all passes together, copies of instanced draws included.
@@ -949,12 +956,20 @@ anisotropic filtering took for a steep slope, so the GPU could take many taps wh
 of the look on purpose goes into `tests/nx/data/post_before` too.
 
 The scene target's format (`FF7_SCENE_FORMAT`). The frame lines then have `| scene rgba16` or `| scene rgb10a2`, before `pass`, and with `alt` a mode's
-windows are kept apart by it: a window in which the turn changed has two lines for the mode. `perf_report.py` sets the two side by side, per GPU clock
+windows are kept apart by it: a window in which the turn changed has two lines for the mode. `perf_report.py` sets the two side by side, per boot and GPU clock
 ("scene formats in turns"), and says so when they never ran at the same one: `FF7_BATTLE_CLOCK=1` (above) holds it. It works without `FF7_GPU_PASSES` too, by the `gpu` column and `shown`. With `alt` the target changes at the first clear of
 the picture in a frame, before anything is drawn: until then the old one holds the last frame, for the quick menu and for a capture. A
 screen that never clears keeps its target until the next one that does. Both targets are made at the start (4 bytes a pixel more memory
 than unset), on one depth buffer. At a change up to a few frames' `gpu`, `rt`, and `shown` numbers land in the turn that begins; the passes do not. A
 battle's swirl after a change makes its capture textures again, a hitch that `FF7_SWIRL_KEEP` otherwise saves.
+- **How to measure.** A battle left standing for three minutes or more with nothing moving: ATB on "Wait" and an item window open, the quick menu closed,
+  `FF7_BATTLE_CLOCK=1`. Every turn then has the same picture, and three minutes are some 18 turns. In a battle that is fought the picture can change more from
+  turn to turn than what is looked for: with no change of format at all, made-up turns gave averages 0.4 and 0.8 ms apart.
+- **What to read.** Not the two averages, but the line `rgb10a2 minus rgba16` under them: the difference between neighbouring turns, as the mean over all pairs, with its
+  standard error (a turn is in two pairs, which the error allows for). Only an unbroken stretch has neighbours: not two battles, nor turns with a window of another
+  clock or another mode between them. "not resolved": under twice the standard error, no more than the log's last digit, or fewer than 4 pairs. That means
+  "not known", not "no difference". And the least that counts is weak: of made-up runs without any effect one in six passes with 4 pairs, one in sixteen with 17
+  (three minutes). So take the long run, and a difference near twice its error not as proof.
 
 At which refresh a picture is seen (FF7_PERF=1 on Switch 1, S1c Tasks 37 and 38). The time between two frames does not show a picture that
 stayed on the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. Nor does the moment a frame is handed over: in Q-S1c-20 the

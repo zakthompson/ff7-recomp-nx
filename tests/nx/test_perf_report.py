@@ -299,8 +299,9 @@ PASS_LINE = ("nx: perf: mode {} n {} undrawn 0 | work 8.0/9.0 limit 8.5 bgfx.fra
 PASS_PART = " | pass n {} shadow {} scene {} menu {} post {} over {} other {} sum {} prims {}"
 SYS_LINE = ("nx: perf: sys 1020/{}/1331 MHz apm conf 0x00020004 handheld | cpu% game 60 render 70 (core 1, by core 2/86/2) main 2 feeder 8 | "
             "idle% c0 20 c1 30 c2 90 | audio mix 1.0/2.0 ms per 10 ms block, underruns 0")
-SCENE_HEAD = ("scene formats in turns (FF7_SCENE_FORMAT), to compare at one GPU clock only: mode clock format windows frames | gpu avg | "
-              "passes avg, real ms: shadow scene menu post over other sum | prims")
+SCENE_HEAD = ("scene formats in turns (FF7_SCENE_FORMAT), to compare in one boot at one GPU clock only: mode clock format windows frames | gpu avg "
+              "(times 1.63: real ms) | passes avg, real ms: shadow scene menu post over other sum | prims")
+NO_BOOT = "boot not in the log, CRT: style not in the log"
 
 
 def scene_window(fmt, scene_ms, clock, apm="0x00020004", mode=1, gpu=8.0):
@@ -311,8 +312,12 @@ def scene_window(fmt, scene_ms, clock, apm="0x00020004", mode=1, gpu=8.0):
 
 
 def scene_table(mod, lines):
+    """the formats' table under its head; of a log without a boot line also without the one part's heading"""
     text = mod.report(mod.analyse(lines))
-    return text[text.index(SCENE_HEAD) + 1:] if SCENE_HEAD in text else text
+    if SCENE_HEAD not in text:
+        return text
+    at = text.index(SCENE_HEAD) + 1
+    return text[at + (text[at] == "  " + NO_BOOT):]
 
 
 def test_gpu_passes_and_scene_formats():
@@ -349,10 +354,11 @@ def test_scene_formats_are_compared_at_one_gpu_clock():
     lines = (scene_window("rgba16", 8, 384) + scene_window("rgba16", 6.7, 460, boost) + scene_window("rgba16", 7.5, 460, "mixed") +
              scene_window("rgb10a2", 7, 384) + scene_window("rgb10a2", 7.2, 384, "mixed"))
     table = scene_table(mod, lines)
-    assert [t.split(" | ")[0].strip() for t in table[:5]] == ["1 384 rgba16 1 300", "1 384 rgb10a2 1 300", "1 460 rgba16 1 300",
-                                                             "1 changed rgba16 1 300", "1 changed rgb10a2 1 300"], table
-    assert " | 1.00 8.00 1.00 " in table[0] and " | 1.00 7.00 1.00 " in table[1] and " | 1.00 6.70 1.00 " in table[2]
-    assert table[5] == "  changed: the GPU's clock changed in the window, or its reading does not fit the window: not to be compared"
+    rows = [t for t in table if " minus " not in t]
+    assert [t.split(" | ")[0].strip() for t in rows[:5]] == ["1 384 rgba16 1 300", "1 384 rgb10a2 1 300", "1 460 rgba16 1 300",
+                                                            "1 changed rgba16 1 300", "1 changed rgb10a2 1 300"], table
+    assert " | 1.00 8.00 1.00 " in rows[0] and " | 1.00 7.00 1.00 " in rows[1] and " | 1.00 6.70 1.00 " in rows[2]
+    assert rows[5] == "  changed: the GPU's clock changed in the window, or its reading does not fit the window: not to be compared"
     # the modes' own lines too
     text = "\n".join(mod.report(mod.analyse(lines)))
     assert "  passes at 384 MHz, 300 frames" in text and "  passes at 460 MHz, 300 frames" in text
@@ -383,6 +389,167 @@ def test_a_window_whose_clock_changed_is_found():
     assert clocks(sum(plain, [])) == ["307", "changed", "changed", "768"]
     # no sys line: a mode's second line begins the next window; a clock that was not read
     assert clocks(a[:1] + a) == [None, "384"] and clocks(scene_window("rgba16", 8, "-")) == [None]
+
+
+BOOT = "==== nx boot ==== (clock {}; previous run exited cleanly; log open, marker written)"
+CRT_SET = "launcher: setting crt_{} = {}"
+
+
+def post_window(post, fmt=None):
+    """a battle window at 384 MHz with this post time, every other pass 1 ms"""
+    one = "1.00/1.00"
+    part = PASS_PART.format(300, one, one, one, f"{post:.2f}/{post:.2f}", one, "-/-", f"{post + 4:.2f}", 40000)
+    return [PASS_LINE.format(1, 300, 8.0, " | apm 0x00020004", f" | scene {fmt}" if fmt else "", part), SYS_LINE.format(384)]
+
+
+def test_passes_are_kept_apart_by_boot():
+    """nx.log goes on from boot to boot, and a CRT style is a launcher setting, so another style is another boot: 1.00 ms of post in one and 3.00
+    in the next are not 2.00. Each part names its boot and the settings in force: the last ones logged, in whatever boot"""
+    mod = load()
+    log = ([BOOT.format(1), CRT_SET.format("filter", "true"), CRT_SET.format("style", "'2'"), CRT_SET.format("style", "'0'")] +
+           [BOOT.format(2)] + post_window(1) + [BOOT.format(3), CRT_SET.format("style", "'1'"), BOOT.format(4)] + post_window(3))
+    text = mod.report(mod.analyse(log))
+    first = text.index("  GPU passes, boot 2 (log line 5), CRT: crt_filter = true, crt_style = '0' (Classic); not in the log: crt_curvature, crt_vignette")
+    second = text.index("  GPU passes, boot 4 (log line 10), CRT: crt_filter = true, crt_style = '1' (TV); not in the log: crt_curvature, crt_vignette")
+    assert second == first + 2, text
+    assert "300 frames" in text[first + 1] and " post 1.00/1.00 " in text[first + 1] and " post 3.00/3.00 " in text[second + 1], text
+    assert "post 2.00" not in "\n".join(text)
+    # the other numbers of a mode are over both boots, as ever: said
+    said = "GPU passes and scene formats are kept apart by boot; every other number is over all the boots of the log"
+    assert said in text
+    # from the middle of a boot on: still that boot, and the settings from before the part that is read
+    text = mod.report(mod.analyse(log, start="nx: perf: sys"))
+    assert any(t.startswith("  GPU passes, boot 4 (log line 10), CRT: crt_filter = true, crt_style = '1' (TV)") for t in text), text
+    assert said not in text
+    # nothing known (nx.log begins anew at 4 MB), or not the style
+    text = mod.report(mod.analyse([BOOT.format(1)] + post_window(1)))
+    assert "  GPU passes, boot 1 (log line 1), CRT: style not in the log" in text, text
+    text = mod.report(mod.analyse([CRT_SET.format("curvature", "false"), BOOT.format(1)] + post_window(1)))
+    assert "  GPU passes, boot 1 (log line 2), CRT: style not in the log, crt_curvature = false; not in the log: crt_filter, crt_vignette" in text, text
+    # a log without passes says nothing of it
+    text = "\n".join(mod.report(mod.analyse([BOOT.format(1), PASS_LINE.format(1, 300, 8.0, "", "", ""), BOOT.format(2),
+                                             PASS_LINE.format(1, 300, 8.0, "", "", "")])))
+    assert "boot" not in text and "mode 1 finish skip: 2 windows" in text
+
+
+def test_scene_formats_are_kept_apart_by_boot():
+    mod = load()
+    log = ([BOOT.format(1), CRT_SET.format("style", "'0'"), BOOT.format(2)] + post_window(1, "rgba16") + post_window(1, "rgb10a2") +
+           [CRT_SET.format("style", "'1'"), BOOT.format(3)] + post_window(3, "rgba16"))
+    table = scene_table(mod, log)
+    assert table[0].startswith("  boot 2 (log line 3), CRT: crt_style = '0' (Classic)"), table
+    assert table[1].startswith("  1 384 rgba16 1 300 | 8.0 | 1.00 1.00 1.00 1.00 1.00 - 5.00 |"), table
+    assert table[2].startswith("  1 384 rgb10a2 1 300 | 8.0 | 1.00 1.00 1.00 1.00 1.00 - 5.00 |"), table
+    assert table[4].startswith("  boot 3 (log line 9), CRT: crt_style = '1' (TV)"), table
+    assert table[5].startswith("  1 384 rgba16 1 300 | 8.0 | 1.00 1.00 1.00 3.00 1.00 - 7.00 |"), table
+
+
+def test_a_window_does_not_reach_over_a_boot():
+    """a boot that ends between a mode's line and the sys line, and the clocks of the boot before"""
+    mod = load()
+    a = scene_window("rgba16", 8, 384)
+    windows = mod.analyse([BOOT.format(1)] + a + a[:1] + [BOOT.format(2)] + scene_window("rgba16", 8, 384, mode=2))["windows"]
+    assert [w["clock"] for w in windows] == ["384", None, "384"]
+    docked, stock = scene_window("rgba16", 8, 768, None), scene_window("rgba16", 8, 307, None)
+    windows = mod.analyse([BOOT.format(1)] + docked + [BOOT.format(2)] + stock)["windows"]
+    assert [w["clock"] for w in windows] == ["768", "307"]
+
+
+def minus(mod, lines):
+    return [t for t in scene_table(mod, lines) if " minus " in t]
+
+
+def test_the_formats_difference_and_its_spread():
+    """The difference comes from neighbouring turns. A8.0 B7.5 A8.2 B7.5 A8.0: -0.5 -0.7 -0.7 -0.5, mean -0.60, their variance 0.04/3. Each turn between
+    two others is in two pairs, so for turns that scatter alone the mean's is that times (2n - 1) / (n (n - 1)) = 7/12, not 1/4: 0.09"""
+    mod = load()
+    a, b = "rgba16", "rgb10a2"
+    battle = (scene_window(a, 8.0, 384) + scene_window(b, 7.5, 384) + scene_window(a, 8.2, 384) + scene_window(b, 7.5, 384) + scene_window(a, 8.0, 384))
+    line, = minus(mod, battle)
+    assert line.startswith("  1 384 rgb10a2 minus rgba16 over 4 pairs of neighbouring turns (3 rgba16, 2 rgb10a2), mean +- standard error: "
+                           "sum -0.60 +- 0.09, shadow 0.00 +- 0.00 (not resolved), scene -0.60 +- 0.09, menu 0.00"), line
+    assert line.endswith(", gpu 0.00 +- 0.00 (not resolved)") and "other" not in line, line
+    # three pairs say nothing, however well they agree
+    line, = minus(mod, battle[:8])
+    assert "over 3 pairs of neighbouring turns (2 rgba16, 2 rgb10a2), not resolved (fewer than 4 pairs)" in line, line
+    line, = minus(mod, battle[:4])
+    assert "over 1 pair of neighbouring turns (1 rgba16, 1 rgb10a2), not resolved (fewer than 4 pairs)" in line and "scene -0.50 +- -" in line, line
+    # a turn is all its windows, by the frames measured; the window of a change has a line of each
+    both = [scene_window(a, 8, 384)[0], *scene_window(b, 7, 384)]
+    line, = minus(mod, scene_window(a, 8, 384) + both + scene_window(b, 7, 384))
+    assert "over 1 pair of neighbouring turns (1 rgba16, 1 rgb10a2)" in line and "scene -1.00 +- -" in line, line
+    # without FF7_GPU_PASSES: by the gpu column alone
+    plain = [t for k, gpu in enumerate((8.0, 7.5, 8.2, 7.5, 8.0))
+             for t in (PASS_LINE.format(1, 300, gpu, " | apm 0x00020004", f" | scene {(a, b)[k % 2]}", ""), SYS_LINE.format(384))]
+    line, = minus(mod, plain)
+    assert line.endswith("mean +- standard error: gpu -0.60 +- 0.09"), line
+
+
+def test_a_drift_is_not_a_difference():
+    """Two unbroken battles in which the picture gets dearer all the time, the format changed every two windows and without any effect: the bare
+    averages differ, the difference must not count as one"""
+    mod = load()
+    for step, first in ((0.2, 0), (-0.2, 0), (0.2, 1), (0.05, 0)):
+        lines = []
+        for battle in range(2):
+            for k in range(12):
+                lines += scene_window(("rgba16", "rgb10a2")[(k // 2 + first) % 2], 8 + step * k, 384)
+            lines += scene_window("rgba16", 3, 307, "0x00020003", mode=0)
+        table = scene_table(mod, lines)
+        cells = [float(t.split(" | ")[2].split()[1]) for t in table if t.startswith("  1 384 rgb") and " minus " not in t]
+        assert abs(cells[0] - cells[1]) > 0.09, table
+        line, = [t for t in table if t.startswith("  1 384") and " minus " in t]
+        assert "over 10 pairs of neighbouring turns (6 rgba16, 6 rgb10a2)" in line, line
+        sum_, scene = (line[line.index(k):].split(",")[0] for k in ("sum ", "scene "))
+        assert sum_.endswith("(not resolved)") and scene.endswith("(not resolved)"), line
+
+
+def test_turns_of_two_battles_are_no_neighbours():
+    """nor those with a window of another clock between them, or one that held another mode too: only an unbroken stretch has the same picture"""
+    mod = load()
+    a, b = scene_window("rgba16", 8, 384), scene_window("rgb10a2", 7, 384)
+    field = scene_window("rgba16", 3, 307, "0x00020003", mode=0)
+    boost = scene_window("rgba16", 6.7, 460, "0x92220008")
+    for between in (field, boost, [scene_window("rgba16", 9, 384, mode=0)[0], *a]):
+        line = [t for t in minus(mod, a + between + b) if t.startswith("  1 384")][0]
+        assert "over 0 pairs of neighbouring turns" in line and "not resolved (fewer than 4 pairs)" in line and "+-" not in line.split("pairs)")[-1], line
+    # formats that were set, one a boot: side by side, but nothing said of a difference
+    table = scene_table(mod, [BOOT.format(1)] + a + [BOOT.format(2)] + b)
+    assert not [t for t in table if " minus " in t] and sum(t.startswith("  1 384 ") for t in table) == 2, table
+
+
+def test_a_late_result_does_not_spoil_its_window():
+    """The GPU's results come some frames later: a turn's (or a mode's) last ones land in a window without a frame of it, on a line with n 0 and no
+    tags. The window keeps its clock, the frames count for their own format, and no group of untagged windows comes of it"""
+    mod = load()
+    one = "1.00/1.00"
+    a, b = scene_window("rgba16", 8, 384), scene_window("rgb10a2", 7, 384)
+    late = ("nx: perf: mode 1 n 0 undrawn 0 | work -/- limit - bgfx.frame -/- | rt submit -/- flip -/- swap -/- finish -/- cmds -/- waitSubmit - | "
+            "gpu {} | draws - | present - | scene rgba16") + PASS_PART.format(100, one, "4.00/4.00", one, one, one, "-/-", "8.00", "-")
+    lines = a + [b[0], late.format("-/-"), b[1]] + b
+    r = mod.analyse(lines)
+    assert [w["clock"] for w in r["windows"]] == ["384"] * 3
+    assert sorted(r["modes"][1]) == ["0x00020004 finish skip scene rgb10a2", "0x00020004 finish skip scene rgba16"]
+    assert sorted(r["by_apm"][1]) == ["0x00020004"] and sorted(r["by_finish"][1]) == ["skip"]
+    assert r["modes"][1]["0x00020004 finish skip scene rgba16"]["windows"] == 1
+    table = scene_table(mod, lines)
+    # (8*300 + 4*100)/400
+    assert table[0].startswith("  1 384 rgba16 1 300 | 8.0 | 1.00 7.00 1.00 "), table
+    assert table[1].startswith("  1 384 rgb10a2 2 600 | 8.0 | 1.00 7.00 1.00 "), table
+    assert "over 1 pair of neighbouring turns (1 rgba16, 1 rgb10a2)" in table[2], table   # no turn of its own either
+    assert not any(t.startswith("  changed") for t in table), table
+    text = "\n".join(mod.report(r))
+    assert "untagged" not in text and "  passes at 384 MHz, 400 frames" in text, text
+    # a gpu time without a drawn frame has no weight; nothing of its format before it (a log cut short); a line without passes
+    r = mod.analyse([b[0], late.format("8.0/9.0"), b[1]])
+    assert [w["clock"] for w in r["windows"]] == ["384"] and sorted(r["by_apm"][1]) == ["0x00020004"]
+    text = "\n".join(mod.report(r))
+    assert "mode 1 scene rgba16: 0 windows, 0 frames" in text and "    passes at 384 MHz, 100 frames" in text and "sum 8.00, prims -" in text, text
+    assert "untagged" not in text and SCENE_HEAD not in text, text
+    table = scene_table(mod, [BOOT.format(1), b[0], late.format("8.0/9.0"), b[1], BOOT.format(2)] + a)
+    assert table[1] == "  1 384 rgba16 0 0 | - | 1.00 4.00 1.00 1.00 1.00 - 8.00 | -" and table[2].startswith("  1 384 rgb10a2 1 300 | "), table
+    r = mod.analyse(a + [b[0], late.format("-/-").split(" | pass")[0], b[1]])
+    assert [w["clock"] for w in r["windows"]] == ["384"] * 2 and sorted(r["by_apm"][1]) == ["0x00020004"]
 
 
 def test_shown_pictures():

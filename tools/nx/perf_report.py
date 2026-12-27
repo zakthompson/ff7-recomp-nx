@@ -12,7 +12,8 @@ an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
 drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's, FF7_PACE=alt's and
 FF7_SCENE_FORMAT=alt's two turns side by side; the GPU's time in each render pass (FF7_GPU_PASSES, real ms), and those two formats, per
-GPU clock, the windows in which it changed apart; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+boot (nx.log goes on from one to the next, and the launcher's CRT settings can differ; each names the last ones logged) and
+GPU clock, the windows in which it changed apart, with the formats' difference between neighbouring turns and its standard error; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK and
 FF7_MAP_CLOCK, S1c Tasks 14 and 36: its "nx: battle clock: ..." lines and a summary per battle and per visit to the lit
@@ -62,6 +63,12 @@ PASSES = ("shadow", "scene", "menu", "post", "over", "other")
 APM_GPU = {"0x00020001": "307", "0x00020003": "307", "0x00020004": "384", "0x00020005": "307", "0x00020006": "384",
            "0x92220007": "460", "0x92220008": "460"}
 CHANGED = "changed"
+BOOT_LINE = "==== nx boot ===="
+CRT_RE = re.compile(r"launcher: setting crt_(\w+) = '?(.*?)'?\s*$")
+CRT_KEYS = ("filter", "style", "curvature", "vignette")
+CRT_STYLES = {"0": "Classic", "1": "TV", "2": "Sharp monitor", "3": "Soft TV"}   # settings_rows.cpp
+FORMATS = ("rgba16", "rgb10a2")
+PAIRS_MIN = 4   # fewer pairs of neighbouring turns say nothing about their spread
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -179,21 +186,41 @@ def window_clocks(windows):
     """each window's "clock": the GPU's MHz all through it, as its sys line has them; CHANGED; None: not known. The sys line has one
     reading, up to 5 s old, so it alone does not show a change. The apm tags of the window's mode lines do: they are taken at every frame.
     A reading that is not its tag's clock is an old one, unless the whole log has one clock (something else holds it then). Without tags
-    (docked, or the battle clock off) the readings before and after must be the same."""
+    (docked, or the battle clock off) the readings before and after, of the same boot, must be the same."""
     reads = [w["read"] for w in windows]
     several = len({r for r in reads if r}) > 1
     for i, w in enumerate(windows):
         own, tags = reads[i], w["tags"]
-        tag = next(iter(tags)) if len(tags) == 1 else "mixed"
+        tag = next(iter(tags), "-") if len(tags) < 2 else "mixed"   # none: no line of it had a frame
         if tag == "mixed":
             w["clock"] = CHANGED
         elif not own:
             w["clock"] = None
         elif tag == "-":
-            near = [r for r in reads[max(i - 1, 0):i] + reads[i + 1:i + 2] if r]
+            near = [n["read"] for n in windows[max(i - 1, 0):i] + windows[i + 1:i + 2] if n["read"] and n["boot"] is w["boot"]]
             w["clock"] = own if all(r == own for r in near) else CHANGED
         else:
             w["clock"] = CHANGED if several and APM_GPU.get(tag, own) != own else own
+
+
+def boot_text(boot):
+    """which boot, and the CRT settings in force in it: the launcher logs one when it is changed, so what the log lacks is not known"""
+    crt = boot["crt"]
+    known = [f"crt_{k} = '{crt[k]}' ({CRT_STYLES.get(crt[k], '?')})" if k == "style" else f"crt_{k} = {crt[k]}" for k in CRT_KEYS if k in crt]
+    if "style" not in crt:
+        known.insert(0, "style not in the log")
+    missing = [f"crt_{k}" for k in CRT_KEYS if k not in crt and k != "style"] if crt else []
+    return ((f"boot {boot['n']} (log line {boot['line']})" if boot["n"] else "boot not in the log") + ", CRT: " + ", ".join(known) +
+            (f"; not in the log: {', '.join(missing)}" if missing else ""))
+
+
+def boots_of(windows):
+    """the windows' boots, in the log's order. One in which a CRT setting was logged after a window counts as two"""
+    out = []
+    for w in windows:
+        if not any(b is w["boot"] for b in out):
+            out.append(w["boot"])
+    return out
 
 
 def clock_order(clock):
@@ -219,7 +246,8 @@ def passes_avg(rows):
     out = {k: sum((r[k] or (0.0,))[0] * r["n"] for r in rows) / n if any(r[k] for r in rows) else None for k in PASSES}
     out["max"] = {k: max((r[k][1] for r in rows if r[k]), default=None) for k in PASSES}
     out["n"], out["sum"] = n, sum(r["sum"] * r["n"] for r in rows) / n
-    out["prims"] = sum((r["prims"] or 0) * r["frames"] for r in rows) / max(sum(r["frames"] for r in rows), 1)
+    drawn = sum(r["frames"] for r in rows)
+    out["prims"] = sum((r["prims"] or 0) * r["frames"] for r in rows) / drawn if drawn else None
     return out
 
 
@@ -262,8 +290,9 @@ def refresh_text(rows):
             (f"; gpu late {sum(late)}" if late else ""))
 
 
-def add_mode_line(g, m, frames, window):
-    g["windows"] += 1
+def add_mode_line(g, m, frames, window, late=False):
+    """late: the line has no frame, only what came late from frames of a window before"""
+    g["windows"] += not late
     g["frames"] += frames
     g["undrawn"] += int(m.group("undrawn"))
     for key in TIMED:
@@ -380,12 +409,20 @@ def analyse(lines, start=None, end=None):
     bclk_lines, bclk_battles, bclk_visits = [], [], []
     hitches, hitches_lost = [], 0
     scenes = []   # FF7_SCENE_FORMAT's windows: mode, format, window, frames, gpu, the passes
-    windows = []  # each window's apm tags and GPU clock (window_clocks); its mode lines come first, its sys line last
+    windows = []  # each window's boot, apm tags, modes and GPU clock (window_clocks); its mode lines come first, its sys line last
+    boot = {"n": 0, "line": 0, "crt": {}}   # the boot a line belongs to; a new one at each boot line and each CRT setting
+    latest = {}   # mode, format -> the groups its latest line with a frame went to
     lines_of = None   # the modes and formats of the window whose sys line is still to come
     pace = []     # FF7_PACE's windows: mode, turn, the refreshes
     native = []   # FF7_FIELD_NATIVE=alt's windows: mode, turn, frames, work, the field split
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
-    for line in lines:
+    for number, line in enumerate(lines, 1):
+        m = CRT_RE.search(line)   # these two before --from too: the settings stay in force
+        if m:
+            boot = dict(boot, crt=dict(boot["crt"], **{m.group(1): m.group(2)}))
+        elif BOOT_LINE in line:
+            boot = dict(boot, n=boot["n"] + 1, line=number)
+            lines_of = None   # the last window had no sys line
         if not started:
             if not re.search(start, line):
                 continue
@@ -395,24 +432,32 @@ def analyse(lines, start=None, end=None):
         m = MODE_RE.search(line)
         if m:
             mode, frames = int(m.group("mode")), int(m.group("n"))
-            apm, fin = m.group("apm") or "-", m.group("fin")
-            groups = [modes.setdefault(mode, {}).setdefault(tag_key(apm, fin, m.group("scene")), new_group()),
-                      by_apm.setdefault(mode, {}).setdefault(apm, new_group()),
-                      by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
+            apm, fin, scene = m.group("apm") or "-", m.group("fin"), m.group("scene")
+            # n 0 with a format or passes: what came late from the turn or the mode before. Its frames had their tags on a line before this one
+            late = not frames and bool(scene or m.group("p_n"))
+            groups = latest.get((mode, scene)) if late else None
+            if not groups:
+                groups = [modes.setdefault(mode, {}).setdefault(tag_key(apm, fin, scene), new_group())]
+                if not late:
+                    groups += [by_apm.setdefault(mode, {}).setdefault(apm, new_group()), by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
+            if frames:
+                latest[(mode, scene)] = groups
             current[mode] = groups
-            if lines_of is None or (mode, m.group("scene")) in lines_of:   # the next window's (the last one had no sys line, when lines_of is set)
+            if lines_of is None or (mode, scene) in lines_of:   # the next window's (the last one had no sys line, when lines_of is set)
                 lines_of = set()
-                windows.append({"tags": set(), "read": None, "clock": None})
-            lines_of.add((mode, m.group("scene")))
-            windows[-1]["tags"].add(apm)
-            if m.group("scene"):
-                scenes.append((mode, m.group("scene"), windows[-1], frames, (stat(m.group("gpu")) or (None,))[0], passes_row(m, frames, windows[-1])))
+                windows.append({"at": len(windows), "boot": boot, "tags": set(), "modes": set(), "read": None, "clock": None})
+            lines_of.add((mode, scene))
+            if frames:   # tags are taken at a frame: a line without one has none, which is no change of the clock
+                windows[-1]["tags"].add(apm)
+                windows[-1]["modes"].add(mode)
+            if scene:
+                scenes.append((mode, scene, windows[-1], frames, (stat(m.group("gpu")) or (None,))[0], passes_row(m, frames, windows[-1])))
             if m.group("pace"):
                 pace.append((mode, m.group("pace"), refresh_row(m)))
             if m.group("nat"):
                 native.append((mode, m.group("nat"), frames, (stat(m.group("work")) or (0.0,))[0], field_row(m, frames)))
             for g in groups:
-                add_mode_line(g, m, frames, windows[-1])
+                add_mode_line(g, m, frames, windows[-1], late)
             continue
         m = HITCH_RE.search(line)
         if m:
@@ -606,46 +651,129 @@ def pace_turns(rows):
 
 
 def passes_text(g):
-    """FF7_GPU_PASSES: the GPU's time in each pass, a frame; a line per clock, as the same work takes longer at a slower one"""
+    """FF7_GPU_PASSES: the GPU's time in each pass, a frame; apart by boot, as each can have another CRT look, and a line per clock, as the same
+    work takes longer at a slower one"""
     out = []
-    for clock in sorted({r["window"]["clock"] for r in g["passes"]}, key=clock_order):
-        a = passes_avg([r for r in g["passes"] if r["window"]["clock"] == clock])
-        head = ", GPU clock changed, not to be compared" if clock == CHANGED else f" at {clock} MHz" if clock else ", GPU clock not known"
-        cells = " ".join(f"{k} -" if a[k] is None else f"{k} {a[k]:.2f}/{a['max'][k]:.2f}" for k in PASSES)
-        out.append(f"  passes{head}, {a['n']} frames, real ms avg/max: {cells} sum {a['sum']:.2f}, prims {a['prims']:.0f}")
+    for boot in boots_of(r["window"] for r in g["passes"]):
+        rows = [r for r in g["passes"] if r["window"]["boot"] is boot]
+        out.append(f"  GPU passes, {boot_text(boot)}")
+        for clock in sorted({r["window"]["clock"] for r in rows}, key=clock_order):
+            a = passes_avg([r for r in rows if r["window"]["clock"] == clock])
+            head = ", GPU clock changed, not to be compared" if clock == CHANGED else f" at {clock} MHz" if clock else ", GPU clock not known"
+            cells = " ".join(f"{k} -" if a[k] is None else f"{k} {a[k]:.2f}/{a['max'][k]:.2f}" for k in PASSES)
+            out.append(f"    passes{head}, {a['n']} frames, real ms avg/max: {cells} sum {a['sum']:.2f}, prims {fmt(a['prims'], 0)}")
     return out
 
 
+def gpu_avg(rows):
+    """the format rows' gpu column, by the frames drawn, or None"""
+    timed = [r for r in rows if r[4] is not None and r[3]]
+    return sum(r[4] * r[3] for r in timed) / sum(r[3] for r in timed) if timed else None
+
+
+def format_turns(rows):
+    """one mode's format rows of one boot and clock as unbroken stretches, each a list of turns (format, its rows). A window that is missing (the
+    mode was left, or the clock changed) ends a stretch, and one that held another mode too is left out: only what follows directly on something
+    is like it but for the format"""
+    out, last = [], None
+    for r in rows:
+        at = r[2]["at"]
+        if not r[3] or len(r[2]["modes"]) > 1:
+            continue
+        if last is None or at > last + 1:
+            out.append([])
+        last = at
+        if not out[-1] or out[-1][-1][0] != r[1]:
+            out[-1].append((r[1], []))
+        out[-1][-1][1].append(r)
+    return out
+
+
+def turns_difference(stretches, value):
+    """(pairs, mean, standard error) of FORMATS[1] minus FORMATS[0] over all pairs of neighbouring turns; value: a turn's rows to its number, or
+    None. Every pair, not every second one: a picture that gets dearer all the time then adds to one difference what it takes from the next.
+    So a turn between two others is in two pairs, and the mean scatters more than pairs/variance says. For turns that scatter alone, with s2
+    the differences' variance, n pairs and m times two pairs with a turn in common: s2 (n + m) / n^2 / (1 - m / (n (n - 1)))"""
+    diffs, shared = [], 0
+    for turns in stretches:
+        values = [(name, value(rows)) for name, rows in turns]
+        before = False
+        for (name, v), (_, w) in zip(values, values[1:]):
+            pair = v is not None and w is not None
+            if pair:
+                diffs.append(w - v if name == FORMATS[0] else v - w)
+                shared += before
+            before = pair
+    n = len(diffs)
+    if n < 2:
+        return n, diffs[0] if diffs else None, None
+    return n, sum(diffs) / n, math.sqrt(statistics.variance(diffs) * (n + shared) / n ** 2 / (1 - shared / (n * (n - 1))))
+
+
+def pass_avg(k):
+    """a turn's rows to the pass's average (0: no frame had it), or None when nothing was measured"""
+    def value(rows):
+        a = passes_avg([r[5] for r in rows if r[5]])
+        return None if a is None else a[k] or 0.0
+    return value
+
+
+def format_difference(rows):
+    """what the format does, from one mode's rows of one boot and steady clock"""
+    stretches = format_turns(rows)
+    numbers = []
+    seen = [r[5] for r in rows if r[5]]
+    for k in ("sum",) + PASSES:
+        if any(r[k] is not None for r in seen):   # a pass no frame had: nothing to say
+            numbers.append((k, 0.01, pass_avg(k)))
+    numbers.append(("gpu", 0.1, gpu_avg))   # the last digit the log has
+    found = [(name, digit, *turns_difference(stretches, value)) for name, digit, value in numbers]
+    pairs = max(f[2] for f in found)
+    count = ", ".join(f"{sum(t[0] == name for s in stretches for t in s)} {name}" for name in FORMATS)
+    cells = []
+    for name, digit, n, mean, error in found:
+        if not n:
+            continue
+        # a difference the log's rounding can make is none either
+        open_ = pairs >= PAIRS_MIN and (n < PAIRS_MIN or abs(mean) < 2 * error or abs(mean) <= digit * 1.001)
+        cells.append(f"{name} {mean + 0.0:.2f} +- {fmt(error, 2)}" + (" (not resolved)" if open_ else ""))
+    return (f"{FORMATS[1]} minus {FORMATS[0]} over {pairs} pair{'' if pairs == 1 else 's'} of neighbouring turns ({count})" +
+            (f", not resolved (fewer than {PAIRS_MIN} pairs)" if pairs < PAIRS_MIN else "") +
+            (", mean +- standard error: " + ", ".join(cells) if cells else ""))
+
+
 def scene_formats(rows):
-    """FF7_SCENE_FORMAT=alt: the two formats side by side per mode and GPU clock; the line of a window names one, so none has both"""
-    names = ("rgba16", "rgb10a2")
+    """FF7_SCENE_FORMAT=alt: the two formats side by side per boot, mode and GPU clock; the line of a window names one, so none has both. The
+    averages alone do not show what a format does: the picture is another one in each turn. Under them the difference between neighbours"""
     if len({r[1] for r in rows if r[3]}) < 2:
         return []
-    out = ["scene formats in turns (FF7_SCENE_FORMAT), to compare at one GPU clock only: mode clock format windows frames | gpu avg | "
-           "passes avg, real ms: " + " ".join(PASSES) + " sum | prims"]
-    apart = []
-    for mode in sorted({r[0] for r in rows}):
-        of_mode = [r for r in rows if r[0] == mode and r[3]]
-        fits = False
-        for clock in sorted({r[2]["clock"] for r in of_mode}, key=clock_order):
-            here = [r for r in of_mode if r[2]["clock"] == clock]
-            fits = fits or (clock_order(clock)[0] == 0 and len({r[1] for r in here}) == 2)
-            for name in names:
-                ws = [r for r in here if r[1] == name]
-                if not ws:
-                    continue
-                a = passes_avg([r[5] for r in ws if r[5]])
-                cells = " ".join(fmt(a[k], 2) for k in PASSES + ("sum",)) + f" | {a['prims']:.0f}" if a else "- | -"
-                timed = [r for r in ws if r[4] is not None]
-                gpu = sum(r[4] * r[3] for r in timed) / sum(r[3] for r in timed) if timed else None
-                out.append(f"  {mode} {clock or '-'} {name} {len(ws)} {sum(r[3] for r in ws)} | {fmt(gpu)} | {cells}")
-        if not fits and len({r[1] for r in of_mode}) == 2:
-            apart.append(f"  mode {mode}: the two formats never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)")
+    out = ["scene formats in turns (FF7_SCENE_FORMAT), to compare in one boot at one GPU clock only: mode clock format windows frames | gpu avg "
+           "(times 1.63: real ms) | passes avg, real ms: " + " ".join(PASSES) + " sum | prims"]
+    for boot in boots_of(r[2] for r in rows):
+        out.append("  " + boot_text(boot))
+        of_boot = [r for r in rows if r[2]["boot"] is boot and (r[3] or r[5])]
+        for mode in sorted({r[0] for r in of_boot}):
+            of_mode = [r for r in of_boot if r[0] == mode]
+            fits = False
+            for clock in sorted({r[2]["clock"] for r in of_mode}, key=clock_order):
+                here = [r for r in of_mode if r[2]["clock"] == clock]
+                for name in FORMATS:
+                    ws = [r for r in here if r[1] == name]
+                    if not ws:
+                        continue
+                    a = passes_avg([r[5] for r in ws if r[5]])
+                    cells = " ".join(fmt(a[k], 2) for k in PASSES + ("sum",)) + f" | {fmt(a['prims'], 0)}" if a else "- | -"
+                    out.append(f"  {mode} {clock or '-'} {name} {sum(1 for r in ws if r[3])} {sum(r[3] for r in ws)} | {fmt(gpu_avg(ws))} | {cells}")
+                if clock_order(clock)[0] == 0 and len({r[1] for r in here if r[3]}) == 2:
+                    fits = True
+                    out.append(f"  {mode} {clock} {format_difference(here)}")
+            if not fits and len({r[1] for r in of_mode if r[3]}) == 2:
+                out.append(f"  mode {mode}: the two formats never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)")
     if any(r[2]["clock"] == CHANGED for r in rows):
         out.append("  changed: the GPU's clock changed in the window, or its reading does not fit the window: not to be compared")
     if any(r[2]["clock"] is None for r in rows):
         out.append("  -: the GPU's clock is not in the log: not to be compared")
-    return out + apart
+    return out
 
 
 def lit_sets(g):
@@ -876,6 +1004,9 @@ def report(r):
     timer = [g for g in r["gpu"] if not g.startswith("nx: perf: gpu timer rate")]
     out.extend(timer[:1])
     out.extend(g for g in r["gpu"] if g.startswith("nx: perf: gpu timer rate"))
+    apart = [p["window"] for tags in r["modes"].values() for g in tags.values() for p in g["passes"]] + [s[2] for s in r.get("scenes", [])]
+    if len(boots_of(apart)) > 1:
+        out.append("GPU passes and scene formats are kept apart by boot; every other number is over all the boots of the log")
     for mode in sorted(r["modes"]):
         for tag in sorted(r["modes"][mode]):
             out.extend(group_lines(mode, tag, r["modes"][mode][tag]))

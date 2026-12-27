@@ -10,7 +10,8 @@ it makes, for every combination of style, curvature, vignette, Sharpen and HDR, 
  - texture reads a pixel, counted by the shader itself: six for a styled filter, never more than before.
 Wrong shaders must fail: the same run with one thing changed.
 
-The consoles' shaders (SPIR-V, OpenGL ES 3.1) come from the same source: each must compile.
+The consoles' shaders (SPIR-V, OpenGL ES 3.1) come from the same source: each must compile, and the OpenGL ES ones, which are text,
+must read the styled filters' six cells at level 0.
 To see the pictures: FF7_POST_PICTURES=<folder> pytest -s tests/nx/test_post_shader.py. A change of the look on purpose
 goes into tests/nx/data/post_before too.
 
@@ -131,4 +132,7 @@ def test_a_wrong_shader_fails(drawer, include, tmp_path, old, new, says):
 @pytest.mark.parametrize("api", [("android", "spirv"), ("android", "310_es")], ids=["vulkan", "gles"])
 def test_the_consoles_shaders_compile(include, tmp_path, api):
     for name in SHADERS.values():
-        assert shaderc(MISC / name, tmp_path / "out", include, "--platform", api[0], "--profile", api[1])[:3] == b"FSH"
+        blob = shaderc(MISC / name, tmp_path / "out", include, "--platform", api[0], "--profile", api[1])
+        assert blob[:3] == b"FSH"
+        if api[1] == "310_es":   # GLSL as text: the styled filters' six reads, and they alone, name their level (0: no anisotropic filtering)
+            assert len(re.findall(rb"\btextureLod\s*\(", blob)) == 6, name
