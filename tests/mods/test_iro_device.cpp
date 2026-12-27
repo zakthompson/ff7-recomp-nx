@@ -5,9 +5,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -22,6 +24,17 @@ static std::atomic<int> g_fail, g_pass;
 constexpr size_t KB = 1024, MB = 1024 * KB;
 constexpr int64_t kMtime = 1700000001;
 static std::string g_dir;
+
+// ---- no memory for operator new, on this thread, while it is set
+static thread_local bool g_no_new;
+void *operator new(size_t n, const std::nothrow_t &) noexcept { return g_no_new ? nullptr : std::malloc(n ? n : 1); }
+void *operator new(size_t n) {
+    void *p = operator new(n, std::nothrow);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, size_t) noexcept { std::free(p); }
 
 // ---- archives
 struct Item { std::string name; uint32_t flags; std::string data; uint64_t offset = 0; };
@@ -317,7 +330,8 @@ static void test_requests() {
         iro_file_seek(f, 1 * MB, SEEK_SET, &err);
         CHECK(iro_file_read(f, buf.data(), 1 * MB, &err) == -1 && err == EIO);
         g_err = ENOMEM;
-        CHECK(iro_file_read(f, buf.data(), 1000, &err) == -1);
+        err = 0;
+        CHECK(iro_file_read(f, buf.data(), 1000, &err) == -1 && err == ENOMEM);
         g_err = 0;
         CHECK(iro_file_seek(f, 0, SEEK_CUR, &err) == (int64_t)MB);   // a failed read leaves the place
         CHECK(iro_file_read(f, buf.data(), 1000, &err) == 1000 && !std::memcmp(buf.data(), big.data() + MB, 1000));
@@ -387,6 +401,22 @@ static void test_long_names() {
     iro_device_clear();
 }
 
+// the device is called from C (newlib): no memory is an errno, never an exception
+static void test_no_memory() {
+    const std::string path = "iro:/mod.iro/battle/Scene One.bin";
+    struct stat st;
+    int e_open = 0, e_stat = 0, r_stat = 0;
+    bool opened = false, thrown = false;
+    g_no_new = true;
+    try {
+        opened = iro_file_open(path.c_str(), O_RDONLY, &e_open) != nullptr;
+        r_stat = iro_path_stat(path.c_str(), &st, &e_stat);
+    } catch (const std::bad_alloc &) { thrown = true; }
+    g_no_new = false;
+    CHECK(!thrown && !opened && e_open == ENOMEM && r_stat == -1 && e_stat == ENOMEM);
+    CHECK(open_err(path) == 0 && stat_err(path) == 0);   // and it goes on
+}
+
 static void test_clear(const std::string &path) {
     IroFile *small = open_ok("iro:/mod.iro/battle/Scene One.bin"), *big = open_ok("iro:/mod.iro/movies/big.bin");
     if (!small || !big) return;
@@ -452,6 +482,42 @@ static void test_threads(const std::string &path) {
     for (std::thread &t : ts) t.join();
     ts.clear();
 
+    // one open file used by several threads (a raw descriptor): each byte is read once, by one of them, and none comes
+    // from outside the entry; which thread gets which is not said
+    for (const char *name : { "exact.bin", "movies\\big.bin" }) {
+        const std::string &want = data_of(name);
+        IroFile *f = open_ok(iro_device_path("mod.iro", name));
+        if (!f) return;
+        std::atomic<uint64_t> total{0}, sum{0};
+        for (unsigned t = 0; t < 4; t++) ts.emplace_back([&, t] {
+            std::string buf(300 * KB, 0);
+            int err = 0;
+            for (;;) {
+                const ssize_t n = iro_file_read(f, buf.data(), t ? 4099 : buf.size(), &err);
+                if (n <= 0) { CHECK(n == 0); return; }
+                total += (uint64_t)n;
+                for (ssize_t i = 0; i < n; i++) sum += (uint8_t)buf[(size_t)i];
+            }
+        });
+        for (std::thread &t : ts) t.join();
+        ts.clear();
+        uint64_t s = 0;
+        for (char c : want) s += (uint8_t)c;
+        CHECK(total == want.size() && sum == s);
+        // and with seeks between them: any place, but no crash and no error
+        for (unsigned t = 0; t < 4; t++) ts.emplace_back([&, t] {
+            std::string buf(300 * KB, 0);
+            int err = 0;
+            for (unsigned i = 0; i < 200; i++) {
+                CHECK(iro_file_seek(f, (int64_t)((i * 7919u + t * 104729u) % want.size()), SEEK_SET, &err) >= 0);
+                CHECK(iro_file_read(f, buf.data(), i % 16 ? 1000 : buf.size(), &err) >= 0);
+            }
+        });
+        for (std::thread &t : ts) t.join();
+        ts.clear();
+        iro_file_close(f);
+    }
+
     iro_device_test(true, meet);
     for (int t = 0; t < 2; t++) ts.emplace_back([] {
         IroFile *f = open_ok("iro:/mod.iro/battle/Scene One.bin");
@@ -483,6 +549,7 @@ int main(int argc, char **argv) {
         test_cut();   // it clears
         test_long_names();
         CHECK(add("mod.iro", path));
+        test_no_memory();
         test_clear(path);
     }
     test_threads(path);

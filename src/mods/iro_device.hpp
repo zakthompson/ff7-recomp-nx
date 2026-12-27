@@ -39,12 +39,12 @@ struct IroDeviceStats { uint64_t opens = 0, reads = 0, bytes = 0, ns = 0; };
 IroDeviceStats iro_device_stats();
 
 #if !defined(_WIN32)
-// The device's operations; its newlib table only wraps them (*err is an errno value, set only on a failure). As with
-// any file, two threads may not use one IroFile at once (stdio locks its FILE); two IroFiles of one archive, or of one
-// entry, are independent, and no lock is held during a read of the card.
+// The device's operations; its newlib table only wraps them (*err is an errno value, set only on a failure). Two
+// threads that use one IroFile at once wait for each other (each call is whole; which goes first is not said); two
+// IroFiles of one archive, or of one entry, are independent: neither waits for the other's read of the card.
 struct IroFile;
 IroFile *iro_file_open(const char *path, int flags, int *err);          // null: EROFS, ENOENT, ENAMETOOLONG, ENOMEM
-ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err);       // 0 at the end; -1: EIO
+ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err);       // 0 at the end; -1: EIO, ENOMEM
 int64_t iro_file_seek(IroFile *f, int64_t off, int whence, int *err);   // the new position; -1: EINVAL, EOVERFLOW
 void iro_file_stat(const IroFile *f, struct stat *st);
 void iro_file_close(IroFile *f);

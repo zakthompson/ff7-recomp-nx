@@ -152,8 +152,8 @@ std::shared_ptr<const Archive> archive(const std::string &folder_key) {
     return nullptr;
 }
 
-// path's archive and entry: 0, or why not
-int look_up(const char *path, std::shared_ptr<const Archive> *a, Where *w) {
+// path's archive and entry: 0, or why not (ENOMEM too: C code calls this through newlib, no exception may leave it)
+int look_up(const char *path, std::shared_ptr<const Archive> *a, Where *w) try {
     const size_t n = strnlen(path, kIroPathMax);
     if (n >= kIroPathMax) return ENAMETOOLONG;
     if (std::strncmp(path, kPrefix, kPrefixLen) != 0) return ENOENT;
@@ -166,6 +166,8 @@ int look_up(const char *path, std::shared_ptr<const Archive> *a, Where *w) {
     if (it == (*a)->files.end()) return ENOENT;
     *w = it->second;
     return 0;
+} catch (const std::bad_alloc &) {
+    return ENOMEM;
 }
 
 void fill_stat(struct stat *st, const Archive &a, const Where &w) {
@@ -183,6 +185,9 @@ void fill_stat(struct stat *st, const Archive &a, const Where &w) {
 struct IroFile {
     std::shared_ptr<const Archive> a;   // keeps the archive open past an iro_device_clear
     Where w{};
+    // This file's reads and seeks one at a time, a card request included: threads may share a raw descriptor, which no
+    // FILE lock covers. Never held for another file's.
+    std::mutex lock;
     int64_t pos = 0;
     // [mem_at, mem_at + mem_n) of the entry: all of an entry up to kWhole, else the last piece read
     uint8_t *mem = nullptr;
@@ -218,6 +223,7 @@ IroFile *iro_file_open(const char *path, int flags, int *err) {
 }
 
 ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err) {
+    std::lock_guard<std::mutex> lk(f->lock);
     const uint64_t len = f->w.length;
     n = (uint64_t)f->pos >= len ? 0 : (size_t)std::min<uint64_t>(n, len - (uint64_t)f->pos);
     uint8_t *out = static_cast<uint8_t *>(buf);
@@ -255,6 +261,7 @@ ssize_t iro_file_read(IroFile *f, void *buf, size_t n, int *err) {
 }
 
 int64_t iro_file_seek(IroFile *f, int64_t off, int whence, int *err) {
+    std::lock_guard<std::mutex> lk(f->lock);
     int64_t to = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f->pos : whence == SEEK_END ? (int64_t)f->w.length : -1;
     if (to < 0) { *err = EINVAL; return -1; }
     if (__builtin_add_overflow(to, off, &to)) { *err = EOVERFLOW; return -1; }
