@@ -11,4 +11,5 @@ New:
 
 Good to know:
 - The first time you press Play after this update, the old unpacked copies are removed. This happens once and can take a while. Press B to skip it: the game starts, and the rest is removed the next time you press Play.
+- If you go back to 0.2.1, it unpacks your mods again, which can take a while.
 - Save states made with 0.2.1 do not load in 0.2.2; make them again. Normal saves are not affected.
