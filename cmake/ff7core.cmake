@@ -131,6 +131,7 @@ add_library(ff7_core STATIC
   # 7th Heaven mod overlay (IRO archives, mod.xml, the profile; src/mods/mods.h)
   "${MODS}/lzs.c"
   "${MODS}/iro.cpp"
+  "${MODS}/iro_device.cpp"
   "${MODS}/modinfo.cpp"
   "${MODS}/mods.cpp"
   "${MODS}/runtimevar.cpp"

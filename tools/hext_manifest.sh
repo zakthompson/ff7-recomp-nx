@@ -22,7 +22,7 @@ if [ ! -x "$OUT/hext_manifest.exe" ] || [ -n "$(find "$ROOT/src/mods" "$ROOT/src
   (cd "$OUT" && "$CC" -c -O1 -I"$ROOT/src/mods" -I"$ROOT/external/deps/lzma" "$ROOT/src/mods/lzs.c" "$ROOT/src/host/ff7_trail.c" "$ROOT/external/deps/lzma/LzmaDec.c" \
      "$ROOT/src/hle/ff7_path_index.c" && \
    "$CXX" -std=c++20 -O1 -D_CRT_SECURE_NO_WARNINGS -I"$ROOT/src/mods" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" \
-     "$ROOT/tools/hext_manifest.cpp" "$ROOT/src/mods/hext.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/modinfo.cpp" \
+     "$ROOT/tools/hext_manifest.cpp" "$ROOT/src/mods/hext.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/iro_device.cpp" "$ROOT/src/mods/modinfo.cpp" \
      "$ROOT/src/mods/mods.cpp" "$ROOT/src/mods/runtimevar.cpp" "$ROOT/external/deps/pugixml/src/pugixml.cpp" lzs.o ff7_trail.o LzmaDec.o ff7_path_index.o -o hext_manifest.exe)
 fi
 args=()

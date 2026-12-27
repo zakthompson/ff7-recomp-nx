@@ -22,9 +22,21 @@ cd "$OUT"
 "$CC" -c -O1 ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" "$ROOT/src/mods/lzs.c" "$ROOT/src/host/ff7_trail.c" "$ROOT/external/deps/lzma/LzmaDec.c" \
   "$ROOT/src/hle/ff7_path_index.c" ${MEMSRC[@]+"${MEMSRC[@]}"}
 "$CXX" -std=c++20 -O1 -D_CRT_SECURE_NO_WARNINGS ${MEMDEFS[@]+"${MEMDEFS[@]}"} -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/deps/lzma" -I"$ROOT/external/deps/pugixml/src" \
-  "$ROOT/tests/mods/test_mods.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/modinfo.cpp" "$ROOT/src/mods/mods.cpp" "$ROOT/src/mods/runtimevar.cpp" "$ROOT/src/mods/hext.cpp" \
+  "$ROOT/tests/mods/test_mods.cpp" "$ROOT/src/mods/iro.cpp" "$ROOT/src/mods/iro_device.cpp" "$ROOT/src/mods/modinfo.cpp" "$ROOT/src/mods/mods.cpp" "$ROOT/src/mods/runtimevar.cpp" \
+  "$ROOT/src/mods/hext.cpp" \
   "$ROOT/external/deps/pugixml/src/pugixml.cpp" *.o -o test_mods.exe
 ./test_mods.exe data 2>/dev/null
+if [ "$FLAT_DEFAULT" = OFF ]; then
+  # the device that serves stored entries from the .iro (iro_device.cpp; not on Windows), on archives the test writes: under
+  # ASan and UBSan, then its threads under TSan
+  DEV=(-std=c++20 -O1 -g -Wall -Werror -I"$ROOT/src/mods" -I"$ROOT/external/deps/lzma" "$ROOT/tests/mods/test_iro_device.cpp"
+       "$ROOT/src/mods/iro_device.cpp" "$ROOT/src/mods/iro.cpp" lzs.o ff7_trail.o LzmaDec.o)
+  mkdir device
+  "$CXX" -fsanitize=address,undefined "${DEV[@]}" -lpthread -o test_iro_device.exe
+  ./test_iro_device.exe device
+  "$CXX" -fsanitize=thread "${DEV[@]}" -lpthread -o test_iro_device_tsan.exe
+  ./test_iro_device_tsan.exe device threads
+fi
 if [ "$FLAT" != ON ]; then
   # ff7_hext.cpp finds the mods folder beside the game folder with ff7_paths_parent (src/hle/ff7_paths.c)
   "$CC" -c -O1 -I"$ROOT/src/mods" -I"$RT" -I"$ROOT/external/pcrecomp/runtime/win32hle" "$ROOT/src/hle/ff7_paths.c" -o ff7_paths.o

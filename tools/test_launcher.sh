@@ -79,7 +79,7 @@ fi
 # src/mods (the game's profile reader), once, as tools/test_mods.sh builds it (base guest memory: POSIX mmap): third-party
 # to this harness, so no -Werror and no sanitizers. Rebuilt when a source is newer.
 RT="$ROOT/external/pcrecomp/runtime/recomp32"
-MODSRCS=("$ROOT"/src/mods/{iro,modinfo,mods,runtimevar,hext}.cpp)
+MODSRCS=("$ROOT"/src/mods/{iro,iro_device,modinfo,mods,runtimevar,hext}.cpp)
 MODC=("$ROOT/src/mods/lzs.c" "$ROOT/external/deps/lzma/LzmaDec.c" "$RT/guest_mem.c" "$RT/guest_mem_posix.c" "$ROOT/src/hle/ff7_paths.c"
       "$ROOT/src/hle/ff7_path_index.c" "$ROOT/src/host/ff7_trail.c")
 if [ ! -f "$O/obj/ff7mods.a" ] || [ -n "$(find "$ROOT/src/mods" "$RT" "$ROOT/src/hle/ff7_paths.c" "$ROOT/src/hle/ff7_path_index.c" "$ROOT/src/host/ff7_trail.c" "$ROOT/src/host/ff7_trail.h" -newer "$O/obj/ff7mods.a" \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' \) -print -quit)" ]; then
