@@ -201,9 +201,10 @@ void nx_perf_pass_sent(nx_perf_passes *s, uint32_t frame, int mode, int scene);
  * *done holds it. A result of an older frame than the last one's is ignored; a frame that is not in the ring any more, that lost a
  * result, whose stamps run backwards or that took longer than NX_PERF_PASS_LONG is not counted. */
 int nx_perf_pass_result(nx_perf_passes *s, uint32_t frame, uint32_t view, uint64_t begin, uint64_t end, int lost, nx_perf_pass_sum *done);
-/* A whole frame into its mode's window, and a drawn frame's primitives. The mode's frame line then ends in "| pass shadow <avg>/<max>
- * scene .. menu .. post .. over .. other .. sum <avg> prims <avg>": real ms, averages over all the frames measured (a pass a frame does
- * not have is 0 in it), so that the passes add up to the sum; "-/-": no frame had that pass. */
+/* A whole frame into its mode's window, and a drawn frame's primitives. The mode's frame line then ends in "| pass n <frames
+ * measured> shadow <avg>/<max> scene .. menu .. post .. over .. other .. sum <avg> prims <avg>": real ms, averages over all the frames
+ * measured (a pass a frame does not have is 0 in it), so that the passes add up to the sum; "-/-": no frame had that pass; prims: over
+ * the drawn frames. */
 void nx_perf_pass_add(nx_perf_mode *m, const nx_perf_pass_sum *f);
 void nx_perf_prims(nx_perf_mode *m, uint64_t prims);
 
@@ -215,7 +216,7 @@ int nx_perf_present_bucket(uint64_t us);
  *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| shown ok N repeat N lost N
  *             room A/MIN early A/MIN queue A start A two N gpu late N] [| apm 0xC | apm mixed]
  *             [| finish keep|skip|mixed] [| native on|off|part|none|mixed] [| pace lock|edge|none|mixed]
- *             [| scene rgba16|rgb10a2] [| pass shadow A/X scene A/X menu A/X post A/X over A/X other A/X sum A prims N]
+ *             [| scene rgba16|rgb10a2] [| pass n N shadow A/X scene A/X menu A/X post A/X over A/X other A/X sum A prims N]
  *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)

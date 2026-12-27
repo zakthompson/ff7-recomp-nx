@@ -517,8 +517,8 @@ none set. Measurements: `docs/NX_CONSOLE_QUEUE.md`, Q-S1c-1 to Q-S1c-21.
 | `FF7_PACE` | 1 (Switch 1) | Switch 1. `1`: the frame limiter holds the frames so that the GPU is done with them 6 ms after a refresh of the display ("The frame limiter and the display's refreshes", below; `src/host/ff7_pace.h`, `patches/ffnx/nx-0036`, `patches/bgfx/nx-0011` and `nx-0012`). `0`: where in a refresh that is is left to chance. `alt` (test builds): `LOCK` (as `1`) and `EDGE` (the GPU done right at a refresh, on purpose) in turns of 10 s, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state. Needs catch-up ("Skip frames to keep normal speed"); without it, one line and nothing is held. Ignored on Switch 2, with a line when it is set. The default since Q-S1c-21 (2026-12-23). |
 | `FF7_FREEZE_WATCH` | 1 | Only with `FF7_PERF=1`: the freeze watcher ("The freeze watcher", below). `0`: no watcher thread, so no thread is ever paused and there are no pictures; the timer on the card's calls stays. Anything else is the default, and one line says so. `src/nx/nx_freeze.c`. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
-| `FF7_GPU_PASSES` | 0 | Switch 1, a measuring setting, only with `FF7_PERF=1`. `1`: the GPU's time in each render pass on every window's frame line ("The GPU's time in each pass", below; `patches/bgfx/nx-0013`, `patches/ffnx/nx-0047`). The renderer waits for the GPU between two passes, so frames take a little longer: not a setting to play with. Unset or `0`: no wait, no query, no word in the log. Anything else: `0`, with a line. One line at start-up when it is on; without `FF7_PERF=1`, and on Switch 2, one line says that nothing is measured. |
-| `FF7_SCENE_FORMAT` | unset | Switch 1, a measuring setting: the colour format of the target the scene is drawn into (`src/host/ff7_scene_format.h`, `patches/ffnx/nx-0047`). `rgba16`: 8 bytes a pixel, what an unset one gives too. `rgb10a2`: 4 bytes, 10 bits a colour and 2 of alpha. `alt`: both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay) and in the log at each change. Unset: FFNx's own choice, and nothing in the log. Anything else: as unset, with a line. One line at start-up names the state; on Switch 2 one line says that it does nothing there. Use one `alt` setting at a time: their turns are equally long. |
+| `FF7_GPU_PASSES` | 0 | Switch 1, a measuring setting, only with `FF7_PERF=1`. `1`: the GPU's time in each render pass on every window's frame line ("The GPU's time in each pass", below; `patches/bgfx/nx-0013`, `patches/ffnx/nx-0047`). The renderer waits for the GPU between two passes, so frames take a little longer: not a setting to play with. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): pass times compare only at one GPU clock, and the longer frames can bring the boost by themselves. Unset or `0`: no wait, no query, no word in the log. Anything else: `0`, with a line. One line at start-up when it is on; without `FF7_PERF=1`, and on Switch 2, one line says that nothing is measured. |
+| `FF7_SCENE_FORMAT` | unset | Switch 1, a measuring setting: the colour format of the target the scene is drawn into (`src/host/ff7_scene_format.h`, `patches/ffnx/nx-0047`). `rgba16`: 8 bytes a pixel, what an unset one gives too. `rgb10a2`: 4 bytes, 10 bits a colour and 2 of alpha. `alt`: both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay) and in the log at each change. Unset: FFNx's own choice, and nothing in the log. Anything else: as unset, with a line. One line at start-up names the state; on Switch 2 one line says that it does nothing there. Use one `alt` setting at a time: their turns are equally long. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): the slower format is late more often, so with the default it gets the faster clock more often. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -909,10 +909,19 @@ lifted (the `... is not native` lines say which; the label on the screen says th
 lifted windows side by side; those with `none` are counted and left out, since they would compare lifted code with lifted code.
 
 The GPU's time in each pass (`FF7_GPU_PASSES=1` with `FF7_PERF=1`, Switch 1). Every mode's frame line ends in
-`| pass shadow <avg>/<max> scene .. menu .. post .. over .. other .. sum <avg> prims <avg>`, times in real ms:
+`| pass n <frames measured> shadow <avg>/<max> scene .. menu .. post .. over .. other .. sum <avg> prims <avg>`, times in real ms:
 - `shadow`: the shadow map. `scene`: what the game draws. `menu`: the same after a battle has cleared the depth for its windows. `post`: the pass that
   puts the scene on the screen, a CRT look included. `over`: the overlay (the quick menu, the label of an `alt` setting). `other`: the copies of a
-  capture (the battle's swirl), a supersampled picture made smaller.
+  capture (the battle's swirl), a supersampled picture made smaller, and the clear of a frame that was not drawn (the catch-up), which goes to the
+  GPU with the next drawn one.
+- **Only at one GPU clock.** The same pass takes a sixth less time at 460.8 MHz than at 384 (8 ms become 6.7), more than what is looked for.
+  Handheld, `FF7_BATTLE_CLOCK` unset or `2` boosts a battle to 460.8 MHz while frames run late, and back after 5 s without a late one: the waits of this
+  setting can bring that about, and a boost can last into the next turn of an `alt` setting. So measure with `FF7_BATTLE_CLOCK=1`: battles at 384 MHz
+  throughout (`0`: throughout at stock, 307.2). It does not hold the lit world map's clock: that is `FF7_MAP_CLOCK=1`, 384 MHz too. Fields and
+  menus are at stock with either, and docked nothing is changed. Leave `FF7_PERF_APM_ALT` unset, which changes the clock from battle to battle.
+- `perf_report.py` keeps the clocks apart: the passes and the formats have a line per clock (the sys line's), and the windows in which it changed one
+  of their own, `changed`, which is not to be compared. It knows them by the `apm` tags of the window's modes (`mixed`, or two different ones: also a
+  battle's first and last window, part of which is the field) and by a sys line that does not fit the tag: its clock is one reading, up to 5 s old.
 - The averages are over all the frames measured, and a frame without a pass counts as 0 in it, so the passes add up to `sum`; the longest is a
   single frame's. `-/-`: no frame had that pass. All `-/-` and `sum -`: no result came (no timer queries, or no memory barrier in the driver).
   `prims`: the primitives bgfx drew, all passes together, copies of instanced draws included.
@@ -928,10 +937,12 @@ The GPU's time in each pass (`FF7_GPU_PASSES=1` with `FF7_PERF=1`, Switch 1). Ev
 - A wait costs what the GPU could have done in parallel, so `sum` is more than a frame takes in play, and the GPU's end, which `FF7_PACE` holds the
   frames by, comes later. Compare such runs with each other, not with runs without it. No other `shown` or `gpu` numbers should be taken from them.
 - With antialiasing on, a target's resolve falls into the pass after it.
+- `post` may hold a wait for a display buffer: the screen's own buffer is bound between the end of the scene and the start of `post`. Not confirmed.
+- The quick menu's held frames count too, and have only `post` and `over`: an open menu lowers the average of `scene`. Leave it closed while measuring.
 
 The scene target's format (`FF7_SCENE_FORMAT`). The frame lines then have `| scene rgba16` or `| scene rgb10a2`, before `pass`, and with `alt` a mode's
-windows are kept apart by it: a window in which the turn changed has two lines for the mode. `perf_report.py` sets the two side by side ("scene formats
-in turns"). It works without `FF7_GPU_PASSES` too, by the `gpu` column and `shown`. With `alt` the target changes at the first clear of
+windows are kept apart by it: a window in which the turn changed has two lines for the mode. `perf_report.py` sets the two side by side, per GPU clock
+("scene formats in turns"), and says so when they never ran at the same one: `FF7_BATTLE_CLOCK=1` (above) holds it. It works without `FF7_GPU_PASSES` too, by the `gpu` column and `shown`. With `alt` the target changes at the first clear of
 the picture in a frame, before anything is drawn: until then the old one holds the last frame, for the quick menu and for a capture. A
 screen that never clears keeps its target until the next one that does. Both targets are made at the start (4 bytes a pixel more memory
 than unset), on one depth buffer. At a change up to a few frames' `gpu`, `rt`, and `shown` numbers land in the turn that begins; the passes do not. A

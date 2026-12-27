@@ -272,7 +272,7 @@ static void passes(out_t *o, const nx_perf_mode *m)
         { "shadow", NX_PERF_PASS_SHADOW }, { "scene", NX_PERF_PASS_SCENE }, { "menu", NX_PERF_PASS_MENU },
         { "post", NX_PERF_PASS_POST }, { "over", NX_PERF_PASS_OVERLAY }, { "other", NX_PERF_PASS_OTHER } };
     uint64_t sum = 0;
-    outf(o, " | pass");
+    outf(o, " | pass n %" PRIu32, m->pass_n);
     for (size_t i = 0; i < sizeof col / sizeof col[0]; i++) {
         const int r = col[i].role;
         sum += m->pass_ns[r];

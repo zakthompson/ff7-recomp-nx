@@ -294,30 +294,95 @@ def test_pace_turns():
     assert "frame timing in turns" not in "\n".join(mod.report(mod.analyse([rows[0], rows[5]])))
 
 
+PASS_LINE = ("nx: perf: mode {} n {} undrawn 0 | work 8.0/9.0 limit 8.5 bgfx.frame 0.2/0.3 | rt submit 5.2/14.9 flip 0.2/0.4 "
+             "swap 0.2/0.4 finish 0.0/0.0 cmds 0.1/0.3 waitSubmit 11.1 | gpu {}/9.3 | draws 263 | present 296/3/1/0/0{} | finish skip | pace lock{}{}")
+PASS_PART = " | pass n {} shadow {} scene {} menu {} post {} over {} other {} sum {} prims {}"
+SYS_LINE = ("nx: perf: sys 1020/{}/1331 MHz apm conf 0x00020004 handheld | cpu% game 60 render 70 (core 1, by core 2/86/2) main 2 feeder 8 | "
+            "idle% c0 20 c1 30 c2 90 | audio mix 1.0/2.0 ms per 10 ms block, underruns 0")
+SCENE_HEAD = ("scene formats in turns (FF7_SCENE_FORMAT), to compare at one GPU clock only: mode clock format windows frames | gpu avg | "
+              "passes avg, real ms: shadow scene menu post over other sum | prims")
+
+
+def scene_window(fmt, scene_ms, clock, apm="0x00020004", mode=1, gpu=8.0):
+    """a window with one mode's line and its sys line; every pass but the scene's is 1 ms"""
+    one = "1.00/1.00"
+    part = PASS_PART.format(300, one, f"{scene_ms:.2f}/{scene_ms:.2f}", one, one, one, "-/-", f"{scene_ms + 4:.2f}", 40000)
+    return [PASS_LINE.format(mode, 300, gpu, f" | apm {apm}" if apm else "", f" | scene {fmt}", part), SYS_LINE.format(clock)]
+
+
+def scene_table(mod, lines):
+    text = mod.report(mod.analyse(lines))
+    return text[text.index(SCENE_HEAD) + 1:] if SCENE_HEAD in text else text
+
+
 def test_gpu_passes_and_scene_formats():
-    """FF7_GPU_PASSES=1: the passes' averages, weighted by frames; FF7_SCENE_FORMAT=alt: the two formats side by side per mode, passes too"""
+    """FF7_GPU_PASSES=1: the passes' averages, weighted by the frames measured; FF7_SCENE_FORMAT=alt: the two formats side by side per mode, passes too"""
     mod = load()
-    line = ("nx: perf: mode {} n {} undrawn 0 | work 8.0/9.0 limit 8.5 bgfx.frame 0.2/0.3 | rt submit 5.2/14.9 flip 0.2/0.4 "
-            "swap 0.2/0.4 finish 0.0/0.0 cmds 0.1/0.3 waitSubmit 11.1 | gpu {}/9.3 | draws 263 | present 296/3/1/0/0 | finish skip | pace lock{}{}")
-    ps = " | pass shadow {} scene {} menu {} post {} over {} other {} sum {} prims {}"
-    rows = [line.format(1, 300, 8.0, " | scene rgba16", ps.format("1.00/1.20", "6.00/7.00", "0.50/0.60", "4.00/4.10", "0.20/0.30", "-/-", "11.70", 40000)),
-            line.format(1, 100, 9.0, " | scene rgba16", ps.format("1.00/1.40", "8.00/9.00", "0.50/0.60", "4.00/4.20", "0.20/0.30", "0.40/9.00", "14.10", 44000)),
-            line.format(1, 200, 6.0, " | scene rgb10a2", ps.format("1.00/1.20", "4.00/5.00", "0.25/0.30", "3.00/3.10", "0.20/0.30", "-/-", "8.45", 40000)),
-            line.format(3, 50, 2.0, " | scene rgba16", ps.format("-/-", "-/-", "-/-", "-/-", "-/-", "-/-", "-", "-"))]
+    ps, sysl = PASS_PART, SYS_LINE.format(384)
+    apm = " | apm 0x00020004"
+    rows = [PASS_LINE.format(1, 300, 8.0, apm, " | scene rgba16", ps.format(100, "1.00/1.20", "6.00/7.00", "0.50/0.60", "4.00/4.10", "0.20/0.30", "-/-", "11.70", 40000)), sysl,
+            PASS_LINE.format(1, 100, 9.0, apm, " | scene rgba16", ps.format(100, "1.00/1.40", "8.00/9.00", "0.50/0.60", "4.00/4.20", "0.20/0.30", "0.40/9.00", "14.10", 44000)), sysl,
+            PASS_LINE.format(1, 200, 6.0, apm, " | scene rgb10a2", ps.format(200, "1.00/1.20", "4.00/5.00", "0.25/0.30", "3.00/3.10", "0.20/0.30", "-/-", "8.45", 40000)),
+            PASS_LINE.format(3, 50, 2.0, apm, " | scene rgba16", ps.format(0, "-/-", "-/-", "-/-", "-/-", "-/-", "-/-", "-", 900)), sysl]
     text = "\n".join(mod.report(mod.analyse(rows)))
-    head = "scene formats in turns (FF7_SCENE_FORMAT): mode format windows frames | gpu avg | passes avg, real ms: shadow scene menu post over other sum | prims"
-    assert head in text, text
-    # scene (6*300 + 8*100)/400 = 6.5; other: 0 in the first window's frames, 0.4*100/400 = 0.1; sum (11.7*300 + 14.1*100)/400 = 12.3
-    assert "  1 rgba16 2 400 | 8.2 | 1.00 6.50 0.50 4.00 0.20 0.10 12.30 | 41000" in text, text
-    assert "  1 rgb10a2 1 200 | 6.0 | 1.00 4.00 0.25 3.00 0.20 - 8.45 | 40000" in text, text
-    assert "  passes, real ms avg/max: shadow 1.00/1.40 scene 6.50/9.00 menu 0.50/0.60 post 4.00/4.20 over 0.20/0.30 other 0.10/9.00 sum 12.30, prims 41000" in text
-    assert "mode 1 finish skip scene rgba16: 2 windows, 400 frames" in text and "mode 1 finish skip scene rgb10a2: 1 windows, 200 frames" in text
+    assert SCENE_HEAD in text, text
+    # by the frames measured, 100 and 100, not by those drawn, 300 and 100: scene (6 + 8)/2, other (0 + 0.4)/2, sum (11.7 + 14.1)/2;
+    # gpu and prims are of the drawn frames: (8*300 + 9*100)/400, (40000*300 + 44000*100)/400
+    assert "  1 384 rgba16 2 400 | 8.2 | 1.00 7.00 0.50 4.00 0.20 0.20 12.90 | 41000" in text, text
+    assert "  1 384 rgb10a2 1 200 | 6.0 | 1.00 4.00 0.25 3.00 0.20 - 8.45 | 40000" in text, text
+    assert ("  passes at 384 MHz, 200 frames, real ms avg/max: shadow 1.00/1.40 scene 7.00/9.00 menu 0.50/0.60 post 4.00/4.20 over 0.20/0.30 "
+            "other 0.20/9.00 sum 12.90, prims 41000") in text, text
     # the passes alone: no formats' table; neither: nothing of it
-    alone = line.format(1, 300, 8.0, "", ps.format("1.00/1.20", "6.00/7.00", "0.50/0.60", "4.00/4.10", "0.20/0.30", "-/-", "11.70", 40000))
+    alone = PASS_LINE.format(1, 300, 8.0, "", "", ps.format(290, "1.00/1.20", "6.00/7.00", "0.50/0.60", "4.00/4.10", "0.20/0.30", "-/-", "11.70", 40000))
     text = "\n".join(mod.report(mod.analyse([alone])))
-    assert "scene formats" not in text and "mode 1 finish skip: 1 windows" in text and "other - sum 11.70, prims 40000" in text
-    text = "\n".join(mod.report(mod.analyse([line.format(1, 300, 8.0, "", "")])))
+    assert "scene formats" not in text and "mode 1 finish skip: 1 windows" in text
+    assert "  passes, GPU clock not known, 290 frames, real ms avg/max: " in text and "other - sum 11.70, prims 40000" in text
+    text = "\n".join(mod.report(mod.analyse([PASS_LINE.format(1, 300, 8.0, "", "", "")])))
     assert "passes" not in text and "scene" not in text and "mode 1 finish skip: 1 windows" in text
+
+
+def test_scene_formats_are_compared_at_one_gpu_clock():
+    """The battle clock's boost (384 -> 460.8 MHz) makes the same pass a sixth shorter: averages are per clock, and a window in which the clock
+    changed is in none of them"""
+    mod = load()
+    boost = "0x92220008"
+    lines = (scene_window("rgba16", 8, 384) + scene_window("rgba16", 6.7, 460, boost) + scene_window("rgba16", 7.5, 460, "mixed") +
+             scene_window("rgb10a2", 7, 384) + scene_window("rgb10a2", 7.2, 384, "mixed"))
+    table = scene_table(mod, lines)
+    assert [t.split(" | ")[0].strip() for t in table[:5]] == ["1 384 rgba16 1 300", "1 384 rgb10a2 1 300", "1 460 rgba16 1 300",
+                                                             "1 changed rgba16 1 300", "1 changed rgb10a2 1 300"], table
+    assert " | 1.00 8.00 1.00 " in table[0] and " | 1.00 7.00 1.00 " in table[1] and " | 1.00 6.70 1.00 " in table[2]
+    assert table[5] == "  changed: the GPU's clock changed in the window, or its reading does not fit the window: not to be compared"
+    # the modes' own lines too
+    text = "\n".join(mod.report(mod.analyse(lines)))
+    assert "  passes at 384 MHz, 300 frames" in text and "  passes at 460 MHz, 300 frames" in text
+    assert "  passes, GPU clock changed, not to be compared, 300 frames" in text
+    # the formats never at the same clock: said, with the setting that holds it
+    table = scene_table(mod, scene_window("rgba16", 6.7, 460, boost) + scene_window("rgb10a2", 7, 384))
+    assert "  mode 1: the two formats never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)" in table
+
+
+def test_a_window_whose_clock_changed_is_found():
+    """By the apm tags of all its modes, by a reading that is not the tag's clock (the pump reads every 5 s, so it can be the last window's), and
+    without tags by the readings before and after it"""
+    mod = load()
+
+    def clocks(lines):
+        return [w["clock"] for w in mod.analyse(lines)["windows"]]
+
+    a, b = scene_window("rgba16", 8, 384), scene_window("rgba16", 8, 460, "0x92220008")
+    assert clocks(a + b) == ["384", "460"]
+    # the field at stock, then the battle: two tags in one window
+    assert clocks(scene_window("rgba16", 8, 384, "0x00020003", mode=0)[:1] + a + b) == ["changed", "460"]
+    # an old reading: the tag says 460.8, the reading still 384
+    assert clocks(a + scene_window("rgba16", 8, 384, "0x92220008") + b) == ["384", "changed", "460"]
+    # a clock held by something else (one reading all through) is what it is, whatever the tag says
+    assert clocks(scene_window("rgba16", 8, 768) + scene_window("rgba16", 8, 768, "0x92220008")) == ["768", "768"]
+    # docked or without the policy: no tags
+    plain = [scene_window("rgba16", 8, c, None) for c in (307, 307, 768, 768)]
+    assert clocks(sum(plain, [])) == ["307", "changed", "changed", "768"]
+    # no sys line: a mode's second line begins the next window; a clock that was not read
+    assert clocks(a[:1] + a) == [None, "384"] and clocks(scene_window("rgba16", 8, "-")) == [None]
 
 
 def test_shown_pictures():

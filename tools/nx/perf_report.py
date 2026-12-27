@@ -11,7 +11,8 @@ frame-weighted average and the p95 of the windows' maxima; the render thread's s
 an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
 drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's, FF7_PACE=alt's and
-FF7_SCENE_FORMAT=alt's two turns side by side; the GPU's time in each render pass (FF7_GPU_PASSES, real ms); resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
+FF7_SCENE_FORMAT=alt's two turns side by side; the GPU's time in each render pass (FF7_GPU_PASSES, real ms), and those two formats, per
+GPU clock, the windows in which it changed apart; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
 underruns), the GPU timer's rate check, the experiments' own lines, Switch 1's battle clock (FF7_BATTLE_CLOCK and
 FF7_MAP_CLOCK, S1c Tasks 14 and 36: its "nx: battle clock: ..." lines and a summary per battle and per visit to the lit
@@ -54,9 +55,13 @@ MODE_RE = re.compile(
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
     r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|none|mixed))?"
     r"(?: \| scene (?P<scene>rgba16|rgb10a2))?"
-    r"(?: \| pass shadow (?P<p_shadow>" + STAT + r") scene (?P<p_scene>" + STAT + r") menu (?P<p_menu>" + STAT + r") post (?P<p_post>" + STAT +
+    r"(?: \| pass n (?P<p_n>\d+) shadow (?P<p_shadow>" + STAT + r") scene (?P<p_scene>" + STAT + r") menu (?P<p_menu>" + STAT + r") post (?P<p_post>" + STAT +
     r") over (?P<p_over>" + STAT + r") other (?P<p_other>" + STAT + r") sum (?P<p_sum>" + AVG + r") prims (?P<prims>-|\d+))?\s*$")
 PASSES = ("shadow", "scene", "menu", "post", "over", "other")
+# the GPU's MHz, as the sys line writes it, of the apm configurations the battle clock and its experiment set handheld (nx_perf.c's table)
+APM_GPU = {"0x00020001": "307", "0x00020003": "307", "0x00020004": "384", "0x00020005": "307", "0x00020006": "384",
+           "0x92220007": "460", "0x92220008": "460"}
+CHANGED = "changed"
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
     r"prog\+ (\d+) shader\+ (\d+) (\d+)ms \| io open (\d+) ([\d.]+)ms(?: \(failed (\d+)\))? stat (\d+) ([\d.]+)ms extract (\d+) ([\d.]+)MB "
@@ -170,23 +175,51 @@ def field_avg(rows):
     return out
 
 
-def passes_row(m, frames):
-    """a window's GPU passes (FF7_GPU_PASSES), or None: (avg, max) per pass, None for one no frame had; None too when nothing was measured"""
-    if not m.group("p_sum") or m.group("p_sum") == "-":
+def window_clocks(windows):
+    """each window's "clock": the GPU's MHz all through it, as its sys line has them; CHANGED; None: not known. The sys line has one
+    reading, up to 5 s old, so it alone does not show a change. The apm tags of the window's mode lines do: they are taken at every frame.
+    A reading that is not its tag's clock is an old one, unless the whole log has one clock (something else holds it then). Without tags
+    (docked, or the battle clock off) the readings before and after must be the same."""
+    reads = [w["read"] for w in windows]
+    several = len({r for r in reads if r}) > 1
+    for i, w in enumerate(windows):
+        own, tags = reads[i], w["tags"]
+        tag = next(iter(tags)) if len(tags) == 1 else "mixed"
+        if tag == "mixed":
+            w["clock"] = CHANGED
+        elif not own:
+            w["clock"] = None
+        elif tag == "-":
+            near = [r for r in reads[max(i - 1, 0):i] + reads[i + 1:i + 2] if r]
+            w["clock"] = own if all(r == own for r in near) else CHANGED
+        else:
+            w["clock"] = CHANGED if several and APM_GPU.get(tag, own) != own else own
+
+
+def clock_order(clock):
+    """the steady clocks by their MHz, then the windows it changed in, then those without one"""
+    return (0, int(clock)) if clock and clock.isdigit() else (1 if clock == CHANGED else 2, 0)
+
+
+def passes_row(m, frames, window):
+    """a window's GPU passes (FF7_GPU_PASSES), or None: (avg, max) per pass, None for one no frame had; None too when nothing was
+    measured. n: the frames measured; frames: those drawn; window: whose clock they ran at"""
+    if not m.group("p_n") or not int(m.group("p_n")):
         return None
-    return dict({k: stat(m.group("p_" + k)) for k in PASSES}, frames=frames, sum=float(m.group("p_sum")),
+    return dict({k: stat(m.group("p_" + k)) for k in PASSES}, n=int(m.group("p_n")), frames=frames, window=window, sum=float(m.group("p_sum")),
                 prims=None if m.group("prims") == "-" else int(m.group("prims")))
 
 
 def passes_avg(rows):
-    """the rows' averages, weighted by frames: per pass (None: no window had it), the sum and the primitives; the longest per pass"""
-    n = sum(r["frames"] for r in rows)
+    """the rows' averages, or None: per pass (None: no window had it) and the sum by the frames measured, the primitives by those drawn; the
+    longest per pass; n: the frames measured. The rows of one clock only: the caller's part"""
+    n = sum(r["n"] for r in rows)
     if not n:
         return None
-    out = {k: sum((r[k] or (0.0,))[0] * r["frames"] for r in rows) / n if any(r[k] for r in rows) else None for k in PASSES}
+    out = {k: sum((r[k] or (0.0,))[0] * r["n"] for r in rows) / n if any(r[k] for r in rows) else None for k in PASSES}
     out["max"] = {k: max((r[k][1] for r in rows if r[k]), default=None) for k in PASSES}
-    out["sum"] = sum(r["sum"] * r["frames"] for r in rows) / n
-    out["prims"] = sum((r["prims"] or 0) * r["frames"] for r in rows) / n
+    out["n"], out["sum"] = n, sum(r["sum"] * r["n"] for r in rows) / n
+    out["prims"] = sum((r["prims"] or 0) * r["frames"] for r in rows) / max(sum(r["frames"] for r in rows), 1)
     return out
 
 
@@ -229,7 +262,7 @@ def refresh_text(rows):
             (f"; gpu late {sum(late)}" if late else ""))
 
 
-def add_mode_line(g, m, frames):
+def add_mode_line(g, m, frames, window):
     g["windows"] += 1
     g["frames"] += frames
     g["undrawn"] += int(m.group("undrawn"))
@@ -257,7 +290,7 @@ def add_mode_line(g, m, frames):
     row = refresh_row(m)
     if row:
         g["refresh"].append(row)
-    row = passes_row(m, frames)
+    row = passes_row(m, frames, window)
     if row:
         g["passes"].append(row)
     if m.group("present") and m.group("present") != "-":
@@ -346,7 +379,9 @@ def analyse(lines, start=None, end=None):
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
     bclk_lines, bclk_battles, bclk_visits = [], [], []
     hitches, hitches_lost = [], 0
-    scenes = {}   # FF7_SCENE_FORMAT's windows: mode -> format -> group
+    scenes = []   # FF7_SCENE_FORMAT's windows: mode, format, window, frames, gpu, the passes
+    windows = []  # each window's apm tags and GPU clock (window_clocks); its mode lines come first, its sys line last
+    lines_of = None   # the modes and formats of the window whose sys line is still to come
     pace = []     # FF7_PACE's windows: mode, turn, the refreshes
     native = []   # FF7_FIELD_NATIVE=alt's windows: mode, turn, frames, work, the field split
     current = {}   # mode -> the groups its latest mode line went to (its res and interp lines follow it)
@@ -364,15 +399,20 @@ def analyse(lines, start=None, end=None):
             groups = [modes.setdefault(mode, {}).setdefault(tag_key(apm, fin, m.group("scene")), new_group()),
                       by_apm.setdefault(mode, {}).setdefault(apm, new_group()),
                       by_fin.setdefault(mode, {}).setdefault(fin or "-", new_group())]
-            if m.group("scene"):
-                groups.append(scenes.setdefault(mode, {}).setdefault(m.group("scene"), new_group()))
             current[mode] = groups
+            if lines_of is None or (mode, m.group("scene")) in lines_of:   # the next window's (the last one had no sys line, when lines_of is set)
+                lines_of = set()
+                windows.append({"tags": set(), "read": None, "clock": None})
+            lines_of.add((mode, m.group("scene")))
+            windows[-1]["tags"].add(apm)
+            if m.group("scene"):
+                scenes.append((mode, m.group("scene"), windows[-1], frames, (stat(m.group("gpu")) or (None,))[0], passes_row(m, frames, windows[-1])))
             if m.group("pace"):
                 pace.append((mode, m.group("pace"), refresh_row(m)))
             if m.group("nat"):
                 native.append((mode, m.group("nat"), frames, (stat(m.group("work")) or (0.0,))[0], field_row(m, frames)))
             for g in groups:
-                add_mode_line(g, m, frames)
+                add_mode_line(g, m, frames, windows[-1])
             continue
         m = HITCH_RE.search(line)
         if m:
@@ -431,6 +471,9 @@ def analyse(lines, start=None, end=None):
         m = SYS_RE.search(line)
         if m:
             sys_lines.append(dict(zip(SYS_KEYS, (v if v is not None else "-" for v in m.groups()))))
+            if lines_of is not None:
+                windows[-1]["read"] = None if m.group(2) == "-" else m.group(2)
+                lines_of = None
             continue
         m = BCLK_RE.search(line)
         if m:
@@ -452,7 +495,8 @@ def analyse(lines, start=None, end=None):
         m = GPU_RE.search(line)
         if m:
             gpu_lines.append(m.group(0))
-    return {"modes": modes, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
+    window_clocks(windows)
+    return {"modes": modes, "windows": windows, "by_apm": by_apm, "by_finish": by_fin, "sys": sys_lines, "apm": apm_lines,
             "finish": fin_lines, "native": native, "pace": pace, "scenes": scenes, "gpu": gpu_lines, "hitches": hitches, "hitches_lost": hitches_lost,
             "bclk": bclk_lines, "bclk_battles": bclk_battles, "bclk_visits": bclk_visits}
 
@@ -562,28 +606,46 @@ def pace_turns(rows):
 
 
 def passes_text(g):
-    """FF7_GPU_PASSES: the GPU's time in each pass, a frame"""
-    a = passes_avg(g["passes"])
-    if not a:
-        return []
-    cells = " ".join(f"{k} -" if a[k] is None else f"{k} {a[k]:.2f}/{a['max'][k]:.2f}" for k in PASSES)
-    return [f"  passes, real ms avg/max: {cells} sum {a['sum']:.2f}, prims {a['prims']:.0f}"]
-
-
-def scene_formats(scenes):
-    """FF7_SCENE_FORMAT=alt: the two formats side by side per mode; the line of a window names one, so none has both"""
-    if len({f for formats in scenes.values() for f in formats}) < 2:
-        return []
-    out = ["scene formats in turns (FF7_SCENE_FORMAT): mode format windows frames | gpu avg | passes avg, real ms: " + " ".join(PASSES) + " sum | prims"]
-    for mode in sorted(scenes):
-        for name in ("rgba16", "rgb10a2"):
-            g = scenes[mode].get(name)
-            if not g or not g["frames"]:
-                continue
-            a = passes_avg(g["passes"])
-            cells = " ".join(fmt(a[k], 2) for k in PASSES + ("sum",)) + f" | {a['prims']:.0f}" if a else "- | -"
-            out.append(f"  {mode} {name} {g['windows']} {g['frames']} | {fmt(avg_of(g, 'gpu'))} | {cells}")
+    """FF7_GPU_PASSES: the GPU's time in each pass, a frame; a line per clock, as the same work takes longer at a slower one"""
+    out = []
+    for clock in sorted({r["window"]["clock"] for r in g["passes"]}, key=clock_order):
+        a = passes_avg([r for r in g["passes"] if r["window"]["clock"] == clock])
+        head = ", GPU clock changed, not to be compared" if clock == CHANGED else f" at {clock} MHz" if clock else ", GPU clock not known"
+        cells = " ".join(f"{k} -" if a[k] is None else f"{k} {a[k]:.2f}/{a['max'][k]:.2f}" for k in PASSES)
+        out.append(f"  passes{head}, {a['n']} frames, real ms avg/max: {cells} sum {a['sum']:.2f}, prims {a['prims']:.0f}")
     return out
+
+
+def scene_formats(rows):
+    """FF7_SCENE_FORMAT=alt: the two formats side by side per mode and GPU clock; the line of a window names one, so none has both"""
+    names = ("rgba16", "rgb10a2")
+    if len({r[1] for r in rows if r[3]}) < 2:
+        return []
+    out = ["scene formats in turns (FF7_SCENE_FORMAT), to compare at one GPU clock only: mode clock format windows frames | gpu avg | "
+           "passes avg, real ms: " + " ".join(PASSES) + " sum | prims"]
+    apart = []
+    for mode in sorted({r[0] for r in rows}):
+        of_mode = [r for r in rows if r[0] == mode and r[3]]
+        fits = False
+        for clock in sorted({r[2]["clock"] for r in of_mode}, key=clock_order):
+            here = [r for r in of_mode if r[2]["clock"] == clock]
+            fits = fits or (clock_order(clock)[0] == 0 and len({r[1] for r in here}) == 2)
+            for name in names:
+                ws = [r for r in here if r[1] == name]
+                if not ws:
+                    continue
+                a = passes_avg([r[5] for r in ws if r[5]])
+                cells = " ".join(fmt(a[k], 2) for k in PASSES + ("sum",)) + f" | {a['prims']:.0f}" if a else "- | -"
+                timed = [r for r in ws if r[4] is not None]
+                gpu = sum(r[4] * r[3] for r in timed) / sum(r[3] for r in timed) if timed else None
+                out.append(f"  {mode} {clock or '-'} {name} {len(ws)} {sum(r[3] for r in ws)} | {fmt(gpu)} | {cells}")
+        if not fits and len({r[1] for r in of_mode}) == 2:
+            apart.append(f"  mode {mode}: the two formats never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)")
+    if any(r[2]["clock"] == CHANGED for r in rows):
+        out.append("  changed: the GPU's clock changed in the window, or its reading does not fit the window: not to be compared")
+    if any(r[2]["clock"] is None for r in rows):
+        out.append("  -: the GPU's clock is not in the log: not to be compared")
+    return out + apart
 
 
 def lit_sets(g):
@@ -829,7 +891,7 @@ def report(r):
     out.extend(finish_split(r["by_finish"]))
     out.extend(native_turns(r.get("native", [])))
     out.extend(pace_turns(r.get("pace", [])))
-    out.extend(scene_formats(r.get("scenes", {})))
+    out.extend(scene_formats(r.get("scenes", [])))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))
     return out
 

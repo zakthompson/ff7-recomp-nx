@@ -1465,7 +1465,7 @@ static int test_pass_line(void)
     char buf[4096];
     /* on, but nothing measured (yet) */
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, " | scene rgb10a2 | pass shadow -/- scene -/- menu -/- post -/- over -/- other -/- sum - prims 41000\n"));
+    CHECK(HAS(buf, " | scene rgb10a2 | pass n 0 shadow -/- scene -/- menu -/- post -/- over -/- other -/- sum - prims 41000\n"));
     nx_perf_pass_sum a = { 0 };
     a.ns[NX_PERF_PASS_SHADOW] = PMS(1);
     a.ns[NX_PERF_PASS_SCENE] = PMS(6);
@@ -1479,7 +1479,7 @@ static int test_pass_line(void)
     a.seen = 1u << NX_PERF_PASS_SCENE | 1u << NX_PERF_PASS_MENU | 1u << NX_PERF_PASS_POST;
     nx_perf_pass_add(m, &a);
     CHECK(nx_perf_mode_lines(&p, 0, buf, sizeof buf) > 0);
-    CHECK(HAS(buf, " | pass shadow 0.50/1.00 scene 7.00/8.00 menu 0.25/0.50 post 4.00/4.00 over -/- other -/- sum 11.75 prims 41000\n"));
+    CHECK(HAS(buf, " | pass n 2 shadow 0.50/1.00 scene 7.00/8.00 menu 0.25/0.50 post 4.00/4.00 over -/- other -/- sum 11.75 prims 41000\n"));
     return 0;
 }
 

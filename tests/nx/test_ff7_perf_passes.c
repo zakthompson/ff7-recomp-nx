@@ -79,8 +79,8 @@ int main(void)
     views(); frame(1, 42000);
     window();
     CHECK(HAS(text, "nx: perf: mode 1 n 4 ") && HAS(text, "nx: perf: mode 1 n 5 "));
-    CHECK(HAS(text, " | scene rgba16 | pass shadow 1.00/1.00 scene 6.00/6.00 menu -/- post 4.00/4.00 over -/- other -/- sum 11.00 prims 40000\n"));
-    CHECK(HAS(text, " | scene rgb10a2 | pass shadow 1.00/1.00 scene 3.00/3.00 menu -/- post 4.00/4.00 over -/- other -/- sum 8.00 prims 42000\n"));
+    CHECK(HAS(text, " | scene rgba16 | pass n 4 shadow 1.00/1.00 scene 6.00/6.00 menu -/- post 4.00/4.00 over -/- other -/- sum 11.00 prims 40000\n"));
+    CHECK(HAS(text, " | scene rgb10a2 | pass n 3 shadow 1.00/1.00 scene 3.00/3.00 menu -/- post 4.00/4.00 over -/- other -/- sum 8.00 prims 42000\n"));
 
     /* the queue is full (the game thread stands still in a load): the frames that lost results are not counted, the next ones are */
     ff7r_perf_scene(0);
@@ -99,11 +99,11 @@ int main(void)
     results(last, 1, 5, 4);
     views(); frame(1, 0);
     window();
-    CHECK(HAS(text, " | present - | pass shadow 1.00/1.00 scene 6.00/7.00 menu -/- post 4.00/4.00 over -/- other -/- sum 11.00 prims 0\n"));
+    CHECK(HAS(text, " | present - | pass n 2 shadow 1.00/1.00 scene 6.00/7.00 menu -/- post 4.00/4.00 over -/- other -/- sum 11.00 prims 0\n"));
     /* nothing measured: the renderer gave no results */
     frame(1, 10);
     window();
-    CHECK(HAS(text, "| pass shadow -/- scene -/- menu -/- post -/- over -/- other -/- sum - prims 10\n"));
+    CHECK(HAS(text, "| pass n 0 shadow -/- scene -/- menu -/- post -/- over -/- other -/- sum - prims 10\n"));
     printf("test_ff7_perf_passes: all passed\n");
     return 0;
 }
