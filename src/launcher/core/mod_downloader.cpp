@@ -204,7 +204,7 @@ bool exists(const std::string &path) { return is_file(path) || is_dir(path); }
 // be moved. True: nothing is at path any more.
 bool clear_away(const Paths &p, const std::string &path) {
     if (is_dir(path) && CacheRefresh::set_aside(p, path)) return true;
-    return remove_tree(path);
+    return CacheRefresh::remove_in_place(p, path);
 }
 
 std::mutex g_rename_hook_m;   // set_rename_hook_for_tests

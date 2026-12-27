@@ -140,7 +140,7 @@ struct OldCache {
         ModsCacheSyncScope sync;
         char b[1024];
         CHECK_EQ(ff7_mods_load((p.mods() + "/profile.xml").c_str(), p.modcache().c_str()), 0);
-        const char *r = write ? ff7_mods_redirect_write(rel, b, sizeof b) : ff7_mods_redirect(rel, b, sizeof b);
+        const char *r = write ? ff7_mods_redirect_own(rel, nullptr, 1, b, sizeof b) : ff7_mods_redirect(rel, b, sizeof b);
         const std::string at = r ? r : "";
         ff7_mods_load(nullptr, nullptr);
         return at;
@@ -161,8 +161,9 @@ struct OldCache {
 static const std::vector<std::string> kLeft = {"big.iro/.ff7r-stamp", "big.iro/ff7input.cfg", "big.iro/packed/z.bin", "big.iro/save00.ff7",
                                                "off.iro/.ff7r-prepared", "off.iro/.ff7r-stamp", "off.iro/o.bin", "small.iro/.ff7r-stamp"};
 
-// Only the copies of files read in place go, and the folders they leave empty. The player's save and settings, a compressed
-// file's copy, files that are no entry's, links and the folder of a mod that is off stay as they are.
+// Only the copies of files read in place go, and the folders they leave empty. The player's settings, a compressed file's
+// copy, files that are no entry's, links and the folder of a mod that is off stay as they are. The player's save in the mod's
+// copy is the player's own again, and the copy the mod's (mods.h, The player's saves).
 TEST(only_unused_copies_go) {
     OldCache f;
     put(f.big + "/save00.ff7", "the player's save");
@@ -182,7 +183,8 @@ TEST(only_unused_copies_go) {
     for (const char *n : {"big.iro/field/a.bin.part", "big.iro/field/deep/link.bin", "big.iro/field/mine.txt", "small.iro/link/two.bin"}) want.push_back(n);
     std::sort(want.begin(), want.end());
     CHECK_EQ(f.files(), want);
-    CHECK_EQ(slurp(f.big + "/save00.ff7"), std::string("the player's save"));
+    CHECK_EQ(slurp(f.p.saves() + "/save00.ff7"), std::string("the player's save"));
+    CHECK_EQ(slurp(f.big + "/save00.ff7"), std::string("the mod's save"));
     CHECK_EQ(slurp(f.big + "/ff7input.cfg"), std::string("the player's keys"));
     CHECK_EQ(slurp(f.big + "/packed/z.bin"), std::string("ABCABCABC"));
     CHECK_EQ(slurp(f.big + "/field/mine.txt"), std::string("mine"));
@@ -433,9 +435,9 @@ TEST(folder_without_a_stamp) {
     ::unlink((f.small + "/.ff7r-stamp").c_str());
     CHECK(f.play());
     CHECK(!there(f.small));
-    CHECK_EQ(f.files(), (std::vector<std::string>{"big.iro/ff7input.cfg", "big.iro/packed/z.bin", "big.iro/save00.ff7", "off.iro/.ff7r-prepared",
+    CHECK_EQ(f.files(), (std::vector<std::string>{"big.iro/ff7input.cfg", "big.iro/packed/z.bin", "off.iro/.ff7r-prepared",
                                                  "off.iro/.ff7r-stamp", "off.iro/o.bin"}));
-    CHECK_EQ(slurp(f.big + "/save00.ff7"), std::string("the player's save"));
+    CHECK_EQ(slurp(f.p.saves() + "/save00.ff7"), std::string("the player's save"));
     CHECK_EQ(f.game("two.bin"), std::string("iro:/small.iro/two.bin"));
     CHECK(is_file(f.small + "/.ff7r-stamp") && !there(f.big + "/.ff7r-stamp"));
     CHECK(f.play());

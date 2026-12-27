@@ -182,9 +182,32 @@ unsigned long long ff7_mods_test_prepare_heads(void);
  * replaces it, write the host path of the replacement into buf and return buf; else NULL. */
 const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n);
 
-/* The same for an open that may write, a delete or a rename: always a file on the card, never the iro: device (the
- * entry's copy in the cache, made if it is not there). Every later open of that entry gets the copy too, for the run. */
-const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n);
+/* What the path mapping asks (src/hle/ff7_paths.c). write: an open that may write, a delete or a rename: always a file on
+ * the card, never the iro: device (the entry's copy in the cache, made if it is not there). Every later open of that entry
+ * gets the copy too, for the run.
+ * own (may be NULL): where rel is in the game folder. For the game's save files, save/saveNN.ff7 (two digits, any letter
+ * case), the player's own file wins: it is there, or the card cannot say so: NULL, whatever a mod brings. It is not there: a
+ * read gets the mod's. A write makes the mod's file the player's own first (copied whole to own, or not at all) and gets
+ * NULL either way, so own is what opens: the game never writes a mod's save. Only when a mod brings such a file is own
+ * looked at. */
+const char *ff7_mods_redirect_own(const char *rel, const char *own, int write, char *buf, unsigned n);
+
+/* ---- The player's saves ----
+ * Up to 0.2.1 the game wrote into the saveNN.ff7 that a mod brought: into its copy in the mod cache, or a folder mod's own
+ * file. ff7_mods_load of the game's mod cache brings such progress back before it trusts or renews any cache folder: a copy
+ * whose bytes are not the archive entry's is moved to <files>/game/save/, under its own number if that is free, else the
+ * lowest free one of 00 to 09, else to <files>/save-trash/ (as below). One line each. The player's files stay as they are.
+ * And what deletes in the mod cache, here and in the launcher, deletes no such file: it goes through ff7_mods_keep_save. A
+ * move is a rename, or where that fails a whole copy that was read back before the source goes. */
+/* N if the file name of path is saveNN.ff7 (two digits, any letter case), else -1. */
+int ff7_mods_save_number(const char *path);
+/* file, a saveNN.ff7 that is to be deleted, moved into the folder trash instead: as mod-saveNN.ff7, or -2, -3 and so on when
+ * that name is taken (saveNN.ff7 itself is the launcher's: its next deleted save replaces it). One whose bytes are there
+ * already is deleted. 1: they are in trash; 0: they cannot be, and file stays where it is (one line). */
+int ff7_mods_keep_save(const char *file, const char *trash);
+/* Tests: asked before each step on a save file, with its path: "look" (is it there), "rename", "write", "place" (the whole
+ * copy to its name), "delete" (the source of a copy). Non-zero: the step fails, as on a bad or full card. NULL: none does. */
+void ff7_mods_test_save_fault(int (*fault)(const char *step, const char *path));
 
 /* 1 if copy, a file's path in the mod cache as loaded now (<cache>/<folder>/<entry>), is an entry's that is read from its
  * archive in place: no open uses the copy any more, so it can be deleted (then .ff7r-prepared of its folder must go too: an

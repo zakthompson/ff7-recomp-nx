@@ -254,6 +254,100 @@ void list_names(const std::string &dir, std::vector<std::string> &out) {
     }
 #endif
 }
+
+// ---- The player's saves (mods.h) ----
+int save_number(const std::string &path) {
+    const size_t at = path.find_last_of("/\\") + 1;   // (none: npos + 1 is 0)
+    if (path.size() - at != 10 || !std::isdigit((unsigned char)path[at + 4]) || !std::isdigit((unsigned char)path[at + 5])) return -1;
+    const std::string n = lower(path.substr(at));
+    return n.compare(0, 4, "save") == 0 && n.compare(6, 4, ".ff7") == 0 ? (n[4] - '0') * 10 + n[5] - '0' : -1;
+}
+std::atomic<int (*)(const char *, const char *)> g_save_fault{nullptr};   // ff7_mods_test_save_fault
+bool save_fault(const char *step, const std::string &path) {
+    int (*const f)(const char *, const char *) = g_save_fault.load();
+    return f && f(step, path.c_str()) != 0;
+}
+// Something is at p, or the card cannot say that nothing is
+bool card_has(const std::string &p) {
+    struct stat st;
+    return save_fault("look", p) || stat(p.c_str(), &st) == 0 || (errno != ENOENT && errno != ENOTDIR);
+}
+// card_has, in any letter case of the file's name
+bool save_there(const std::string &p) {
+    if (card_has(p)) return true;
+    const size_t slash = p.rfind('/');
+    const std::string name = lower(p.substr(slash + 1));
+    std::vector<std::string> names;
+    list_names(slash == std::string::npos ? "." : p.substr(0, slash), names);
+    return std::any_of(names.begin(), names.end(), [&](const std::string &n) { return lower(n) == name; });
+}
+// A save file's bytes (65,109 for the game's own). false: it cannot be read whole, or is no save by its size
+bool read_save(const std::string &path, std::string &out) {
+    out.clear();
+    std::FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char b[8192];
+    size_t n;
+    while (out.size() < (16u << 20) && (n = std::fread(b, 1, sizeof b, f)) > 0) out.append(b, n);
+    const bool whole = std::feof(f) && !std::ferror(f);
+    std::fclose(f);
+    return whole;
+}
+bool same_save(const std::string &a, const std::string &b) {
+    std::string x, y;
+    return read_save(a, x) && read_save(b, y) && x == y;
+}
+// from copied to `to`, where nothing is: written as .part, closed, read back, then renamed. false: nothing is at `to`
+bool copy_save(const std::string &from, const std::string &to) {
+    const std::string part = to + ".part";
+    std::string data, back;
+    if (!read_save(from, data)) return false;
+    std::FILE *f = std::fopen(part.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size() && std::fflush(f) == 0 && !save_fault("write", part);
+#if !defined(_WIN32)
+    ok = ok && fsync(fileno(f)) == 0;
+#endif
+    ok = ff7_fclose_written(f) == 0 && ok;
+    ok = ok && read_save(part, back) && back == data && !save_fault("place", to) && std::rename(part.c_str(), to.c_str()) == 0;
+    if (ok) ff7_pathindex_note(to.c_str(), FF7PI_CREATED_FILE);
+    else std::remove(part.c_str());
+    return ok;
+}
+// from moved to `to`, where nothing is. false: from is as it was. (A whole copy whose source cannot be deleted: both are there.)
+bool move_save(const std::string &from, const std::string &to) {
+    if (!save_fault("rename", to) && std::rename(from.c_str(), to.c_str()) == 0) {
+        ff7_pathindex_note_moved(from.c_str(), to.c_str(), FF7PI_FILE);
+        return true;
+    }
+    if (!copy_save(from, to)) return false;
+    if (!save_fault("delete", from) && std::remove(from.c_str()) == 0) ff7_pathindex_note(from.c_str(), FF7PI_REMOVED);
+    return true;
+}
+std::mutex g_keep_lock;   // two deletes at once (the launcher's) do not take one name in save-trash
+// See mods.h ff7_mods_keep_save
+bool keep_save(const std::string &file, const std::string &trash) {
+    std::lock_guard<std::mutex> lk(g_keep_lock);
+    if (!trash.empty()) mkdirs(trash);
+    char stem[24];
+    std::snprintf(stem, sizeof stem, "/mod-save%02d", save_number(file));
+    for (int i = 1; i < 1000 && !trash.empty(); i++) {
+        const std::string to = trash + stem + (i > 1 ? "-" + std::to_string(i) : "") + ".ff7";
+        if (card_has(to)) {
+            if (!same_save(file, to)) continue;
+            if (save_fault("delete", file) || std::remove(file.c_str()) != 0) break;
+            ff7_pathindex_note(file.c_str(), FF7PI_REMOVED);
+            std::fprintf(stderr, "[mods] %s: a save file, in %s already: deleted\n", file.c_str(), to.c_str());
+            return true;
+        }
+        if (!move_save(file, to)) break;
+        std::fprintf(stderr, "[mods] %s: a save file, not deleted: moved to %s\n", file.c_str(), to.c_str());
+        return true;
+    }
+    std::fprintf(stderr, "[mods] %s: a save file, and it cannot be moved to save-trash: it stays\n", file.c_str());
+    return false;
+}
+
 // Case-insensitive directory lookup for folder mods (Android filesystems are case-sensitive,
 // mod.xml folder names are not).
 // A ".." goes back one folder of rel; "" when that would leave base (climbs_out).
@@ -334,6 +428,7 @@ struct State {
     std::vector<std::unique_ptr<Mod>> mods;
     std::unordered_map<std::string, std::vector<Override>> map;   // key -> overrides, priority order
     std::string cache, language = "en";
+    std::string trash;                      // <files>/save-trash ("": cannot be named)
     RuntimeVars vars;                       // 7thHeaven.var + the mods' <Variable> aliases
     // mods the profile listed against their <OrderConstraints>: `who` was moved below / above `other`
     struct OrderMove { const Mod *who, *other; bool below; };
@@ -443,10 +538,11 @@ struct RemovePace {
     unsigned long long entries = 0;
     long long slowest_ns = 0, paused_ns = 0;
     std::function<bool()> stop;
+    std::string trash;   // where a saveNN.ff7 goes that it meets (keep_save)
     bool stopped = false;
     static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
     static long long at() { return ms(clock::now().time_since_epoch()); }
-    explicit RemovePace(std::string w, std::function<bool()> s = nullptr) : what(std::move(w)), stop(std::move(s)) {
+    RemovePace(std::string w, std::string t, std::function<bool()> s) : what(std::move(w)), stop(std::move(s)), trash(std::move(t)) {
         std::fprintf(stderr, "[mods] removing %s: paced (%d ms on, %d ms off); at %lld ms\n", what.c_str(), kPaceBurstMs,
                      kPacePauseMs, at());
     }
@@ -473,7 +569,8 @@ struct RemovePace {
 // Each file and folder removed is noted REMOVED to the path index (the mod cache is one of its roots): a wiped folder's
 // old files are never answered as there. What could not be removed is left as the index knew it. pace (may be null):
 // paced and logged (RemovePace), for the removals that can be gigabytes. Of a cache folder's own files .ff7r-prepared goes
-// first and .ff7r-stamp last: one left half removed is never taken for a whole one, and still says whose copy it is.
+// first and .ff7r-stamp last: one left half removed is never taken for a whole one, and still says whose copy it is. A
+// saveNN.ff7 is never deleted: it goes to save-trash (keep_save), or stays, and so do the folders it is in.
 void marks_in_order(std::vector<std::string> &kids) {
     auto rank = [](const std::string &k) { const std::string l = lower(k); return l == kPreparedName ? 0 : l == kStampName ? 2 : 1; };
     std::stable_sort(kids.begin(), kids.end(), [&](const std::string &a, const std::string &b) { return rank(a) < rank(b); });
@@ -496,6 +593,8 @@ void remove_tree(const std::string &p, RemovePace *pace) {
         for (const std::string &k : kids) remove_tree(p + "/" + k, pace);
         if (pace && pace->stopped) return;
         if (_rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
+    } else if (save_number(p) >= 0) {
+        keep_save(p, pace ? pace->trash : std::string());
     } else if (std::remove(p.c_str()) == 0) {
         ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     }
@@ -517,6 +616,8 @@ void remove_tree(const std::string &p, RemovePace *pace) {
             if (pace && pace->stopped) return;
         }
         if (rmdir(p.c_str()) == 0) ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
+    } else if (save_number(p) >= 0) {
+        keep_save(p, pace ? pace->trash : std::string());
     } else if (unlink(p.c_str()) == 0) {
         ff7_pathindex_note(p.c_str(), FF7PI_REMOVED);
     }
@@ -530,8 +631,8 @@ void remove_tree(const std::string &p) { remove_tree(p, nullptr); }
 
 // A folder that can be gigabytes (a stale cache folder, an unused one): paced, with its lines (what: its name there).
 // false: stopped
-bool remove_tree_paced(const std::string &p, const std::string &what, const std::function<bool()> &stop) {
-    RemovePace pace(what, stop);
+bool remove_tree_paced(const std::string &p, const std::string &what, const std::string &trash, const std::function<bool()> &stop) {
+    RemovePace pace(what, trash, stop);
     remove_tree(p, &pace);
     return !pace.stopped;
 }
@@ -578,7 +679,7 @@ bool cache_stop_asked() {
 // the device, and the old "<place>_<name>" folders. On a background thread: they can be
 // gigabytes, and no mod of this run reads them.
 // FF7_MODS_PRUNE_SYNC=1 (the PC tests) or ff7_mods_cache_sync(1) (the launcher's Play) removes them before returning.
-void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
+void prune_cache(const std::string &cache, const std::set<std::string> &keep, const std::string &trash) {
     if (cache.empty() || !is_dir(cache)) return;
     std::vector<std::string> names, gone;
     list_names(cache, names);
@@ -588,8 +689,8 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
     if (gone.empty()) return;
     std::fprintf(stderr, "[mods] removing %zu unused cache folder(s) from %s\n", gone.size(), cache.c_str());
     // each folder, once removed (all of it or part: the path index lists the cache and the folder again)
-    auto remove_one = [](const std::string &p) {
-        const bool whole = remove_tree_paced(p, p, cache_stop_asked);
+    auto remove_one = [trash](const std::string &p) {
+        const bool whole = remove_tree_paced(p, p, trash, cache_stop_asked);
         ff7_pathindex_note(p.c_str(), FF7PI_CHANGED);
         return whole;
     };
@@ -603,8 +704,8 @@ void prune_cache(const std::string &cache, const std::set<std::string> &keep) {
 
 // The mod cache's size limit (issue #75): <files>/modcache.txt "limit_mb=N", written by the
 // launcher (Settings > Mod cache > Size limit; 0 or no file = no limit). Over the limit, the
-// files used longest ago are deleted until it is 90% full; a file used in the last minute is
-// never deleted, nor the one used last (the game may be about to open it; a file it has open
+// files used longest ago are deleted until it is 90% full; a saveNN.ff7 is never deleted, nor a
+// file used in the last minute, nor the one used last (the game may be about to open it; a file it has open
 // stays readable anyway).
 // Files used this run count from that use, the others from when they were unpacked.
 struct CacheEntry { uint64_t size; int64_t use_s; uint64_t seq; };
@@ -653,7 +754,7 @@ void evict_cache() {
     int64_t guard = (int64_t)std::time(nullptr) - cache_guard_s();
     {
         std::lock_guard<std::mutex> lk(cl.lock);
-        for (const auto &f : cl.files) if (f.second.use_s <= guard) v.push_back(f);
+        for (const auto &f : cl.files) if (f.second.use_s <= guard && save_number(f.first) < 0) v.push_back(f);
     }
     std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) {
         return a.second.use_s != b.second.use_s ? a.second.use_s < b.second.use_s : a.second.seq < b.second.seq;
@@ -816,6 +917,16 @@ enum class Extracted { ok, cannot_read, cannot_write, cancelled };
 Extracted extract_entry(const Mod &m, const IroArchive::Entry &e, const std::string &out, const std::function<bool()> &cancel,
                         uint64_t *bytes, const IroReader *rd, ExtractTimes *t, bool direct, PaceGate *gate) {
     *bytes = 0;
+    // A save's copy that is there is never written over, however old: the load has moved the progress out of the copies
+    // (bring_saves_back), so this is the archive's file, or progress that could not be moved.
+    // One that is not there is never written direct: half a file would look like progress to the next load.
+    if (save_number(out) >= 0) {
+        if (card_has(out)) {
+            ff7_pathindex_note(out.c_str(), FF7PI_CREATED_FILE);
+            return Extracted::ok;
+        }
+        direct = false;
+    }
     const bool stored = (e.flags & 0xFu) == 0;
     std::vector<uint8_t> data;
     uint64_t t0 = t ? steady_ns() : 0;
@@ -1215,6 +1326,46 @@ int trust_cache_folder(Mod &m) {
     std::fprintf(stderr, "[mods] %s: mod cache folder %s not trusted (%s): each of its files is checked on the card\n",
                  m.name.c_str(), folder.c_str(), why);
     return 0;
+}
+
+// The progress that up to 0.2.1 went into the copies of the archives' saveNN.ff7 back to the player (mods.h, The player's
+// saves): every such entry, also one of an option that is off now. A copy that cannot be compared stays: nothing deletes it.
+// (.ff7r-prepared stays too: the first read unpacks the one small file again.) Under g.lock.
+void bring_saves_back(const std::string &save_dir) {
+    for (const auto &mp : g.mods) {
+        if (!mp->iro || save_dir.empty()) continue;
+        for (const IroArchive::Entry &e : mp->iro->entries()) {
+            const int own = save_number(e.name);
+            if (own < 0 || mp->left_out.count(e.name) || mp->iro->find(e.name) != &e) continue;
+            const std::string copy = cache_path(*mp, e.name);
+            if (!is_file(copy)) continue;
+            std::string had;
+            std::vector<uint8_t> theirs;
+            if (!read_save(copy, had) || !mp->iro->read(e.name, theirs)) {
+                std::fprintf(stderr, "[mods] %s: a save file that cannot be compared with the mod's: it stays\n", copy.c_str());
+                continue;
+            }
+            if (had.size() == theirs.size() && std::equal(theirs.begin(), theirs.end(), had.begin(), [](uint8_t a, char b) { return a == (uint8_t)b; })) continue;
+            auto slot = [&](int n) { return join(save_dir, "save0" + std::to_string(n) + ".ff7"); };
+            int to = -1, same = -1;
+            for (int n = 9; n >= 0; n--) if (same_save(copy, slot(n))) same = n;   // a move that was cut before its end
+            if (same >= 0) {
+                if (!save_fault("delete", copy) && std::remove(copy.c_str()) == 0) ff7_pathindex_note(copy.c_str(), FF7PI_REMOVED);
+                std::fprintf(stderr, "[mods] %s: the player's progress, in %s already\n", copy.c_str(), slot(same).c_str());
+                continue;
+            }
+            if (own < 10 && !save_there(slot(own))) to = own;   // (the game has 00 to 09)
+            for (int n = 0; n < 10 && to < 0; n++) if (!save_there(slot(n))) to = n;
+            if (to < 0) {
+                keep_save(copy, g.trash);
+                continue;
+            }
+            mkdirs(save_dir);
+            const bool moved = move_save(copy, slot(to));
+            std::fprintf(stderr, "[mods] %s: the player's progress in a mod's save file: %s %s\n", copy.c_str(),
+                         moved ? "moved to" : "it stays, it cannot be moved to", slot(to).c_str());
+        }
+    }
 }
 
 // The trusted folders' listings into the path index before the game's first open, several folders at a time (as
@@ -2248,6 +2399,8 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     for (char &c : base) if (c == '\\') c = '/';
     base = base.find('/') == std::string::npos ? std::string(".") : base.substr(0, base.rfind('/'));
 
+    g.trash = sibling(base, "save-trash");
+
     // 7th Heaven's variable aliases (Time, FieldID, ...), next to the profile.
     if (std::FILE *vf = std::fopen(join(base, "7thHeaven.var").c_str(), "rb")) {
         std::string text;
@@ -2552,6 +2705,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
     // folders it makes, so a later run with the index on can trust them.
     // Read in place, in the game's mod cache only too: the launcher keeps the paths of its menu files over later loads.
     if (is_game_cache(g.cache)) {
+        bring_saves_back(sibling(base, "game/save"));   // before anything below trusts, renews or empties a folder
         start_in_place();
         int archives = 0, trusted = 0, made = 0;
         for (const auto &mp : g.mods)
@@ -2569,7 +2723,7 @@ extern "C" int ff7_mods_load(const char *profile_path, const char *cache_dir) {
             prelist_cache();
         }
     }
-    prune_cache(g.cache, keep);
+    prune_cache(g.cache, keep, g.trash);
     if (const std::string root = sibling(base, ""); !root.empty()) start_cache_limit(root, g.cache, keep);
     return 0;
 }
@@ -2857,7 +3011,7 @@ extern "C" int ff7_mods_prepare(const ff7_mods_prepare_opts *o_in, ff7_mods_prep
         auto removing = [&](const std::string &path, const std::function<bool()> &stop) {
             phase = FF7_MODS_PREPARE_REMOVING;
             report(true);
-            const bool whole = remove_tree_paced(path, folder, stop);   // notes what it removes to the path index
+            const bool whole = remove_tree_paced(path, folder, g.trash, stop);   // notes what it removes to the path index
             phase = FF7_MODS_PREPARE_CHECKING;
             report(true);
             return whole;
@@ -3746,8 +3900,15 @@ static int source_name_locked(const Override &o, char *buf, unsigned n) {
 
 static thread_local unsigned long long g_served_hash = 0;   // ff7_mods_served_hash: this thread's last redirect
 
-// skip: the active mods passed over (_nth); write: the file may be written, so it is one on the card
-static const char *redirect(const char *rel_in, unsigned skip, bool write, char *buf, unsigned n) {
+// rel is one of the game's save files: save/saveNN.ff7 of the game folder
+static bool game_save(const std::string &rel) {
+    const std::string p = clean_rel(rel);
+    return p.size() == 15 && p.compare(0, 5, "save/") == 0 && save_number(p) >= 0;
+}
+
+// skip: the active mods passed over (_nth); write: the file may be written, so it is one on the card; own: mods.h
+// ff7_mods_redirect_own, or null
+static const char *redirect(const char *rel_in, const char *own, unsigned skip, bool write, char *buf, unsigned n) {
     g_served_hash = 0;
     if (!rel_in || !n) return nullptr;
     std::lock_guard<std::mutex> lk(g.lock);
@@ -3757,16 +3918,31 @@ static const char *redirect(const char *rel_in, unsigned skip, bool write, char 
     if (!pick) return nullptr;
     const Override &o = *pick;
     Mod &m = *g.mods[o.mod];
+    const bool save = own && game_save(rel);
+    if (save && save_there(own)) return nullptr;   // the player's own file wins
     std::string host = m.iro && !o.host ? entry_path(m, o.mod, o.file, write || below_save(rel)) : o.file;
     if (host.empty()) return nullptr;
+    if (save && write) {   // the mod's is never written: it becomes the player's own first. If it cannot, own opens all the same
+        const std::string to = own;
+        if (const size_t slash = to.rfind('/'); slash != std::string::npos) mkdirs(to.substr(0, slash));
+        std::fprintf(stderr, copy_save(host, to) ? "[mods] %s: copied to %s, the player's own save file from now on\n"
+                                                 : "[mods] %s: cannot be copied to %s: the game starts that file anew\n", host.c_str(), own);
+        return nullptr;
+    }
     char name[600];
     if (source_name_locked(o, name, sizeof name) > 0) g_served_hash = ff7_paths_hash(name, 0);
     std::snprintf(buf, n, "%s", host.c_str());
     return buf;
 }
 
-extern "C" const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) { return redirect(rel, 0, false, buf, n); }
-extern "C" const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n) { return redirect(rel, 0, true, buf, n); }
+extern "C" const char *ff7_mods_redirect(const char *rel, char *buf, unsigned n) { return redirect(rel, nullptr, 0, false, buf, n); }
+extern "C" const char *ff7_mods_redirect_own(const char *rel, const char *own, int write, char *buf, unsigned n) {
+    return redirect(rel, own, 0, write != 0, buf, n);
+}
+
+extern "C" int ff7_mods_save_number(const char *path) { return path ? save_number(path) : -1; }
+extern "C" int ff7_mods_keep_save(const char *file, const char *trash) { return keep_save(file, trash); }
+extern "C" void ff7_mods_test_save_fault(int (*fault)(const char *step, const char *path)) { g_save_fault.store(fault); }
 
 extern "C" unsigned long long ff7_mods_served_hash(void) { return g_served_hash; }
 
@@ -3819,5 +3995,5 @@ extern "C" int ff7_mods_source(const char *rel_in, char *buf, unsigned n) {
 // The nth mod's copy of a game file (0 = the one ff7_mods_redirect gives), for FFNx's field chunk
 // loader: a model list that is too short for the scripts falls back to the next mod's (#122).
 extern "C" const char *ff7_mods_redirect_nth(const char *rel, unsigned nth, char *buf, unsigned n) {
-    return redirect(rel, nth, false, buf, n);
+    return redirect(rel, nullptr, nth, false, buf, n);
 }

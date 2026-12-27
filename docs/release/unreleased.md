@@ -9,6 +9,9 @@ New:
 - **Faster loads with mods.** Most mod files are now read straight from the mod itself instead of from an unpacked copy.
 - **Mods need less room on the SD card.** Only mods with compressed files are still unpacked.
 
+Fixed:
+- **Your saves are always your own.** A mod that brings its own save file no longer takes the place of yours, and removing or clearing mods never deletes a save. Progress that went into a mod's save file comes back to your save list the next time you play with that mod on.
+
 Good to know:
 - The first time you press Play after this update, the old unpacked copies are removed. This happens once and can take a while. Press B to skip it: the game starts, and the rest is removed the next time you press Play.
 - If you go back to 0.2.1, it unpacks your mods again, which can take a while.

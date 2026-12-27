@@ -40,6 +40,7 @@
 #include "iro.hpp"
 #include "mod_trim.hpp"
 #include "modinfo.hpp"
+#include "mods.h"   // ff7_mods_save_number
 #include "pace_gate.hpp"
 
 namespace {
@@ -408,7 +409,8 @@ std::string trim_folder(const std::string &path, const Plan &p, bool run, unsign
     if (g_cancel) return "cancelled";
     std::vector<const DiskFile *> drop;
     for (const DiskFile &f : files) {
-        if (p.removable(f.key)) { drop.push_back(&f); files_out++; bytes_out += f.size; }
+        // NX: a saveNN.ff7 stays: the game may have written the player's progress into it (mods.h, The player's saves)
+        if (p.removable(f.key) && ff7_mods_save_number(f.key.c_str()) < 0) { drop.push_back(&f); files_out++; bytes_out += f.size; }
         else { files_kept++; bytes_kept += f.size; }
     }
     if (!run) return std::string();

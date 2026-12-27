@@ -70,9 +70,14 @@ int ff7_mods_source(const char *rel, char *buf, unsigned n) {
     if (!g_mods_on || strcasecmp(rel, g_tex_rel)) return 0;
     return snprintf(buf, n, "%s", g_tex_name) < (int)n ? 1 : -1;
 }
-/* 0.2.2: the redirect of an open that may write: the copy of data/battle/stored.p, which a read gets as the device's path */
-const char *ff7_mods_redirect_write(const char *rel, char *buf, unsigned n) {
-    if (!g_mods_on || strcasecmp(rel, "data/battle/stored.p")) return ff7_mods_redirect(rel, buf, n);
+/* 0.2.2: what the mapping asks: the redirect, and of an open that may write the copy of data/battle/stored.p, which a read
+ * gets as the device's path. g_own, g_write: what it said of the game folder's own file (a save's rule is mods.cpp's). */
+static char g_own[256];
+static int g_write;
+const char *ff7_mods_redirect_own(const char *rel, const char *own, int write, char *buf, unsigned n) {
+    snprintf(g_own, sizeof g_own, "%s", own);
+    g_write = write;
+    if (!write || !g_mods_on || strcasecmp(rel, "data/battle/stored.p")) return ff7_mods_redirect(rel, buf, n);
     g_served = 2;
     snprintf(buf, n, "/test/modcache/m/data/battle/stored.p");
     return buf;
@@ -298,6 +303,33 @@ static void check_write(void) {
     ff7_pathindex_init(0, "/test/game", &FAKE);
 }
 
+/* A save file: the mod overlay is told which file is the player's own, as this very mapping opens it when the overlay serves
+ * none, and whether the open may write */
+static void check_save(void) {
+    static const struct { const char *guest, *own; } forms[] = {
+        { "save\\save00.ff7", "save/save00.ff7" }, { "SAVE\\Save00.FF7", "save/save00.ff7" }, { "C:\\FF7\\save\\save01.ff7", "save/save01.ff7" },
+        { "/test/game/save/save00.ff7", "/test/game/save/save00.ff7" }, { "/TEST/Game/save\\save07.ff7", "/test/game/save/save07.ff7" } };
+    char b[256];
+    card_add("/test/game/save", 1);
+    card_add("/test/game/save/save00.ff7", 0);
+    ff7_pathindex_init(1, "/test/game", &FAKE);
+    g_mods_on = 1;
+    for (int i = 0; i < 5; i++)
+        for (int w = 0; w < 2; w++) {
+            const char *h = w ? hle_host_path_write(forms[i].guest, b, sizeof b) : hle_host_path(forms[i].guest, b, sizeof b);
+            printf("      %s -> %s, own %s, write %d\n", forms[i].guest, h, g_own, g_write);
+            ok_if(!strcasecmp(g_own, forms[i].own) && g_write == w && !strcmp(h, g_own), "save: its own file is named, and opens");
+        }
+    ff7_restore_guest_cwd("save");   /* the game's own way: from its save folder */
+    ok_if(!strcmp(hle_host_path_write("save03.ff7", b, sizeof b), "save/save03.ff7") && !strcmp(g_own, b) && g_write, "save: from the save folder");
+    ff7_restore_guest_cwd("");
+    g_own[0] = 0;
+    ff7_host_path_no_mods("save\\save00.ff7", b, sizeof b);
+    ok_if(!g_own[0] && !strcmp(b, "save/save00.ff7"), "save: mapped without the mod overlay: not asked");
+    g_mods_on = 0;
+    ff7_pathindex_init(0, "/test/game", &FAKE);
+}
+
 int main(void) {
     check_failure_logs();
     expect_parent("/a/b/game", "boosters.txt", 64, 0, "/a/b/boosters.txt");                                  /* paths_parent_basic */
@@ -333,6 +365,7 @@ int main(void) {
     check_index();
     check_source();
     check_write();
+    check_save();
     if (fails) { printf("test_paths: %d FAILED\n", fails); return 1; }
     printf("test_paths: all passed\n");
     return 0;

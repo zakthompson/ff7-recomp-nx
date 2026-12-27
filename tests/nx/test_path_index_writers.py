@@ -66,6 +66,11 @@ ALLOWED = {
     "src/mods/mods.cpp:move_aside": (1, NOTIFIES + ": REMOVED the cache folder, CREATED_DIR where it waits to be deleted"),
     "src/mods/mods.cpp:remove_tree": (4, NOTIFIES + ": REMOVED per file and folder removed (two platform variants): "
                                          "prune_cache's folders, and ff7_mods_prepare's emptied stale folder"),
+    "src/mods/mods.cpp:copy_save": (3, NOTIFIES + ": a save copied to game/save or save-trash: as .part, then renamed: "
+                                       "CREATED_FILE; a failed one's .part is removed, which nothing asks for"),
+    "src/mods/mods.cpp:move_save": (2, NOTIFIES + ": a save moved: noted as moved; copied instead: REMOVED the source"),
+    "src/mods/mods.cpp:keep_save": (1, NOTIFIES + ": REMOVED a mod's save whose bytes are in save-trash already"),
+    "src/mods/mods.cpp:bring_saves_back": (1, NOTIFIES + ": REMOVED a copy whose bytes are in game/save already"),
     # ---- the game's own CreateFileA (pcrecomp nx-0013)
     "external/pcrecomp/runtime/win32hle/kernel32_ext.c:k_CreateFileA": (2, NOTIFIES_HLE + ": every write-mode stream "
         "it opens (the game's saves, save/saveNN.ff7, are made here), and OPEN_ALWAYS's wb+ create"),

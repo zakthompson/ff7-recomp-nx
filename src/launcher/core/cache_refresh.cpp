@@ -21,7 +21,7 @@
 #include "fsutil.hpp"
 #include "log.hpp"
 #include "mod_downloader.hpp"
-#include "mods.h"          // FF7_MODS_CACHE_ASIDE
+#include "mods.h"          // FF7_MODS_CACHE_ASIDE, ff7_mods_keep_save
 #include "pace_gate.hpp"
 #include "uninstall.hpp"   // cache_name
 
@@ -41,9 +41,10 @@ std::atomic<unsigned> g_changes{0};   // changes()
 // unlinked, its target left alone. Logged with the steady clock ("at <ms>"), so a stall can be measured from nx.log: the
 // start, every kDeleteLogEvery entries, and the end with the totals and the slowest single entry (src/mods' paced
 // removal logs the same way to launcher.log). Its stops (cache_refresh.hpp): asked before each entry; none is removed after.
+// A saveNN.ff7 is never deleted: it goes to save-trash (mods.h ff7_mods_keep_save), or stays, and so do the folders it is in.
 struct Pacer {
     using clock = std::chrono::steady_clock;
-    std::string what;
+    std::string what, trash;
     const Stop &stop;
     bool stopped = false;
     unsigned long long bytes = 0;   // of the files removed
@@ -52,7 +53,7 @@ struct Pacer {
     long long slowest_ns = 0, paused_ns = 0;
     static long long ms(clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(d).count(); }
     static long long at() { return ms(clock::now().time_since_epoch()); }
-    Pacer(std::string w, const Stop &s) : what(std::move(w)), stop(s) {
+    Pacer(std::string w, std::string t, const Stop &s) : what(std::move(w)), trash(std::move(t)), stop(s) {
         log("launcher: removing %s: paced (%d ms on, %d ms off); at %lld ms", what.c_str(), kDeleteBurstMs, kDeletePauseMs, at());
     }
     bool over() { return stopped = stopped || shutdown_requested() || (stop && stop()); }
@@ -86,6 +87,8 @@ void remove_paced(const std::string &path, Pacer &pace) {
         for (const std::string &n : names) remove_paced(path + "/" + n, pace);
         if (pace.stopped) return;
         ::rmdir(path.c_str());
+    } else if (S_ISREG(st.st_mode) && ff7_mods_save_number(path.c_str()) >= 0) {
+        ff7_mods_keep_save(path.c_str(), pace.trash.c_str());
     } else {
         if (::unlink(path.c_str()) == 0 && S_ISREG(st.st_mode)) pace.bytes += (unsigned long long)st.st_size;
     }
@@ -96,10 +99,10 @@ bool there(const std::string &path) {
     return ::lstat(path.c_str(), &st) == 0;
 }
 // false: stopped. what: its name in the log lines ("": path). *bytes (may be null) grows by what the files held.
-bool remove_tree_paced(const std::string &path, const Stop &stop, unsigned long long *bytes = nullptr, const std::string &what = "") {
+bool remove_tree_paced(const Paths &p, const std::string &path, const Stop &stop, unsigned long long *bytes = nullptr, const std::string &what = "") {
     if (!there(path)) return true;   // nothing there: no lines
     note_change();
-    Pacer pace(what.empty() ? path : what, stop);
+    Pacer pace(what.empty() ? path : what, p.trash(), stop);
     remove_paced(path, pace);
     note_change();
     if (bytes) *bytes += pace.bytes;
@@ -132,11 +135,11 @@ enum class Gone { Yes, Later, Half };   // Later: stopped, the rest set aside; H
 Gone delete_dir(const Paths &p, const std::string &path, const Stop &stop) {
     if (!there(path)) return Gone::Yes;
     const std::string aside = move_aside(p, path);
-    if (!aside.empty()) return remove_tree_paced(aside, stop, nullptr, path) ? Gone::Yes : Gone::Later;
+    if (!aside.empty()) return remove_tree_paced(p, aside, stop, nullptr, path) ? Gone::Yes : Gone::Later;
     // Emptied in its place: the player does not stop that (the game would run with the old copy's files), only the exit
     // does. The stamp is nobody's from here on and goes last, so the mods' load never serves what an exit leaves.
     if (path.rfind(p.modcache() + "/", 0) == 0) write_atomic(path + "/.ff7r-stamp", FF7_MODS_STALE_STAMP, nullptr);
-    return remove_tree_paced(path, nullptr, nullptr, path) ? Gone::Yes : Gone::Half;
+    return remove_tree_paced(p, path, nullptr, nullptr, path) ? Gone::Yes : Gone::Half;
 }
 Gone delete_key(const Paths &p, const std::string &key, const Stop &stop) {
     const Gone a = delete_dir(p, p.modcache() + "/" + key, stop), b = delete_dir(p, p.cache("modfiles") + "/" + key, stop);
@@ -174,10 +177,10 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
         if (::lstat(p.modcache().c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) old.push_back(p.modcache());   // a link: only it goes
         else for (const std::string &m : list_dir(p.modcache())) if (!is_aside(m)) old.push_back(p.modcache() + "/" + m);
         for (const std::string &d : old)
-            if (there(d) && (d == p.modcache() || move_aside(p, d).empty())) out = remove_tree_paced(d, nullptr, &n) && out;
+            if (there(d) && (d == p.modcache() || move_aside(p, d).empty())) out = remove_tree_paced(p, d, nullptr, &n) && out;
         bool whole = out;
         for (const std::string &m : list_dir(p.modcache()))
-            if (is_aside(m)) whole = remove_tree_paced(p.modcache() + "/" + m, stop, &n) && whole;
+            if (is_aside(m)) whole = remove_tree_paced(p, p.modcache() + "/" + m, stop, &n) && whole;
         if (out) {
             s.set_int("modcache_format", kModCacheFormat);
             save_or_log(s, "modcache_format");
@@ -189,7 +192,7 @@ void refresh(const Paths &p, LauncherSettings &s, const ModLibrary &lib, const s
     const std::string stamps_file = p.at("modcache.stamps");
     if (s.get_string("cache_app_version") != kit_version) {   // the kit was updated: the menu caches only (S1c Task 15)
         unsigned long long n = 0;
-        const bool a = remove_tree_paced(p.cache("modfiles"), stop, &n), b = remove_tree_paced(p.cache("sfx"), stop, &n);
+        const bool a = remove_tree_paced(p, p.cache("modfiles"), stop, &n), b = remove_tree_paced(p, p.cache("sfx"), stop, &n);
         if (a && b) {   // stopped: the version is not stored, so the next Play clears them
             s.set_string("cache_app_version", kit_version);
             save_or_log(s, "cache_app_version");
@@ -280,7 +283,7 @@ long long cache_bytes(const Paths &p, const Stop &stop) {
 // Departure from the Java (which deletes the mod cache folder only): cache/modfiles/ holds the unpacked files of the same mods
 // (cache_bytes counts both), and a "cleared" cache that kept half of them would not free the space shown.
 bool clear(const Paths &p, const Stop &stop) {
-    const bool a = remove_tree_paced(p.modcache(), stop), b = remove_tree_paced(p.cache("modfiles"), stop);
+    const bool a = remove_tree_paced(p, p.modcache(), stop), b = remove_tree_paced(p, p.cache("modfiles"), stop);
     return a && b;
 }
 
@@ -291,13 +294,33 @@ bool clear_on_start_wanted(const Paths &p, const LauncherSettings &s) {
 void clear_on_start_if_set(const Paths &p, const LauncherSettings &s, const Stop &stop) {   // M4b-R21
     if (!s.get_bool("modcache_clear_on_close")) return;
     unsigned long long n = 0;
-    const bool whole = remove_tree_paced(p.modcache(), stop, &n);   // lstat-based: a symlinked modcache is unlinked, its target left alone
+    const bool whole = remove_tree_paced(p, p.modcache(), stop, &n);   // lstat-based: a symlinked modcache is unlinked, its target left alone
     make_dirs(p.modcache());
     log("launcher: mod cache cleared at start (%s%s)", ModDownloader::human((long long)n).c_str(),
         whole ? "" : " so far: stopped, the next start goes on");
 }
 
 bool set_aside(const Paths &p, const std::string &path) { return !there(path) || !move_aside(p, path).empty(); }
+
+namespace {
+bool keep_saves(const Paths &p, const std::string &dir, ff7mods::PaceGate *gate) {   // false: one stays, or a folder cannot be read
+    std::vector<std::string> subs, saves;
+    bool all = list_entries(dir, gate, [&](const DirEntry &e) {
+        if (e.type == 'd') subs.push_back(dir + "/" + e.name);
+        else if (e.type == 'f' && ff7_mods_save_number(e.name.c_str()) >= 0) saves.push_back(dir + "/" + e.name);
+        return true;
+    }) == Listed::Whole;
+    for (const std::string &s : saves) all = ff7_mods_keep_save(s.c_str(), p.trash().c_str()) && all;
+    for (const std::string &s : subs) all = keep_saves(p, s, gate) && all;
+    return all;
+}
+}  // namespace
+bool remove_in_place(const Paths &p, const std::string &path) {
+    struct stat st;
+    ff7mods::PaceGate gate(true);
+    if (::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && !keep_saves(p, path, &gate)) return false;
+    return remove_tree(path);
+}
 
 bool has_set_aside(const Paths &p) {
     for (const std::string &n : list_dir(p.modcache())) if (is_aside(n)) return true;
@@ -306,7 +329,7 @@ bool has_set_aside(const Paths &p) {
 
 bool remove_set_aside(const Paths &p, const Stop &stop) {
     for (const std::string &n : list_dir(p.modcache()))
-        if (is_aside(n) && !remove_tree_paced(p.modcache() + "/" + n, stop)) return false;
+        if (is_aside(n) && !remove_tree_paced(p, p.modcache() + "/" + n, stop)) return false;
     return true;
 }
 
@@ -428,7 +451,7 @@ bool remove_unused_copies(const Paths &p, const ModLibrary &lib, const std::func
         if (total) note_change();
         if (total && progress) progress(0, total);
         std::optional<Pacer> pace;   // (it logs its start and its end)
-        if (total) pace.emplace("old copies of mod files in " + p.modcache(), stop);
+        if (total) pace.emplace("old copies of mod files in " + p.modcache(), p.trash(), stop);
         auto over = [&] { return stopped = stopped || (pace ? pace->over() : shutdown_requested() || (stop && stop())); };
         for (CopyFolder &f : look) {
             if (over()) break;

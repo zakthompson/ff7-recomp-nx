@@ -18,6 +18,8 @@ namespace CacheRefresh {
 // deleted from there; the next refresh deletes what a stop left of it. Where it cannot be moved it is emptied in its place,
 // marked as nobody's (FF7_MODS_STALE_STAMP), and only the exit stops that. A clear of the whole cache works in place: of
 // each folder .ff7r-prepared goes first and .ff7r-stamp last, so what a stop leaves is still known for the copy it is from.
+// No delete here takes a save: a saveNN.ff7 it meets is moved to save-trash/ (mods.h ff7_mods_keep_save); one that cannot be
+// stays, with the folders it is in, and the next delete tries again.
 using Stop = std::function<bool()>;
 
 // The mod cache's format (S1c Task 15): what this build's unpacking makes in modcache/. A build that unpacks differently
@@ -58,6 +60,9 @@ void clear_on_start_if_set(const Paths &p, const LauncherSettings &s, const Stop
 // path (a mod, or its cache folder) moved out of the way in one rename, to be deleted by remove_set_aside: quick, for the UI
 // thread. True when nothing is at path any more; false (logged) when it could not be moved.
 bool set_aside(const Paths &p, const std::string &path);
+// path, a mod or an old copy of one that could not be set aside, deleted where it is; the saves in it first go to save-trash/.
+// True: gone. When one of them cannot be moved nothing else is deleted.
+bool remove_in_place(const Paths &p, const std::string &path);
 bool has_set_aside(const Paths &p);
 bool remove_set_aside(const Paths &p, const Stop &stop = nullptr);   // false: stopped (the next Play goes on)
 // modcache/<key> and cache/modfiles/<key> (cache_name), moved aside and deleted. False: stopped (the next Play goes on)

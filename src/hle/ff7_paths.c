@@ -132,10 +132,11 @@ static int has_device_prefix(const char *s) { return ff7_paths_device_prefix(s);
 static __thread int g_no_mods;   /* ff7_host_path_no_mods: this thread's mapping skips the mod overlay */
 static __thread int g_for_write; /* hle_host_path_write: a mod's file is one on the card */
 
-/* The file a mod puts in rel's place (under the game folder), or NULL */
-static const char *mod_file(const char *rel, char *buf, unsigned n) {
+/* The file a mod puts in rel's place (under the game folder), or NULL: own, the game folder's file, opens. For a save file
+ * that is so whenever own is there, and at every write (mods.h ff7_mods_redirect_own). */
+static const char *mod_file(const char *rel, const char *own, char *buf, unsigned n) {
     if (g_no_mods) return NULL;
-    return g_for_write ? ff7_mods_redirect_write(rel, buf, n) : ff7_mods_redirect(rel, buf, n);
+    return ff7_mods_redirect_own(rel, own, g_for_write, buf, n);
 }
 
 #ifdef FF7_PERF_PROBES
@@ -195,7 +196,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
         if (gl && !strncasecmp(buf, game_root, gl) && buf[gl] == '/') {
             char rel[1024], mod[1024];
             snprintf(rel, sizeof rel, "%s", buf + gl + 1);
-            if (mod_file(rel, mod, sizeof mod)) {
+            if (mod_file(rel, buf, mod, sizeof mod)) {
                 MAP_FLAG(FF7R_PERF_OPEN_MOD);
                 if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, mod);
                 source_note(rel, 1);
@@ -279,7 +280,7 @@ static const char *host_path(const char *guest, char *buf, unsigned n) {
         if (len >= sizeof out) break;
     }
     /* 7th Heaven mods (src/mods/mods.h): a replaced game file opens its replacement. */
-    if (len && mod_file(out, buf, n)) {
+    if (len && mod_file(out, out, buf, n)) {
         MAP_FLAG(FF7R_PERF_OPEN_MOD);
         if (path_trace) fprintf(stderr, "[path] %s -> %s (mod)\n", guest, buf);
         return buf;

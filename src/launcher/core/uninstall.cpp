@@ -40,13 +40,13 @@ bool uninstall(const Paths &p, ModLibrary &lib, ModCatalog &cat, const std::stri
     // Moved aside, not deleted here: a folder mod, and an archive's folder in the mod cache, can be tens of thousands of
     // files (minutes on an SD card), and this runs on the UI thread. A mod that cannot be moved is deleted here, as before.
     const std::string mod = lib.mods_dir() + "/" + file;
-    if (!CacheRefresh::set_aside(p, mod) && !remove_tree(mod)) return fail("cannot delete " + file);
+    if (!CacheRefresh::set_aside(p, mod) && !CacheRefresh::remove_in_place(p, mod)) return fail("cannot delete " + file);
     // L2 fix round 1: a placement's leftovers must not bring the mod back either: <file>.old (a delete that failed) and
     // its journal. A .old that still cannot be deleted keeps a journal marked "in", so recover_old deletes it later and
     // never puts it back. Only with a journal: a "<file>.old" without one is a mod of the player's (recover_old's rule).
     const std::string old = lib.mods_dir() + "/" + file + ".old", journal = p.downloads() + "/" + file + ".placing";
     if (is_file(journal)) {
-        if (CacheRefresh::set_aside(p, old) || remove_tree(old)) {
+        if (CacheRefresh::set_aside(p, old) || CacheRefresh::remove_in_place(p, old)) {
             std::remove(journal.c_str());
             log("launcher: uninstall %s: its placement's .old and journal gone", file.c_str());
         } else {
