@@ -8,7 +8,7 @@ technical detail or figures. Empty this list after the release.
 New:
 - **Faster loads with mods.** Most mod files are now read straight from the mod itself instead of from an unpacked copy.
 - **Mods need less room on the SD card.** Only mods with compressed files are still unpacked.
-- (Open until the console test, `FF7_BATTLE_RES`:) **Smoother battles in handheld on the original Switch.** With Resolution on Automatic, battles are drawn at exactly the size of the console's screen.
+- **More headroom in handheld battles on the original Switch.** With Resolution on Automatic, battles are drawn at exactly the size of the console's screen.
 
 Fixed:
 - **Your saves are always your own.** A mod that brings its own save file no longer takes the place of yours. Progress that went into such a file comes back to your save list when you play with that mod on, maybe under another number. If all ten save files are taken, it is in the folder `save-trash`. If the mod is a folder (not an .iro file), it stays in the mod's folder, or goes to `save-trash` when you remove or update that mod. Import saves brings it back from there.

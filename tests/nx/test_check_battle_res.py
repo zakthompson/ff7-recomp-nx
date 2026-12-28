@@ -12,6 +12,7 @@ HAND = "[00000000] INFO: FF7_BATTLE_RES=screen: battles are drawn at 1280x720, t
 DOCK = "[00000225] INFO: FF7_BATTLE_RES=screen: battles are drawn at 2562x1440 as everything else: docked"
 SMALL = "[00000923] INFO: FF7_BATTLE_RES: from here 1280x720 (mode 1)"
 BACK = "[00001822] INFO: FF7_BATTLE_RES: from here 1708x960 (mode 3)"
+OVER = "[00001880] [BATTLE] End of current battle"
 
 
 def test_good_runs():
@@ -38,6 +39,9 @@ def test_good_runs():
     ([HAND, SMALL, BACK], 1, True, "no dock"),
     ([HAND, SMALL, DOCK, SMALL, HAND, SMALL], 1, True, "docked"),
     ([HAND, SMALL, DOCK, HAND], 1, True, "after an undock"),                       # still in the battle, and never small again
+    # the battle ends while docked: the next one's 1280x720 is no return in the same battle
+    ([HAND, SMALL, DOCK, OVER, HAND, SMALL, BACK], 2, True, "after an undock"),
+    ([HAND, SMALL, BACK], 2, True, "try another save"),
 ])
 def test_bad_runs(lines, battles, docks, word):
     said = check.judge(lines, battles, docks)

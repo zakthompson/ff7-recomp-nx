@@ -987,7 +987,14 @@ battle's swirl after a change makes its capture textures again, a hitch that `FF
   "not known", not "no difference". And the least that counts is weak: of made-up runs without any effect one in six passes with 4 pairs, one in sixteen with 17
   (three minutes). So take the long run, and a difference near twice its error not as proof.
 
-The size a battle is drawn at (`FF7_BATTLE_RES`, `src/host/ff7_battle_res.h`, `patches/ffnx/nx-0048`). Not yet judged on a console: a trial.
+The size a battle is drawn at (`FF7_BATTLE_RES`, `src/host/ff7_battle_res.h`, `patches/ffnx/nx-0048`). Switch 1's default since 0.2.2. Measured on the console, handheld, battles held
+at 384 MHz, `alt` with `FF7_GPU_PASSES=1`, 39 pairs of neighbouring 10 s turns in one boot, with whatever CRT look was on (the log does not name it), real
+ms, 1280x720 minus 1708x960: the sum of the passes -2.91 +- 0.07 (12.18 on average at 1708x960, 9.25 at 1280x720), `scene` -2.49 +- 0.06, `menu`
+-0.64 +- 0.03, `shadow` +0.21 +- 0.02, `post` no difference. Frames later than 25 ms: 0.30% and 0.35%. These battles were light: the run shows more room,
+not fewer late frames. The tester said it looked exactly the same and did not notice the switching points, and saw nothing odd in summons and battles,
+handheld and docked. Docked and undocked in one battle: the usual size docked, 1280x720 again from the next clear. HOME and fleeing without trouble,
+a clean exit, no crash. Not seen: a movie with the RGB10A2 scene format (only the opening logos), game over, scripted battles, the arena, shapes other
+than the one used.
 - **Why 2x was more than the screen.** FFNx draws the scene at a whole multiple of the game's 640x480 (854x480 wide) and shrinks it to the display in the last
   pass. For the console's own 1280x720 Automatic takes the nearest one, 1.5 rounded up: 2x, 1708x960, which is 1.78 times the pixels the screen has. The
   surplus is seen as smoothing only.

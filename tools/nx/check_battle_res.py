@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 USUAL, SMALL = "1708x960", "1280x720"
 MADE = re.compile(r"FF7_BATTLE_RES=screen: battles are drawn at (\d+x\d+)(?:, the screen's own size, everything else at (\d+x\d+)| as everything else: (docked))")
 CHANGE = re.compile(r"FF7_BATTLE_RES: from here (\d+x\d+) \(mode (\d+)\)")
+OVER = "[BATTLE] End of current battle"   # FFNx's own line, docked too: a battle that ends there logs no change
 BATTLE = 1
 
 
@@ -32,6 +33,9 @@ def judge(lines, battles, docks):
     cut = False        # a dock came while the small size was in use: the battle goes on after the undock
     seen = 0           # docks in a battle that were followed by the small size again
     for line in lines:
+        if OVER in line:
+            cut = False
+            continue
         m = MADE.search(line)
         if m:
             size, usual, dock = m.groups()
@@ -75,7 +79,8 @@ def judge(lines, battles, docks):
         wrong.append(f"the run ends at {SMALL}")
     if docks:
         if not seen:
-            wrong.append(f"no dock in a battle, or not {SMALL} again after an undock in it")
+            wrong.append(f"docked and undocked run: no dock in a battle, or not {SMALL} again after an undock in it. Both must come within one battle, "
+                         "at a fixed period of frames, so short battles can miss it: try another save")
     elif begun != battles:
         wrong.append(f"{begun} battles began at {SMALL}, not {battles}")
     return wrong
