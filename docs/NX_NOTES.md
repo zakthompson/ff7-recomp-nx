@@ -519,7 +519,7 @@ none set. Measurements: `docs/NX_CONSOLE_QUEUE.md`, Q-S1c-1 to Q-S1c-21.
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 | `FF7_GPU_PASSES` | 0 | Switch 1, a measuring setting, only with `FF7_PERF=1`. `1`: the GPU's time in each render pass on every window's frame line ("The GPU's time in each pass", below; `patches/bgfx/nx-0013`, `patches/ffnx/nx-0047`). The renderer waits for the GPU between two passes, so frames take a little longer: not a setting to play with. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): pass times compare only at one GPU clock, and the longer frames can bring the boost by themselves. Unset or `0`: no wait, no query, no word in the log. Anything else: `0`, with a line. One line at start-up when it is on; without `FF7_PERF=1`, and on Switch 2, one line says that nothing is measured. |
 | `FF7_SCENE_FORMAT` | `rgb10a2` (Switch 1) | Switch 1: the colour format of the target the scene is drawn into ("The scene target's format", below; `src/host/ff7_scene_format.h`, `patches/ffnx/nx-0047`). `rgb10a2`: 4 bytes a pixel, 10 bits a colour and 2 of alpha. `rgba16`: 8 bytes, FFNx's own choice and the default up to 0.2.1: the way back. `alt` (for measuring): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay) and in the log at each change. Anything else: the default, with a note. One line at start-up names the format. A GPU that cannot draw into RGB10A2 gets FFNx's own choice, which that line names. Switch 2 and the Mac keep FFNx's own choice, with nothing in the log; on Switch 2 one line says so when it is set. Use one `alt` setting at a time: their turns are equally long. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): the slower format is late more often, so with the default it gets the faster clock more often. |
-| `FF7_BATTLE_RES` | `screen` (Switch 1) | Switch 1, in the hand, Resolution on Automatic: the size a battle is drawn at ("The size a battle is drawn at", below; `src/host/ff7_battle_res.h`, `patches/ffnx/nx-0048`). `screen`: the console's own 1280x720 (960x720 in 4:3). `full`: 1708x960 as everything else, as up to 0.2.1: the way back. `alt` (for measuring): both, in turns of 10 s of battle, the one in use named top left (the quick menu's overlay) and in the log at each change; `FF7_SCENE_FORMAT=alt` is then left out, with a line. Anything else: the default, with a note. One line at start-up, and at each dock and undock, names the battle's size, or why it is the usual one. Ignored on Switch 2 and docked, with a line when it is set. Handheld, set `FF7_BATTLE_CLOCK=1` with `alt`. |
+| `FF7_BATTLE_RES` | `screen` (Switch 1) | Switch 1, in the hand, Resolution on Automatic: the size a battle is drawn at ("The size a battle is drawn at", below; `src/host/ff7_battle_res.h`, `patches/ffnx/nx-0048`). `screen`: the size of the picture on the console's own screen, 1280x720 (960x720 in 4:3). `full`: 1708x960 as everything else, as up to 0.2.1: the way back; a player's is Resolution 2× in the launcher. `alt` (for measuring): both, in turns of 10 s of battle, the one in use named top left (the quick menu's overlay) and in the log at each change; `FF7_SCENE_FORMAT=alt` is then left out, with a line. Anything else: the default, with a note. One line at start-up, and at each dock and undock, names the battle's size, or why it is the usual one. Ignored on Switch 2 and docked, with a line when it is set. Handheld, set `FF7_BATTLE_CLOCK=1` with `alt`. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -994,21 +994,30 @@ ms, 1280x720 minus 1708x960: the sum of the passes -2.91 +- 0.07 (12.18 on avera
 not fewer late frames. The tester said it looked exactly the same and did not notice the switching points, and saw nothing odd in summons and battles,
 handheld and docked. Docked and undocked in one battle: the usual size docked, 1280x720 again from the next clear. HOME and fleeing without trouble,
 a clean exit, no crash. Not seen: a movie with the RGB10A2 scene format (only the opening logos), game over, scripted battles, the arena, shapes other
-than the one used.
+than the one used. That run had `FF7_BATTLE_RES=alt`. The default (unset, so `screen`) has only run headless so far.
 - **Why 2x was more than the screen.** FFNx draws the scene at a whole multiple of the game's 640x480 (854x480 wide) and shrinks it to the display in the last
   pass. For the console's own 1280x720 Automatic takes the nearest one, 1.5 rounded up: 2x, 1708x960, which is 1.78 times the pixels the screen has. The
   surplus is seen as smoothing only.
-- **Rule.** Switch 1, in the hand, "Resolution" on Automatic, in a battle: 720 lines high, the width in the usual target's own proportion and even: 1280 in
-  16:9, 1152 in 16:10, 960 in 4:3 and stretched. In 16:9 and 4:3 the last pass then puts one pixel on one. In 16:10 nearly:
-  FFNx keeps the picture's place on the screen in whole units (691 wide at 38, for 691.2 at 38.4), so it is under a pixel off. Stretched, 960 becomes
-  1280. Never more than the usual size.
+- **Rule.** Switch 1, in the hand, "Resolution" on Automatic, in a battle: 720 lines high, as wide as the picture is on the screen, and even: 1280 in
+  16:9 and stretched, 1152 in 16:10, 960 in 4:3. The last pass then puts one pixel on one. In 16:10 nearly:
+  FFNx keeps the picture's place on the screen in whole units (691 wide at 38, for 691.2 at 38.4), so it is under a pixel off. Never more than the
+  usual size. Stretched, the game's 640x480 is drawn 2 times as wide and 1.5 times as high (usually 1280x960): the scales across and down differ there,
+  so no code may take one for both.
   Everything else is as before: docked, fields, the map, menus outside battle, the results, movies, a Resolution set to a number (2x too), a mod's
   1x, Switch 2, the Mac. The launcher says whether it is Automatic (`ff7r_resolution_auto` in FFNx.toml, written on Switch 1 only), since both write
   2 for the scale.
+- **The way back for a player.** Resolution 2× in the launcher: battles are then drawn at 1708x960 like everything else, as up to 0.2.1. For a test,
+  `FF7_BATTLE_RES=full` does the same.
 - **When it changes.** At the battle's first clear of the picture, after its load, with the swirl's black last frame on the screen; and back at the first
   clear after the battle, as a rule the results screen's. Never in the middle of a fight, but for `alt` and a dock. The second target is made with the
   first (start, dock, undock), not in the battle. It has its own depth buffer. Memory: 7.4 MB (1280x720, 4 bytes of colour and 4 of depth); 11.1 MB
-  with `FF7_SCENE_FORMAT=rgba16`, 14.7 with that one's `alt`. Antialiasing multiplies it, as it does the usual target.
+  with `FF7_SCENE_FORMAT=rgba16`, 14.7 with that one's `alt`. Antialiasing multiplies it, as it does the usual target (4x: 33 MB).
+- **Too little memory.** The driver takes the GPU's memory from the host heap (`memalign` in `src/nx/libdrm_nouveau`, `ff7_bo_make`). When there is none, it
+  writes a line in its log, bgfx goes on as if nothing were wrong, and battles would probably be black. So the heap's free part is asked first (`ff7_platform_mem_free`, which may say too little,
+  never too much): the target is made only with its own bytes and 512 MB free. That is the reserve of the kept textures and the kept world mesh
+  (`FF7_WK_RESERVE`, `src/host/ff7_world_keep.h`), more than a whole game with a texture pack has used. Else battles keep the usual size, and the start
+  line says so with the free MB; the same when bgfx has no number left for the target. Asked again at each dock and undock. The free memory need not be
+  in one piece; with 512 MB of it, that is taken as good enough. On the Mac: `FF7_TEST_HEAP_MB=1`.
 - **How to measure.** `FF7_BATTLE_RES=alt` with `FF7_PERF=1`, `FF7_GPU_PASSES=1` and `FF7_BATTLE_CLOCK=1`: both sizes in turns of 10 s of battle, the one in
   use named top left ("Scene: 1280x720"), the usual one first. The frame lines have `| scene full` or `| scene screen`, and `perf_report.py` sets the two side
   by side ("battle sizes in turns") with the difference between neighbouring turns, `screen minus full`, by the same code as the formats': stand still and
@@ -1017,7 +1026,8 @@ than the one used.
   are one pixel wide and some two, crisp but uneven, where the shrunk picture was even and softer. Edges of models are not smoothed by the shrinking any
   more. Lines of one unit are one or two pixels wide, never none. Cut-outs (the lists' scroll areas, the letterbox) are rounded outwards, so that no
   last line is missing.
-- **CRT looks.** TV, sharp monitor and soft TV read a grid of 427x240 cells whatever the scene's size, and Classic's scanlines and mask go by the game's 240
+- **CRT looks.** TV, sharp monitor and soft TV read a grid of 427x240 cells whatever the scene's size (320x240 in 4:3 and stretched; the shader takes that
+  from the target's shape, so for a stretched battle the renderer tells it, `FSHDRFlags.w` 64), and Classic's scanlines and mask go by the game's 240
   lines and the display's pixels. A cell is read with one tap in its middle: of 720 lines that is one pixel, of 960 the mean of four, so the three cell
   looks can be a little crisper, and shimmer a little more, in such a battle. Sharpen alone goes by the scene's pixels: its four neighbours are one screen pixel away in such a battle and 0.75 outside it, so
   it works a little wider there.

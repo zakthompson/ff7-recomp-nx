@@ -8,7 +8,7 @@ SPEC = importlib.util.spec_from_file_location("check_battle_res", Path(__file__)
 check = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check)
 
-HAND = "[00000000] INFO: FF7_BATTLE_RES=screen: battles are drawn at 1280x720, the screen's own size, everything else at 1708x960"
+HAND = "[00000000] INFO: FF7_BATTLE_RES=screen: battles are drawn at 1280x720, the size of the picture on the screen, everything else at 1708x960"
 DOCK = "[00000225] INFO: FF7_BATTLE_RES=screen: battles are drawn at 2562x1440 as everything else: docked"
 SMALL = "[00000923] INFO: FF7_BATTLE_RES: from here 1280x720 (mode 1)"
 BACK = "[00001822] INFO: FF7_BATTLE_RES: from here 1708x960 (mode 3)"

@@ -127,6 +127,33 @@ def test_the_battles_size():
     assert init.index("ff7rBattleSetup();") < init.index("ff7rSceneSetup();") < init.index("prepareFramebuffer();")
 
 
+def test_the_battles_target_is_said_only_when_it_is_there():
+    """an allocation that fails in the driver reaches nobody: the free memory is asked first, a target bgfx did not make counts as none, and the
+    line is written after both; its sizes are the rule's, which goes by the picture's place on the screen"""
+    r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
+    t = r[r.index("void Renderer::ff7rBattleTargets("):r.index("void Renderer::ff7rBattleTargetsGone()")]
+    asked = t[:t.index("ff7_battle_rule(")]
+    assert re.search(r"ff7r_measured_here\(\) \? ff7_platform_mem_free\(INT64_MAX\) : -1", asked), "nobody asks on Switch 2"
+    assert "ff7_battle_pixel(" in asked and "viewWidth" in asked
+    made = t.index("sizeOther = bgfx::createFrameBuffer(")
+    assert t.index("bgfx::isValid(colour) && bgfx::isValid(depth)") < made, "bgfx reads beside its table for a texture that is none"
+    none = re.search(r"if \(!bgfx::isValid\(sizeOther\)\) why = FF7_BATTLE_NOT_MADE;", t)
+    assert none and made < none.start() < t.index("const std::string what")
+    for why in ("FF7_BATTLE_NO_MEMORY", "FF7_BATTLE_NOT_MADE"):
+        assert t.count(why) >= 1, why
+    assert t.count("why == FF7_BATTLE_SMALL\n") == 1 and "the screen's own size" not in t
+
+
+def test_the_crt_cells_keep_the_games_shape():
+    """stretched, a battle's target is 1280x720 for a 4:3 picture: the styled CRT looks counted their columns from the target's shape, and would have
+    427 in a battle and 320 outside it. The renderer says so in FSHDRFlags.w, above the bits the Sharpen setting takes (at most 3 + 4 * 10)"""
+    r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
+    assert r.count("crt_filter && crt_style > 0 && battle.small && !widescreen_enabled ? 64.0f : 0.0f") == 1
+    for name in ("FFNx.post.frag", "FFNx.post.ntscj.frag"):
+        shader = read("FFNx", f"misc/{name}")
+        assert shader.count("FSHDRFlags.w > 63.5 ? 320.0 : floor(240.0 * ts.x / ts.y + 0.5)") == 1, name
+
+
 def test_a_change_of_size_clears_the_depth_too():
     """the other size has a depth buffer of its own, last used by the last battle or before it"""
     c = re.sub(r"//[^\n]*", "", read("FFNx", "src/common.cpp"))

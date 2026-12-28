@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 USUAL, SMALL = "1708x960", "1280x720"
-MADE = re.compile(r"FF7_BATTLE_RES=screen: battles are drawn at (\d+x\d+)(?:, the screen's own size, everything else at (\d+x\d+)| as everything else: (docked))")
+MADE = re.compile(r"FF7_BATTLE_RES=screen: battles are drawn at (\d+x\d+)(?:, the size of the picture on the screen, everything else at (\d+x\d+)| as everything else: (docked))")
 CHANGE = re.compile(r"FF7_BATTLE_RES: from here (\d+x\d+) \(mode (\d+)\)")
 OVER = "[BATTLE] End of current battle"   # FFNx's own line, docked too: a battle that ends there logs no change
 BATTLE = 1

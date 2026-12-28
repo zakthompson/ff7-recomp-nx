@@ -1,5 +1,5 @@
 /* test_battle_res.c - src/host/ff7_battle_res.h (FF7_BATTLE_RES, FFNx nx-0048): the setting's text; which size a battle is drawn at, by console,
- * docked, Resolution, module, aspect and sizes; when the target changes; the turns of "alt"; and a scissor's edges at a size that is no
+ * docked, Resolution, module, aspect, sizes and free memory; when the target changes; the turns of "alt"; and a scissor's edges at a size that is no
  * whole multiple of the game's. Built and run by tools/test_nx_pure.sh. */
 #include <stdio.h>
 #include "ff7_battle_res.h"
@@ -24,10 +24,17 @@ static void test_text(void)
     }
 }
 
-/* a Switch 1 in the hand, Resolution on Automatic, 16:9, in a battle */
+/* a Switch 1 in the hand, Resolution on Automatic, 16:9, in a battle; RGB10A2 and 32 bits of depth, plenty of memory */
 static ff7_battle_in usual(void)
 {
-    const ff7_battle_in in = { FF7_BATTLE_SCREEN, 1, 0, 1, 1, 1708, 960 };
+    const ff7_battle_in in = { FF7_BATTLE_SCREEN, 1, 0, 1, 1, 1708, 960, 1280, 8, 1600ll << 20 };
+    return in;
+}
+static ff7_battle_in shape(int full_w, int view_w)
+{
+    ff7_battle_in in = usual();
+    in.full_w = full_w;
+    in.view_w = view_w;
     return in;
 }
 
@@ -45,9 +52,10 @@ static void test_rule(void)
     ff7_battle_in in = usual();
     CHECK(is(in, 1280, 720, FF7_BATTLE_SMALL));                           /* the screen's own, not 1281 */
     in.knob = FF7_BATTLE_ALT;  CHECK(is(in, 1280, 720, FF7_BATTLE_SMALL));
-    /* the other aspects: the target's own proportion at the screen's height */
-    in = usual(); in.full_w = 1536; CHECK(is(in, 1152, 720, FF7_BATTLE_SMALL));   /* 16:10 */
-    in = usual(); in.full_w = 1280; CHECK(is(in, 960, 720, FF7_BATTLE_SMALL));    /* 4:3 and stretched */
+    /* the other shapes: as wide as the picture is on the screen */
+    CHECK(is(shape(1536, 1152), 1152, 720, FF7_BATTLE_SMALL));   /* 16:10 */
+    CHECK(is(shape(1280, 960), 960, 720, FF7_BATTLE_SMALL));     /* 4:3 */
+    CHECK(is(shape(1280, 1280), 1280, 720, FF7_BATTLE_SMALL));   /* stretched: the same target as 4:3's, shown on every column */
     /* everything else is as before */
     in = usual(); in.knob = FF7_BATTLE_FULL; CHECK(is(in, 1708, 960, FF7_BATTLE_ASKED));
     in = usual(); in.here = 0;               CHECK(is(in, 1708, 960, FF7_BATTLE_ELSEWHERE));
@@ -59,13 +67,36 @@ static void test_rule(void)
     in = usual(); in.full_w = 1281; in.full_h = 720; CHECK(is(in, 1281, 720, FF7_BATTLE_NO_LARGER));
     /* a larger Automatic one: still the screen's */
     in = usual(); in.full_w = 2562; in.full_h = 1440; CHECK(is(in, 1280, 720, FF7_BATTLE_SMALL));
-    for (int w = 640; w < 6000; w++) {   /* even, and never larger */
-        in = usual(); in.full_w = w;
-        const ff7_battle_size s = ff7_battle_rule(&in, &why);
-        CHECK(s.w % 2 == 0 && s.w <= w && s.h == 720);
-        if (fails) break;
-    }
+    for (int w = 640; w < 6000; w++)   /* even, and never larger than the usual target or the picture on the screen */
+        for (int view = 640; view <= 1281; view += 7) {
+            in = shape(w, view);
+            const ff7_battle_size s = ff7_battle_rule(&in, &why);
+            CHECK(s.w % 2 == 0 && s.w <= w && s.w <= view && s.w + 2 > (w < view ? w : view) && s.h == 720);
+            if (fails) return;
+        }
     CHECK(ff7_battle_docked(1920, 1080) && !ff7_battle_docked(1280, 720));
+}
+
+/* The second target needs memory: with too little there is none, and the size said is the usual one */
+static void test_memory(void)
+{
+    /* bytes a pixel: colour and depth, each as often as antialiasing takes a sample, and with it the colour once more, put together */
+    CHECK(ff7_battle_pixel(4, 4, 1) == 8 && ff7_battle_pixel(8, 4, 1) == 12 && ff7_battle_pixel(12, 4, 1) == 16);
+    CHECK(ff7_battle_pixel(4, 4, 2) == 20 && ff7_battle_pixel(4, 4, 4) == 36 && ff7_battle_pixel(4, 4, 16) == 132);
+    const int64_t need = (512ll << 20) + 1280 * 720 * 8;
+    ff7_battle_in in = usual();
+    in.free_bytes = need;     CHECK(is(in, 1280, 720, FF7_BATTLE_SMALL));
+    in.free_bytes = need - 1; CHECK(is(in, 1708, 960, FF7_BATTLE_NO_MEMORY));
+    in.free_bytes = 0;        CHECK(is(in, 1708, 960, FF7_BATTLE_NO_MEMORY));
+    in.free_bytes = -1;       CHECK(is(in, 1280, 720, FF7_BATTLE_SMALL));   /* the platform cannot tell */
+    in = usual(); in.pixel = 36;   /* antialiasing 4x wants more */
+    in.free_bytes = need; CHECK(is(in, 1708, 960, FF7_BATTLE_NO_MEMORY));
+    in.free_bytes = (512ll << 20) + 1280 * 720 * 36; CHECK(is(in, 1280, 720, FF7_BATTLE_SMALL));
+    in = usual(); in.knob = FF7_BATTLE_ALT; in.free_bytes = 1; CHECK(is(in, 1708, 960, FF7_BATTLE_NO_MEMORY));
+    /* no second target wanted: its memory is no reason */
+    in = usual(); in.free_bytes = 1; in.docked = 1;    CHECK(is(in, 1708, 960, FF7_BATTLE_DOCKED));
+    in = usual(); in.free_bytes = 1; in.automatic = 0; CHECK(is(in, 1708, 960, FF7_BATTLE_CHOSEN));
+    in = usual(); in.free_bytes = 1; in.here = 0;      CHECK(is(in, 1708, 960, FF7_BATTLE_ELSEWHERE));
 }
 
 static void test_changes(void)
@@ -169,6 +200,7 @@ int main(void)
 {
     test_text();
     test_rule();
+    test_memory();
     test_changes();
     test_alt();
     test_edges();

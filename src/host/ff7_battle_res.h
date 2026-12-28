@@ -1,10 +1,11 @@
 /* ff7_battle_res.h - FF7_BATTLE_RES (Switch 1): the size a battle is drawn at. The scene's target is a whole multiple of the game's 640x480 (854x480
  * wide), so for the console's own 1280x720 Automatic takes 2x, 1708x960: 1.78 times the screen's pixels, made smaller at the end. In the hand
- * a battle, the dearest scene there is, is drawn at the screen's size instead. Everything else keeps the usual size (FFNx nx-0048,
+ * a battle, the dearest scene there is, is drawn at the size it has on the screen instead. Everything else keeps the usual size (FFNx nx-0048,
  * renderer.cpp). Header only. Tests: tests/nx/test_battle_res.c. */
 #ifndef FF7_BATTLE_RES_H
 #define FF7_BATTLE_RES_H
 #include "ff7_knob.h"
+#include "ff7_world_keep.h"   /* FF7_WK_RESERVE */
 
 enum { FF7_BATTLE_FULL = 0, FF7_BATTLE_SCREEN = 1, FF7_BATTLE_ALT = 2 };
 /* The windows' "| scene" tag with "alt" (nx_perf.h's NX_PERF_SCENE_FULL and _SCREEN) */
@@ -35,14 +36,25 @@ static inline int ff7_battle_knob(const char *e, int def, int *bad)
 #define FF7_SCREEN_H 720
 static inline int ff7_battle_docked(int out_w, int out_h) { return out_w * 9 > FF7_SCREEN_H * 16 || out_h > FF7_SCREEN_H; }
 
-/* Why a battle has the usual size (SMALL: it has not) */
-enum { FF7_BATTLE_SMALL = 0, FF7_BATTLE_ASKED, FF7_BATTLE_ELSEWHERE, FF7_BATTLE_DOCKED, FF7_BATTLE_CHOSEN, FF7_BATTLE_NO_LARGER, FF7_BATTLE_NOT_NOW };
+/* Why a battle has the usual size (SMALL: it has not; NOT_MADE is the renderer's to say) */
+enum { FF7_BATTLE_SMALL = 0, FF7_BATTLE_ASKED, FF7_BATTLE_ELSEWHERE, FF7_BATTLE_DOCKED, FF7_BATTLE_CHOSEN, FF7_BATTLE_NO_LARGER, FF7_BATTLE_NOT_NOW,
+       FF7_BATTLE_NO_MEMORY, FF7_BATTLE_NOT_MADE };
 /* here: a renderer the setting is for; automatic: the launcher's Resolution, no number of the player's; battle: the battle module runs;
- * full: the usual target */
-typedef struct { int knob, here, docked, automatic, battle, full_w, full_h; } ff7_battle_in;
+ * full: the usual target; view_w: how wide the picture is on the screen; pixel: the second target's bytes for one (ff7_battle_pixel);
+ * free_bytes: ff7_platform_mem_free's, -1: it cannot tell */
+typedef struct { int knob, here, docked, automatic, battle, full_w, full_h, view_w, pixel; int64_t free_bytes; } ff7_battle_in;
 typedef struct { int w, h; } ff7_battle_size;
 
-/* The scene's size: as high as the screen, as wide as the usual target's proportion asks, even (16:9: 1280, not 1281), and never larger. */
+/* The second target's bytes for one pixel. Antialiasing keeps colour and depth once for each sample, and the colour put together beside them. */
+static inline int ff7_battle_pixel(int colour, int depth, int samples) { return (colour + depth) * samples + (samples > 1 ? colour : 0); }
+
+/* The second target is made only when the heap has the project's reserve free beside it, as for everything else the game can do without (kept
+ * textures, a kept world mesh): 512 MB, more than a whole game with a texture pack has used. When the driver finds no memory,
+ * bgfx does not look at its error, and battles would probably be black. */
+static inline int ff7_battle_room(int64_t free_bytes, uint64_t bytes) { return free_bytes < 0 || free_bytes >= ff7_wk_enough(0, bytes); }
+
+/* The scene's size: as high as the screen, as wide as the picture is on it (4:3: 960; stretched: all 1280, from the same usual target), even, and
+ * never larger than usual. Stretched, one of the game's units is then 2 pixels wide and 1.5 high: nothing may take one scale for both. */
 static inline ff7_battle_size ff7_battle_rule(const ff7_battle_in *in, int *why)
 {
     ff7_battle_size s = { in->full_w, in->full_h };
@@ -53,8 +65,9 @@ static inline ff7_battle_size ff7_battle_rule(const ff7_battle_in *in, int *why)
          : in->full_h <= FF7_SCREEN_H ? FF7_BATTLE_NO_LARGER
          : !in->battle ? FF7_BATTLE_NOT_NOW : FF7_BATTLE_SMALL;
     if (*why != FF7_BATTLE_SMALL) return s;
-    s.w = in->full_w * FF7_SCREEN_H / in->full_h & ~1;
-    s.h = FF7_SCREEN_H;
+    const ff7_battle_size small = { (in->full_w < in->view_w ? in->full_w : in->view_w) & ~1, FF7_SCREEN_H };
+    if (ff7_battle_room(in->free_bytes, (uint64_t)small.w * small.h * in->pixel)) return small;
+    *why = FF7_BATTLE_NO_MEMORY;
     return s;
 }
 

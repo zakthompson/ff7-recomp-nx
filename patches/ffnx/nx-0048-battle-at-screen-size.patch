@@ -1,3 +1,31 @@
+diff --git a/misc/FFNx.post.frag b/misc/FFNx.post.frag
+index bc6efac1..bb846878 100644
+--- a/misc/FFNx.post.frag
++++ b/misc/FFNx.post.frag
+@@ -93,7 +93,8 @@ vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style, float curve, float vignette)
+ 	// 2: TV (shadow mask), 3: flat sharp monitor (aperture grille), 4: soft TV
+ 	// #114 follow-up: curvature and vignette are switches of their own (FSHDRFlags.w: 1, 2)
+ 	vec2 ts = vec2(textureSize(tex_0, 0));
+-	vec2 res = vec2(floor(240.0 * ts.x / ts.y + 0.5), 240.0);
++	// FF7Recomp nx-0048: FSHDRFlags.w: 64: a 4:3 picture in a target of another shape (stretched, in a battle)
++	vec2 res = vec2(FSHDRFlags.w > 63.5 ? 320.0 : floor(240.0 * ts.x / ts.y + 0.5), 240.0);
+ 	vec2 warp = vec2(1.0 / 32.0, 1.0 / 24.0);
+ 	float hardScan = -8.0;
+ 	float hardPix = -3.0;
+diff --git a/misc/FFNx.post.ntscj.frag b/misc/FFNx.post.ntscj.frag
+index 55422424..89c2d17f 100644
+--- a/misc/FFNx.post.ntscj.frag
++++ b/misc/FFNx.post.ntscj.frag
+@@ -93,7 +93,8 @@ vec3 ff7rCrtStyled(vec2 uv, vec2 frag, float style, float curve, float vignette)
+ 	// 2: TV (shadow mask), 3: flat sharp monitor (aperture grille), 4: soft TV
+ 	// #114 follow-up: curvature and vignette are switches of their own (FSHDRFlags.w: 1, 2)
+ 	vec2 ts = vec2(textureSize(tex_0, 0));
+-	vec2 res = vec2(floor(240.0 * ts.x / ts.y + 0.5), 240.0);
++	// FF7Recomp nx-0048: FSHDRFlags.w: 64: a 4:3 picture in a target of another shape (stretched, in a battle)
++	vec2 res = vec2(FSHDRFlags.w > 63.5 ? 320.0 : floor(240.0 * ts.x / ts.y + 0.5), 240.0);
+ 	vec2 warp = vec2(1.0 / 32.0, 1.0 / 24.0);
+ 	float hardScan = -8.0;
+ 	float hardPix = -3.0;
 diff --git a/src/cfg.cpp b/src/cfg.cpp
 index e4a5b772..1f8daf51 100644
 --- a/src/cfg.cpp
@@ -46,7 +74,7 @@ index aa5af211..8e51fae0 100644
  	newRenderer.setClearFlags(
  		clear_color || mode == MODE_MENU || mode == MODE_MAIN_MENU || mode == MODE_CONDOR,
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index aa92724b..fae1fe31 100644
+index aa92724b..cd1605ec 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
 @@ -731,10 +731,34 @@ static bool ff7r_measured_here()
@@ -168,7 +196,16 @@ index aa92724b..fae1fe31 100644
  }
  
  // FF7_GPU_PASSES: the debug flag that makes bgfx time its views, 0 when they are not measured
-@@ -1291,6 +1351,7 @@ void Renderer::destroyAll()
+@@ -916,6 +976,8 @@ void Renderer::setCommonUniforms()
+         crt_filter ? 1.0f + (float)crt_style : 0.0f,   // FF7Recomp: the post shaders' CRT filter and its style (#114)
+         (crt_curvature ? 1.0f : 0.0f) + (crt_vignette ? 2.0f : 0.0f)   // FF7Recomp (#114): its curvature and vignette switches
+             + 4.0f * (float)sharpen   // FF7Recomp (#132)
++            // FF7Recomp nx-0048: the styled looks count their cells from the target's shape; a stretched battle's is wide for a 4:3 picture
++            + (crt_filter && crt_style > 0 && battle.small && !widescreen_enabled ? 64.0f : 0.0f)
+ #else
+         NULL,
+         NULL
+@@ -1291,6 +1353,7 @@ void Renderer::destroyAll()
      if (bgfx::isValid(sceneOther))   // FF7Recomp nx-0047
          bgfx::destroy(sceneOther);
      sceneOther = BGFX_INVALID_HANDLE;
@@ -176,7 +213,7 @@ index aa92724b..fae1fe31 100644
  
      if (bgfx::isValid(shadowMapFrameBuffer))   // FF7Recomp nx-0028: one of the two may not have been made
          bgfx::destroy(shadowMapFrameBuffer);
-@@ -1347,7 +1408,7 @@ void Renderer::renderFrame()
+@@ -1347,7 +1410,7 @@ void Renderer::renderFrame()
      bgfx::TextureHandle frameTexture = bgfx::getTexture(backendFrameBuffer);
  
      // Do staged down-sampling for high-quality super-sampling
@@ -185,7 +222,7 @@ index aa92724b..fae1fe31 100644
      {
          const float fullWidth = widescreen_enabled ? wide_game_width : game_width;
          const float fullHeight = widescreen_enabled ? wide_game_height : game_height;
-@@ -1676,6 +1737,59 @@ bgfx::TextureFormat::Enum Renderer::ff7rSceneColorFormat() const
+@@ -1676,6 +1739,72 @@ bgfx::TextureFormat::Enum Renderer::ff7rSceneColorFormat() const
           : scene.format == FF7_SCENE_RGB10A2 ? bgfx::TextureFormat::RGB10A2 : ff7r_color_format(internalState.bIsHDR);
  }
  
@@ -193,8 +230,16 @@ index aa92724b..fae1fe31 100644
 +void Renderer::ff7rBattleTargets(uint64_t fbFlags)
 +{
 +    ff7_battle_targets_made(&battle);
++    const auto otherFormat = scene.format == FF7_SCENE_RGB10A2 ? bgfx::TextureFormat::RGBA16 : bgfx::TextureFormat::RGB10A2;   // FF7_SCENE_FORMAT=alt
++    const auto bytes = [](bgfx::TextureFormat::Enum f) { return int(bimg::getBitsPerPixel(bimg::TextureFormat::Enum(f)) / 8); };
++    const int msaa = int((fbFlags & BGFX_TEXTURE_RT_MSAA_MASK) >> BGFX_TEXTURE_RT_MSAA_SHIFT);   // 1: none, 2: 2x, 3: 4x ...
++    const int pixel = ff7_battle_pixel(bytes(ff7rSceneColorFormat()) + (scene.knob == FF7_SCENE_ALT ? bytes(otherFormat) : 0),
++                                       bytes(ff7r_depth_format()), msaa > 1 ? 1 << (msaa - 1) : 1);
++    // On Switch 1 the driver takes the GPU's memory from the host heap (memalign in src/nx/libdrm_nouveau, ff7_bo_make): this is its free part. The
++    // usual target, just asked for, is not in it yet: a few MB, which the reserve covers
++    const int64_t left = ff7r_measured_here() ? ff7_platform_mem_free(INT64_MAX) : -1;
 +    const ff7_battle_in in = { battle.knob, ff7r_measured_here(), ff7_battle_docked(window_size_x, window_size_y), ff7r_resolution_auto, 1,
-+                               framebufferWidth, framebufferHeight };
++                               framebufferWidth, framebufferHeight, viewWidth, pixel, left };
 +    int why = FF7_BATTLE_SMALL;
 +    const ff7_battle_size size = ff7_battle_rule(&in, &why);
 +    if (why == FF7_BATTLE_SMALL)
@@ -204,12 +249,14 @@ index aa92724b..fae1fe31 100644
 +        const auto texture = [&](bgfx::TextureFormat::Enum format, uint64_t flags) {
 +            return bgfx::createTexture2D(sizeOtherWidth, sizeOtherHeight, false, 1, format, fbFlags | flags); };
 +        const bgfx::TextureHandle depth = texture(ff7r_depth_format(), BGFX_TEXTURE_RT_WRITE_ONLY);
-+        const bgfx::TextureHandle one[] = { texture(ff7rSceneColorFormat(), BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP), depth };
-+        sizeOther = bgfx::createFrameBuffer(2, one, true);
-+        if (scene.knob == FF7_SCENE_ALT)
++        const bgfx::TextureHandle colour = texture(ff7rSceneColorFormat(), BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
++        const bgfx::TextureHandle one[] = { colour, depth };
++        if (bgfx::isValid(colour) && bgfx::isValid(depth)) sizeOther = bgfx::createFrameBuffer(2, one, true);
++        else for (const auto t : one) if (bgfx::isValid(t)) bgfx::destroy(t);
++        if (!bgfx::isValid(sizeOther)) why = FF7_BATTLE_NOT_MADE;   // no texture or target number left in bgfx
++        else if (scene.knob == FF7_SCENE_ALT)
 +        {
-+            const bgfx::TextureHandle two[] = { texture(scene.format == FF7_SCENE_RGB10A2 ? bgfx::TextureFormat::RGBA16 : bgfx::TextureFormat::RGB10A2,
-+                                                        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP), depth };
++            const bgfx::TextureHandle two[] = { texture(otherFormat, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP), depth };
 +            sizeOtherFormat = bgfx::createFrameBuffer(2, two, true);
 +        }
 +    }
@@ -227,10 +274,13 @@ index aa92724b..fae1fe31 100644
 +    const std::string small = std::to_string(size.w) + "x" + std::to_string(size.h);
 +    const std::string what = why == FF7_BATTLE_SMALL
 +        ? (battle.knob == FF7_BATTLE_ALT ? "battles are drawn at " + usual + " and " + small + " in turns of 10 s of battle, named on the screen; " + usual + " first; everything else at " + usual
-+                                         : "battles are drawn at " + small + ", the screen's own size, everything else at " + usual)
++                                         : "battles are drawn at " + small + ", the size of the picture on the screen, everything else at " + usual)
 +        : "battles are drawn at " + usual + " as everything else" +
 +          (why == FF7_BATTLE_DOCKED ? ": docked" : why == FF7_BATTLE_CHOSEN ? ": Resolution is not on Automatic"
-+         : why == FF7_BATTLE_NO_LARGER ? ": no larger than the screen" : "");
++         : why == FF7_BATTLE_NO_LARGER ? ": no larger than the screen"
++         : why == FF7_BATTLE_NO_MEMORY ? ": too little memory for a second target (" + std::to_string(left >> 20) + " MB of the heap are free, it takes " +
++                                         std::to_string(FF7_WK_RESERVE >> 20) + " MB beside the target)"
++         : why == FF7_BATTLE_NOT_MADE ? ": the second target could not be made" : "");
 +    ff7r_lite_say((std::string("FF7_BATTLE_RES=") + (given ? e : "screen (unset: the default)") + ": " + what).c_str());
 +}
 +
@@ -245,7 +295,7 @@ index aa92724b..fae1fe31 100644
  void Renderer::prepareFramebuffer()
  {
      // If already existing, destroy
-@@ -1684,6 +1798,7 @@ void Renderer::prepareFramebuffer()
+@@ -1684,6 +1813,7 @@ void Renderer::prepareFramebuffer()
      if (bgfx::isValid(sceneOther))   // FF7Recomp nx-0047
          bgfx::destroy(sceneOther);
      sceneOther = BGFX_INVALID_HANDLE;
@@ -253,7 +303,7 @@ index aa92724b..fae1fe31 100644
  
      for (const DownsampleTarget& target : downsampleTargets)
      {
-@@ -1741,6 +1856,7 @@ void Renderer::prepareFramebuffer()
+@@ -1741,6 +1871,7 @@ void Renderer::prepareFramebuffer()
          };
          sceneOther = bgfx::createFrameBuffer(2, other, true);
      }
@@ -261,7 +311,7 @@ index aa92724b..fae1fe31 100644
  
      uint16_t sourceWidth = framebufferWidth;
      uint16_t sourceHeight = framebufferHeight;
-@@ -2063,6 +2179,7 @@ void Renderer::init()
+@@ -2063,6 +2194,7 @@ void Renderer::init()
      updateRendererShaderPaths();
  
      ff7rLiteSetup();   // FF7Recomp nx-0028
@@ -269,7 +319,7 @@ index aa92724b..fae1fe31 100644
      ff7rSceneSetup();   // FF7Recomp nx-0047
  
      calcBackendProjMatrix();
-@@ -2546,7 +2663,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+@@ -2546,7 +2678,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
  
          bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
  
@@ -285,7 +335,7 @@ index aa92724b..fae1fe31 100644
  
          // Set current view transform
          bgfx::setViewTransform(backendViewId, NULL, internalState.backendProjMatrix);
-@@ -3106,7 +3230,13 @@ void Renderer::bindIndexBuffer(WORD* inIndex, uint32_t inCount)
+@@ -3106,7 +3245,13 @@ void Renderer::bindIndexBuffer(WORD* inIndex, uint32_t inCount)
  
  void Renderer::setScissor(uint16_t x, uint16_t y, uint16_t width, uint16_t height)
  {
