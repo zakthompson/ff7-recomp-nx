@@ -15,10 +15,15 @@
 #include "ff7_savestate.h"
 #include "ff7_perf.h"
 
-/* No display: FFNx's renderer runs bgfx's Noop backend on a nominal 1280x720 surface. */
+/* No display: FFNx's renderer runs bgfx's Noop backend on a nominal 1280x720 surface. FF7_TEST_DOCK_FRAMES=N makes it 1920x1080 and back every
+ * N frames, as a dock and an undock do on Switch 1. */
 void *ff7_platform_window(int *width, int *height) {
-    if (width) *width = 1280;
-    if (height) *height = 720;
+    static int every = -1;
+    static unsigned calls;
+    if (every < 0) { const char *e = getenv("FF7_TEST_DOCK_FRAMES"); every = e ? atoi(e) : 0; }
+    const int docked = every > 0 && (calls++ / (unsigned)every) % 2;
+    if (width) *width = docked ? 1920 : 1280;
+    if (height) *height = docked ? 1080 : 720;
     return NULL;
 }
 

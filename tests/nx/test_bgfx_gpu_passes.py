@@ -76,9 +76,9 @@ def test_the_other_target_takes_over_at_the_games_clear_alone():
     must show the target the last frame was drawn into"""
     r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
     assert r.count("ff7_scene_clear(") == 1 and r.count("std::swap(backendFrameBuffer, sceneOther)") == 1
-    clear = r[r.index("void Renderer::ff7rSceneClear()"):r.index("void Renderer::ff7rSceneFrameEnd()")]
-    assert clear.index("ff7_scene_clear(&scene, internalState.bHasDrawBeenDone, skipped)") < clear.index("std::swap(")
-    assert "ff7rSceneClear" not in r.replace("void Renderer::ff7rSceneClear()", "")
+    clear = r[r.index("bool Renderer::ff7rSceneClear()"):r.index("void Renderer::ff7rSceneFrameEnd()")]
+    assert clear.index("ff7_scene_clear(&scene, internalState.bHasDrawBeenDone, skipped)") < clear.index("std::swap(backendFrameBuffer, sceneOther)")
+    assert "ff7rSceneClear" not in r.replace("bool Renderer::ff7rSceneClear()", "")
     c = re.sub(r"//[^\n]*", "", read("FFNx", "src/common.cpp"))
     assert c.count("ff7rSceneClear()") == 1
     common = c[c.index("void common_clear(uint32_t"):c.index("void common_clear_all(")]
@@ -96,13 +96,49 @@ def test_captures_have_the_targets_format():
 def test_the_scenes_format_without_the_setting():
     """RGB10A2 on Switch 1 (ff7_scene_format.h's FF7_SCENE_DEFAULT): made so at once, one target, and no tag in the windows' lines"""
     r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
-    setup = r[r.index("void Renderer::ff7rSceneSetup()"):r.index("void Renderer::ff7rSceneClear()")]
+    setup = r[r.index("void Renderer::ff7rSceneSetup()"):r.index("bool Renderer::ff7rSceneClear()")]
     assert "ff7_scene_choose(e, FF7_SCENE_DEFAULT, &gpu, &why, &whyDefault)" in setup
     assert "rgb10a2 (unset" not in setup and "ff7_scene_name(FF7_SCENE_DEFAULT)" in setup, "the default's name comes from FF7_SCENE_DEFAULT"
     assert re.search(r"if \(!given && FF7_SCENE_DEFAULT == FF7_SCENE_ASIS\) return;", setup), "other builds say nothing"
-    assert setup.count("ff7r_perf_scene(") == 1 and re.search(r"if \(given\) ff7r_perf_scene\(scene\.format\);", setup)
+    assert setup.count("ff7r_perf_scene(scene.format)") == 1
+    assert re.search(r"if \(given && battle\.knob != FF7_BATTLE_ALT\) ff7r_perf_scene\(scene\.format\);", setup), "FF7_BATTLE_RES=alt has the tag"
     init = r[r.index("void Renderer::init()"):]
     assert init.index("ff7rSceneSetup();") < init.index("prepareFramebuffer();")
     make = r[r.index("void Renderer::prepareFramebuffer()"):r.index("void Renderer::bindTextures()")]
     assert make.count("sceneOther = bgfx::createFrameBuffer(") == 1
     assert re.search(r"if \(scene\.knob == FF7_SCENE_ALT\)\s*\{[^}]*bgfx::createTexture2D\(", make)
+
+
+def test_the_battles_size():
+    """FF7_BATTLE_RES (FFNx nx-0048, src/host/ff7_battle_res.h): made where the targets are made and nowhere else, never through reset(); it takes over at
+    the game's clear alone, with its own sizes, and by the mode the game is in, not the one kept from the frame before"""
+    r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
+    assert r.count("ff7_battle_clear(") == 1 and r.count("std::swap(backendFrameBuffer, sizeOther)") == 1, "nx-0048 is not applied"
+    clear = r[r.index("bool Renderer::ff7rSceneClear()"):r.index("void Renderer::ff7rSceneFrameEnd()")]
+    assert "getmode()->driver_mode == MODE_BATTLE" in clear and "reset()" not in clear and "create" not in clear
+    for pair in ("framebufferWidth, sizeOtherWidth", "framebufferHeight, sizeOtherHeight", "sceneOther, sizeOtherFormat", "sizeOther, sizeOtherFormat"):
+        assert clear.count(f"std::swap({pair})") == 1, pair
+    make = r[r.index("void Renderer::prepareFramebuffer()"):r.index("void Renderer::bindTextures()")]
+    assert make.count("ff7rBattleTargets(fbFlags);") == 1 and r.count("ff7rBattleTargets(") == 2
+    assert r.count("sizeOther = ") == r.count("sizeOther = BGFX_INVALID_HANDLE") + 1
+    gone = r[r.index("void Renderer::destroyAll()"):r.index("void Renderer::resetState()")]
+    assert "ff7rBattleTargetsGone();" in gone and "ff7rBattleTargetsGone();" in make
+    init = r[r.index("void Renderer::init()"):]
+    assert init.index("ff7rBattleSetup();") < init.index("ff7rSceneSetup();") < init.index("prepareFramebuffer();")
+
+
+def test_a_change_of_size_clears_the_depth_too():
+    """the other size has a depth buffer of its own, last used by the last battle or before it"""
+    c = re.sub(r"//[^\n]*", "", read("FFNx", "src/common.cpp"))
+    common = c[c.index("void common_clear(uint32_t"):c.index("void common_clear_all(")]
+    assert re.search(r"newRenderer\.ff7rSceneClear\(\)\) clear_depth = true;", common), common
+
+
+def test_a_scissor_becomes_pixels_at_the_draw():
+    """the battle sets its viewport before it clears, so a scissor worked out then would be the other size's"""
+    r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
+    set_ = r[r.index("void Renderer::setScissor("):r.index("void Renderer::setClearFlags(")]
+    assert "framebufferWidth" not in set_ and set_.count("const auto getInternalCoordX = ") == 1 and set_.count("const auto getInternalCoordY = ") == 1
+    assert r.count("bgfx::setScissor(") == 1
+    draw = r[r.index("void Renderer::draw("):r.index("void Renderer::setScissor(")]
+    assert draw.count("ff7_battle_first(") == 2 and draw.count("ff7_battle_end(") == 2

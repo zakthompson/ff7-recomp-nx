@@ -270,6 +270,7 @@ bool GameInstall::write_ffnx_toml(int fps_limiter, bool turbo, int aspect_ratio,
         }
         if (cur == 0 || cur > scale_cap) set("internal_resolution_scale", std::to_string(scale_cap));
     }
+    if (automatic_to_ffnx) set("ff7r_resolution_auto", resolution_scale > 0 ? "false" : "true");   // patches/ffnx/nx-0048
     for (const auto &o : ffnx_extra) toml = toml_set(toml, o.first, o.second);   // NX (M4b-R9) (4): last
     if (!write_atomic(paths_.game() + "/FFNx.toml", toml, err)) return false;
     return write_lighting_config(err);

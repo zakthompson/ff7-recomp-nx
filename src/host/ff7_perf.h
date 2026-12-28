@@ -164,9 +164,9 @@ unsigned ff7r_perf_windows(void);
 /* A drawn frame's lit draws (FFNx nx-0028, FF7_LIGHT_LEAN): the set in use (1: the lean one), those through the lean and
  * FFNx's full program, half the side of the light's box. On the window's frame line as "lit". */
 void ff7r_perf_lit(int lean_set, uint32_t lean, uint32_t full, uint32_t box);
-/* FF7_SCENE_FORMAT (FFNx nx-0047): the format the scene is drawn in from here (nx_perf.h's NX_PERF_SCENE_*; 0: not in use). A mode's
+/* FF7_SCENE_FORMAT (FFNx nx-0047): the format the scene is drawn in from here, or with FF7_BATTLE_RES=alt (nx-0048) its size (nx_perf.h's NX_PERF_SCENE_*; 0: neither). A mode's
  * windows are kept apart by it, and name it as "scene". */
-void ff7r_perf_scene(int format);
+void ff7r_perf_scene(int tag);
 
 /* ---- FF7_GPU_PASSES (Switch 1's OpenGL ES): the GPU's time in each render pass ----
  * FF7_GPU_PASSES=1 with FF7_PERF=1: bgfx's per-view timer queries run, with a wait for the GPU before each stamp (patches/bgfx/nx-0013),

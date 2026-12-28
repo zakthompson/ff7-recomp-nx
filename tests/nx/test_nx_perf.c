@@ -1348,6 +1348,13 @@ static int test_scene_slots(void)
     CHECK(nx_perf_mode_lines(&p, a, buf, sizeof buf) > 0 && HAS(buf, "| present - | scene rgba16\n"));
     CHECK(nx_perf_mode_lines(&p, b, buf, sizeof buf) > 0 && HAS(buf, "| present - | scene rgb10a2\n"));
     CHECK(nx_perf_mode_lines(&p, 2, buf, sizeof buf) > 0 && HAS(buf, "| present -\n") && !HAS(buf, "scene") && !HAS(buf, "pass"));
+    /* FF7_BATTLE_RES=alt: its two sizes the same way */
+    const int c = nx_perf_slot_in(&p, 1, NX_PERF_SCENE_FULL), d = nx_perf_slot_in(&p, 1, NX_PERF_SCENE_SCREEN);
+    CHECK(c == 3 && d == 4);
+    nx_perf_interval(&p.m[c], 16700, 0, 0, 0);
+    nx_perf_interval(&p.m[d], 16700, 0, 0, 0);
+    CHECK(nx_perf_mode_lines(&p, c, buf, sizeof buf) > 0 && HAS(buf, "| present - | scene full\n"));
+    CHECK(nx_perf_mode_lines(&p, d, buf, sizeof buf) > 0 && HAS(buf, "| present - | scene screen\n"));
     return 0;
 }
 

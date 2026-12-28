@@ -31,6 +31,8 @@ struct ConsoleTraits {
                                     // (D9: it costs time at Play and card space)
     bool small_shadows;             // S1c Task 24: with no "Shadow detail" chosen the game uses a 1024 shadow map (FF7_LIGHT_LEAN's
                                     // default), not the lighting table's 4096; a chosen size goes to FFNx.toml as well
+    bool tells_automatic;           // FFNx.toml says whether Resolution is Automatic: the game then draws handheld battles at the
+                                    // screen's own size (FF7_BATTLE_RES, src/host/ff7_battle_res.h)
 };
 
 constexpr Console kThisConsole = FF7L_SWITCH1 ? Console::Switch1 : Console::Switch2;
@@ -38,11 +40,11 @@ constexpr Console kThisConsole = FF7L_SWITCH1 ? Console::Switch1 : Console::Swit
 constexpr ConsoleTraits console_traits(Console c) {
     switch (c) {
     case Console::Switch1:
-        return {"1", false, FF7L_SWITCH1_SCALE_CAP, kPrepareEverythingMb, true};
+        return {"1", false, FF7L_SWITCH1_SCALE_CAP, kPrepareEverythingMb, true, true};
     case Console::Switch2:
-        return {"5", true, 2, 0, false};
+        return {"5", true, 2, 0, false, false};
     }
-    return {"5", true, 2, 0, false};
+    return {"5", true, 2, 0, false, false};
 }
 
 constexpr const char *console_name(Console c) { return c == Console::Switch1 ? "Switch 1" : "Switch 2"; }

@@ -4,6 +4,7 @@
 #include "ff7_pace.h"   /* ff7r_pace_sent */
 #include "ff7_refresh.h"
 #include "ff7_scene_format.h"
+#include "ff7_battle_res.h"
 #include "../nx/nx_perf.h"
 #include "../hle/ff7_path_index.h"   /* its listings, per interval (hitch "list") */
 #include <stdatomic.h>
@@ -38,6 +39,8 @@ _Static_assert((int)FF7R_PASS_OTHER == (int)NX_PERF_PASS_OTHER && (int)FF7R_PASS
                "ff7_perf.h's passes are nx_perf.h's");
 _Static_assert((int)FF7_SCENE_RGBA16 == (int)NX_PERF_SCENE_RGBA16 && (int)FF7_SCENE_RGB10A2 == (int)NX_PERF_SCENE_RGB10A2,
                "ff7_scene_format.h's formats are nx_perf.h's");
+_Static_assert((int)FF7_BATTLE_TAG_FULL == (int)NX_PERF_SCENE_FULL && (int)FF7_BATTLE_TAG_SCREEN == (int)NX_PERF_SCENE_SCREEN,
+               "ff7_battle_res.h's tags are nx_perf.h's");
 
 #if !(defined(__SWITCH__) && defined(__aarch64__)) && !defined(FF7_PERF_TEST_CLOCK)   /* the test supplies its own */
 uint64_t ff7r_perf_ticks(void)
@@ -74,7 +77,7 @@ static __thread int t_game;          /* this thread is the game thread (marked b
 static int g_inited;
 static nx_perf g_p;                  /* the window (game thread only) */
 static int g_mode = -1, g_slot = -1; /* the current mode and its slot */
-static int g_scene, g_slot_scene;    /* FF7_SCENE_FORMAT: the target's format now, and the slot's */
+static int g_scene, g_slot_scene;    /* FF7_SCENE_FORMAT, FF7_BATTLE_RES=alt: the target's format or size now, and the slot's */
 static uint64_t g_last;              /* the last drawn frame's boundary */
 static uint64_t g_limit_t0;          /* the limiter's entry, 0 when not inside it */
 static uint64_t g_pend_limit, g_pend_frame;   /* us since the last boundary */
@@ -617,7 +620,7 @@ int g_ff7_gpu_passes = 0;
 
 void ff7r_perf_passes_on(void) { __atomic_store_n(&g_ff7_gpu_passes, 1, __ATOMIC_RELEASE); }
 void ff7r_perf_view(uint32_t view, int role) { nx_perf_pass_view(&g_ps, view, role); }
-void ff7r_perf_scene(int format) { g_scene = format; }
+void ff7r_perf_scene(int tag) { g_scene = tag; }
 
 void ff7r_perf_gpu_view(uint32_t frame, uint32_t view, uint64_t begin, uint64_t end)
 {

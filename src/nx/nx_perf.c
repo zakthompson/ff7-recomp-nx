@@ -367,7 +367,8 @@ int nx_perf_mode_lines(const nx_perf *p, int i, char *buf, size_t n)
     if (m->native_tag) outf(&o, " | native %s", m->native_mixed ? "mixed" : native[m->native_tag]);
     static const char *const pace[] = { "", "lock", "edge", "none" };
     if (m->pace_tag) outf(&o, " | pace %s", m->pace_mixed ? "mixed" : pace[m->pace_tag]);
-    if (m->scene) outf(&o, " | scene %s", m->scene == NX_PERF_SCENE_RGB10A2 ? "rgb10a2" : "rgba16");
+    static const char *const scenes[NX_PERF_SCENE_N] = { "", "rgba16", "rgb10a2", "full", "screen" };
+    if (m->scene > 0 && m->scene < NX_PERF_SCENE_N) outf(&o, " | scene %s", scenes[m->scene]);
     if (m->pass_n || m->prims_n) passes(&o, m);
     /* resources and files */
     outf(&o, "\nnx: perf: mode %d res: tex+ %u %.1fMB %.0fms (rt %.0fms) upd %u %.1fMB %.0fms prog+ %u shader+ %u %.0fms",

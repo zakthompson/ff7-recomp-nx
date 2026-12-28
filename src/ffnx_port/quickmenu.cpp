@@ -417,8 +417,8 @@ void draw_banner() {
     ImGui::End();
 }
 
-// FF7_LIGHT_LEAN=alt, FF7_SCENE_FORMAT=alt, FF7_FIELD_NATIVE=alt and FF7_PACE=alt (test builds): whose turn it is, top left: which of
-// the two lit sets draws the picture, which format the scene's target has, whether the game's code runs in its native versions, and
+// FF7_LIGHT_LEAN=alt, FF7_SCENE_FORMAT=alt, FF7_BATTLE_RES=alt, FF7_FIELD_NATIVE=alt and FF7_PACE=alt (test builds): whose turn it is, top left: which of
+// the two lit sets draws the picture, which format or size the scene's target has, whether the game's code runs in its native versions, and
 // where in a refresh the frames are held. Both turns draw this window, so it is no difference between them.
 void draw_turn_labels() {
     const char *const labels[] = { newRenderer.ff7rLiteLabel(), newRenderer.ff7rSceneLabel(), ff7_field_native_label(), ff7r_pace_label() };

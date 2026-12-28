@@ -29,8 +29,9 @@ enum { NX_PERF_NATIVE_ON = 1, NX_PERF_NATIVE_OFF = 2, NX_PERF_NATIVE_PART = 3, N
  * neither did (not held, or a picture is in reserve: src/host/ff7_pace.h) */
 enum { NX_PERF_PACE_LOCK = 1, NX_PERF_PACE_EDGE = 2, NX_PERF_PACE_NONE = 3 };
 
-/* FF7_SCENE_FORMAT: the colour format of the target the scene is drawn into, the windows' "| scene" tag (0: the setting is not in use) */
-enum { NX_PERF_SCENE_RGBA16 = 1, NX_PERF_SCENE_RGB10A2 = 2 };
+/* The windows' "| scene" tag (0: none): the colour format of the target the scene is drawn into (FF7_SCENE_FORMAT), or, with FF7_BATTLE_RES=alt,
+ * its size: full, the usual one, or screen, the console's own */
+enum { NX_PERF_SCENE_RGBA16 = 1, NX_PERF_SCENE_RGB10A2 = 2, NX_PERF_SCENE_FULL = 3, NX_PERF_SCENE_SCREEN = 4, NX_PERF_SCENE_N };
 
 /* FF7_GPU_PASSES: what a render view draws. menu: the scene once the battle has cleared the depth for its windows; other: a view nobody
  * named (the copies of a capture, a supersampled picture made smaller) */
@@ -216,7 +217,7 @@ int nx_perf_present_bucket(uint64_t us);
  *             cmds A/X waitSubmit A | gpu A/X | draws D | present P1/P2/P3/P4/P5 [| shown ok N repeat N lost N
  *             room A/MIN early A/MIN queue A start A two N gpu late N] [| apm 0xC | apm mixed]
  *             [| finish keep|skip|mixed] [| native on|off|part|none|mixed] [| pace lock|edge|none|mixed]
- *             [| scene rgba16|rgb10a2] [| pass n N shadow A/X scene A/X menu A/X post A/X over A/X other A/X sum A prims N]
+ *             [| scene rgba16|rgb10a2|full|screen] [| pass n N shadow A/X scene A/X menu A/X post A/X over A/X other A/X sum A prims N]
  *   (flip is the whole flip: the swap, the glFinish and the little around them; swap and finish are "-/-" and present
  *   "-" where the renderer has no such step (Vulkan, Noop); present counts swap-to-swap intervals per bucket.)
  *   nx: perf: mode M res: tex+ N B.BMB Tms (rt Tms) upd N B.BMB Tms prog+ N shader+ N Tms | io open N Tms (failed F)

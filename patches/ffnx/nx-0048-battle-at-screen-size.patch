@@ -1,0 +1,345 @@
+diff --git a/src/cfg.cpp b/src/cfg.cpp
+index e4a5b772..1f8daf51 100644
+--- a/src/cfg.cpp
++++ b/src/cfg.cpp
+@@ -100,6 +100,7 @@ bool enable_anisotropic;
+ bool enable_bilinear;
+ bool enable_lighting;
+ long ff7r_shadowmap_resolution;   // FF7Recomp nx-0028: the player's own "Shadow detail" (Switch 1's launcher writes it), 0: none
++bool ff7r_resolution_auto;   // FF7Recomp nx-0048: the launcher's Resolution is Automatic, no number of the player's (Switch 1's writes it)
+ bool ff7r_lighting_off_in_battle;   // FF7Recomp (#96)
+ bool prefer_lighting_cpu_calculations;
+ long game_lighting;
+@@ -280,6 +281,7 @@ void read_cfg()
+ 	enable_lighting = config["enable_lighting"].value_or(false);
+ 	ff7r_lighting_off_in_battle = enable_lighting && config["ff7r_lighting_off_in_battle"].value_or(false);   // FF7Recomp (#96)
+ 	ff7r_shadowmap_resolution = config["ff7r_shadowmap_resolution"].value_or(0);   // FF7Recomp nx-0028
++	ff7r_resolution_auto = config["ff7r_resolution_auto"].value_or(false);   // FF7Recomp nx-0048
+ 	prefer_lighting_cpu_calculations = config["prefer_lighting_cpu_calculations"].value_or(true);
+ 	game_lighting = config["game_lighting"].value_or(GAME_LIGHTING_PER_VERTEX);
+ 	enable_time_cycle = config["enable_time_cycle"].value_or(false);
+diff --git a/src/cfg.h b/src/cfg.h
+index efdecc77..8b056a1f 100644
+--- a/src/cfg.h
++++ b/src/cfg.h
+@@ -120,6 +120,7 @@ extern bool enable_anisotropic;
+ extern bool enable_bilinear;
+ extern bool enable_lighting;
+ extern long ff7r_shadowmap_resolution;   // FF7Recomp nx-0028
++extern bool ff7r_resolution_auto;   // FF7Recomp nx-0048
+ extern bool prefer_lighting_cpu_calculations;
+ extern long game_lighting;
+ extern bool enable_time_cycle;
+diff --git a/src/common.cpp b/src/common.cpp
+index aa5af211..8e51fae0 100644
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -1420,8 +1420,8 @@ void common_clear(uint32_t clear_color, uint32_t clear_depth, uint32_t unknown,
+ 
+ 	if (!ff8 && enable_lighting) newRenderer.clearShadowMap();
+ 
+-	// FF7Recomp nx-0047 (FF7_SCENE_FORMAT)
+-	if (clear_color || mode == MODE_MENU || mode == MODE_MAIN_MENU || mode == MODE_CONDOR) newRenderer.ff7rSceneClear();
++	// FF7Recomp nx-0047 (FF7_SCENE_FORMAT), nx-0048 (FF7_BATTLE_RES): a target of another size has a depth buffer of its own, long out of use
++	if ((clear_color || mode == MODE_MENU || mode == MODE_MAIN_MENU || mode == MODE_CONDOR) && newRenderer.ff7rSceneClear()) clear_depth = true;
+ 
+ 	newRenderer.setClearFlags(
+ 		clear_color || mode == MODE_MENU || mode == MODE_MAIN_MENU || mode == MODE_CONDOR,
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index aa92724b..022a8557 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -731,10 +731,36 @@ static bool ff7r_measured_here()
+     return type == bgfx::RendererType::OpenGLES || type == bgfx::RendererType::Noop;
+ }
+ 
++// FF7Recomp nx-0048: FF7_BATTLE_RES, before the targets are made. What a battle's size is in the end is said when they are (ff7rBattleTargets)
++void Renderer::ff7rBattleSetup()
++{
++    const char* e = getenv("FF7_BATTLE_RES");
++    int bad = 0;
++    ff7_battle_start(&battle, ff7_battle_knob(e, FF7_BATTLE_DEFAULT, &bad));
++    if (bad)
++        ff7r_lite_say((std::string("FF7_BATTLE_RES=") + e + ": not understood (screen, full or alt): as without the setting").c_str());
++    if (battle.knob == FF7_BATTLE_ALT && !ff7r_measured_here())
++    {
++        ff7r_lite_say("FF7_BATTLE_RES=alt: only for Switch 1's renderer: battles are drawn at the usual size");
++        ff7_battle_start(&battle, FF7_BATTLE_FULL);
++    }
++    if (battle.knob == FF7_BATTLE_ALT) ff7r_perf_scene(FF7_BATTLE_TAG_FULL);   // the windows' tag
++}
++
++void Renderer::ff7rBattleSayLabel()
++{
++    snprintf(battleLabel, sizeof(battleLabel), "Scene: %ux%u", unsigned(framebufferWidth), unsigned(framebufferHeight));
++}
++
+ // FF7_SCENE_FORMAT, before the targets are made. Not set: Switch 1's default; elsewhere nothing is said and nothing changes.
+ void Renderer::ff7rSceneSetup()
+ {
+     const char* e = getenv("FF7_SCENE_FORMAT");
++    if (e && !strcmp(e, "alt") && battle.knob == FF7_BATTLE_ALT)   // FF7Recomp nx-0048
++    {
++        ff7r_lite_say("FF7_SCENE_FORMAT=alt: not with FF7_BATTLE_RES=alt, which goes first (one setting in turns at a time): the format is the one without the setting");
++        e = nullptr;
++    }
+     const bool given = e && *e;
+     const auto has = [](bgfx::TextureFormat::Enum f) { return (bgfx::getCaps()->formats[f] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0; };
+     const ff7_scene_gpu gpu = { ff7r_measured_here(), internalState.bIsHDR && bgfx::getRendererType() != bgfx::RendererType::Noop,   // the Noop one claims it
+@@ -756,39 +782,75 @@ void Renderer::ff7rSceneSetup()
+         ff7r_lite_say((line + no(why) + tail + bimg::getName(bimg::TextureFormat::Enum(ff7rSceneColorFormat()))).c_str());
+         return;
+     }
+-    if (given) ff7r_perf_scene(scene.format);   // the windows' tag
++    if (given && battle.knob != FF7_BATTLE_ALT) ff7r_perf_scene(scene.format);   // the windows' tag
+     ff7r_lite_say((line + (knob == FF7_SCENE_ALT ? "the scene is drawn into RGBA16 (8 bytes a pixel) and RGB10A2 (4) in turns of 10 s of play, named on the screen; RGBA16 first"
+                          : knob == FF7_SCENE_RGB10A2 ? "the scene is drawn into RGB10A2 (4 bytes a pixel)"
+                                                      : "the scene is drawn into RGBA16 (8 bytes a pixel)")).c_str());
+ }
+ 
+-// The game clears the picture (common_clear): the one moment alt's other target can take over (src/host/ff7_scene_format.h says why).
++// The game clears the picture (common_clear): the one moment alt's other target, or the battle's own size, can take over (src/host/ff7_scene_format.h
++// and ff7_battle_res.h say why). By getmode(): the mode kept for the frame can still be the module's before in a battle's first one.
+ // Not in setClearFlags: renderFrame clears the screen through it too, for the quick menu's held frame as well.
+-void Renderer::ff7rSceneClear()
++bool Renderer::ff7rSceneClear()
+ {
+ #ifdef FFNX_ANDROID
+     const bool skipped = ffnx_skip_frame;
+ #else
+     const bool skipped = false;
+ #endif
+-    if (!ff7_scene_clear(&scene, internalState.bHasDrawBeenDone, skipped)) return;
+-    std::swap(backendFrameBuffer, sceneOther);
++    // FF7Recomp nx-0048
++    const bool resized = bgfx::isValid(sizeOther) && ff7_battle_clear(&battle, 1, getmode()->driver_mode == MODE_BATTLE,
++                                                                      ff7_scene_free(&scene, internalState.bHasDrawBeenDone, skipped));
++    if (resized)
++    {
++        std::swap(backendFrameBuffer, sizeOther);
++        std::swap(sceneOther, sizeOtherFormat);
++        std::swap(framebufferWidth, sizeOtherWidth);
++        std::swap(framebufferHeight, sizeOtherHeight);
++    }
++    const bool other = ff7_scene_clear(&scene, internalState.bHasDrawBeenDone, skipped);
++    if (!resized && !other) return false;
++    if (other)
++    {
++        std::swap(backendFrameBuffer, sceneOther);
++        std::swap(sizeOther, sizeOtherFormat);   // FF7Recomp nx-0048: the other size's in the same format
++    }
+     backendFrameBufferRT[0] = bgfx::getTexture(backendFrameBuffer);
+     // This clear is the new target's, also when no draw follows in its view: a view keeps the target it had in the frame before
+     bgfx::setViewFrameBuffer(backendViewId, backendFrameBuffer);
+     bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
+-    ff7r_perf_scene(scene.format);
+-    ff7r_lite_say(scene.format == FF7_SCENE_RGB10A2 ? "FF7_SCENE_FORMAT=alt: from here RGB10A2" : "FF7_SCENE_FORMAT=alt: from here RGBA16");
++    if (other)
++    {
++        ff7r_perf_scene(scene.format);
++        ff7r_lite_say(scene.format == FF7_SCENE_RGB10A2 ? "FF7_SCENE_FORMAT=alt: from here RGB10A2" : "FF7_SCENE_FORMAT=alt: from here RGBA16");
++    }
++    if (resized)
++    {
++        if (battle.knob == FF7_BATTLE_ALT)
++        {
++            ff7r_perf_scene(battle.small ? FF7_BATTLE_TAG_SCREEN : FF7_BATTLE_TAG_FULL);
++            ff7rBattleSayLabel();
++        }
++#ifdef __SWITCH__
++        if (battle.knob == FF7_BATTLE_ALT || !battleSaid)   // else once: a battle has two of these
++#endif
++            ff7r_lite_say(("FF7_BATTLE_RES: from here " + std::to_string(framebufferWidth) + "x" + std::to_string(framebufferHeight) +
++                           " (mode " + std::to_string(getmode()->driver_mode) + ")").c_str());
++        battleSaid = true;
++    }
++    return resized;
+ }
+ 
+ // After a shown frame, before its "something was drawn" is forgotten
+ void Renderer::ff7rSceneFrameEnd()
+ {
+-    if (scene.knob != FF7_SCENE_ALT) return;
++    if (scene.knob != FF7_SCENE_ALT && battle.knob == FF7_BATTLE_FULL) return;   // FF7Recomp nx-0048: its captures are counted by the frame too
+     const int64_t now = bx::getHPCounter();
+     const int64_t ms = sceneLastFrame ? (now - sceneLastFrame) * 1000 / bx::getHPFrequency() : 0;
+     sceneLastFrame = now;
+     ff7_scene_frame(&scene, (uint32_t)std::clamp<int64_t>(ms, 0, 1000), internalState.bHasDrawBeenDone);
++    ff7_battle_frame(&battle, (uint32_t)std::clamp<int64_t>(ms, 0, 1000),
++                     internalState.bHasDrawBeenDone && bgfx::isValid(sizeOther) && getmode_cached()->driver_mode == MODE_BATTLE);
+ }
+ 
+ // FF7_GPU_PASSES: the debug flag that makes bgfx time its views, 0 when they are not measured
+@@ -1291,6 +1353,7 @@ void Renderer::destroyAll()
+     if (bgfx::isValid(sceneOther))   // FF7Recomp nx-0047
+         bgfx::destroy(sceneOther);
+     sceneOther = BGFX_INVALID_HANDLE;
++    ff7rBattleTargetsGone();   // FF7Recomp nx-0048
+ 
+     if (bgfx::isValid(shadowMapFrameBuffer))   // FF7Recomp nx-0028: one of the two may not have been made
+         bgfx::destroy(shadowMapFrameBuffer);
+@@ -1347,7 +1410,7 @@ void Renderer::renderFrame()
+     bgfx::TextureHandle frameTexture = bgfx::getTexture(backendFrameBuffer);
+ 
+     // Do staged down-sampling for high-quality super-sampling
+-    if (!downsampleTargets.empty())
++    if (!downsampleTargets.empty() && !battle.small)   // FF7Recomp nx-0048: the steps are the usual size's
+     {
+         const float fullWidth = widescreen_enabled ? wide_game_width : game_width;
+         const float fullHeight = widescreen_enabled ? wide_game_height : game_height;
+@@ -1676,6 +1739,58 @@ bgfx::TextureFormat::Enum Renderer::ff7rSceneColorFormat() const
+          : scene.format == FF7_SCENE_RGB10A2 ? bgfx::TextureFormat::RGB10A2 : ff7r_color_format(internalState.bIsHDR);
+ }
+ 
++// FF7Recomp nx-0048: the battle's own target, where the usual one has just been made (start, dock, undock), and what a battle is drawn at from here
++void Renderer::ff7rBattleTargets(uint64_t fbFlags)
++{
++    ff7_battle_targets_made(&battle);
++    const ff7_battle_in in = { battle.knob, ff7r_measured_here(), ff7_battle_docked(window_size_x, window_size_y), ff7r_resolution_auto, 1,
++                               framebufferWidth, framebufferHeight };
++    int why = FF7_BATTLE_SMALL;
++    const ff7_battle_size size = ff7_battle_rule(&in, &why);
++    if (why == FF7_BATTLE_SMALL)
++    {
++        sizeOtherWidth = size.w;
++        sizeOtherHeight = size.h;
++        const auto texture = [&](bgfx::TextureFormat::Enum format, uint64_t flags) {
++            return bgfx::createTexture2D(sizeOtherWidth, sizeOtherHeight, false, 1, format, fbFlags | flags); };
++        const bgfx::TextureHandle depth = texture(ff7r_depth_format(), BGFX_TEXTURE_RT_WRITE_ONLY);
++        const bgfx::TextureHandle one[] = { texture(ff7rSceneColorFormat(), BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP), depth };
++        sizeOther = bgfx::createFrameBuffer(2, one, true);
++        if (scene.knob == FF7_SCENE_ALT)
++        {
++            const bgfx::TextureHandle two[] = { texture(scene.format == FF7_SCENE_RGB10A2 ? bgfx::TextureFormat::RGBA16 : bgfx::TextureFormat::RGB10A2,
++                                                        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP), depth };
++            sizeOtherFormat = bgfx::createFrameBuffer(2, two, true);
++        }
++    }
++    if (battle.knob == FF7_BATTLE_ALT)
++    {
++        ff7r_perf_scene(FF7_BATTLE_TAG_FULL);
++        ff7rBattleSayLabel();
++    }
++
++    const char* e = getenv("FF7_BATTLE_RES");
++    const bool given = e && *e;
++    if (!given && FF7_BATTLE_DEFAULT == FF7_BATTLE_FULL) return;
++    const std::string usual = std::to_string(framebufferWidth) + "x" + std::to_string(framebufferHeight);
++    const std::string small = std::to_string(size.w) + "x" + std::to_string(size.h);
++    const std::string what = why == FF7_BATTLE_SMALL
++        ? (battle.knob == FF7_BATTLE_ALT ? "battles are drawn at " + usual + " and " + small + " in turns of 10 s of battle, named on the screen; " + usual + " first; everything else at " + usual
++                                         : "battles are drawn at " + small + ", the screen's own size, everything else at " + usual)
++        : "battles are drawn at " + usual + " as everything else" +
++          (why == FF7_BATTLE_DOCKED ? ": docked" : why == FF7_BATTLE_CHOSEN ? ": Resolution is not on Automatic"
++         : why == FF7_BATTLE_NO_LARGER ? ": no larger than the screen" : why == FF7_BATTLE_ELSEWHERE ? ": only for Switch 1's renderer" : "");
++    ff7r_lite_say((std::string("FF7_BATTLE_RES=") + (given ? e : "screen (unset: the default)") + ": " + what).c_str());
++}
++
++void Renderer::ff7rBattleTargetsGone()
++{
++    if (bgfx::isValid(sizeOther)) bgfx::destroy(sizeOther);
++    if (bgfx::isValid(sizeOtherFormat)) bgfx::destroy(sizeOtherFormat);
++    sizeOther = BGFX_INVALID_HANDLE;
++    sizeOtherFormat = BGFX_INVALID_HANDLE;
++}
++
+ void Renderer::prepareFramebuffer()
+ {
+     // If already existing, destroy
+@@ -1684,6 +1799,7 @@ void Renderer::prepareFramebuffer()
+     if (bgfx::isValid(sceneOther))   // FF7Recomp nx-0047
+         bgfx::destroy(sceneOther);
+     sceneOther = BGFX_INVALID_HANDLE;
++    ff7rBattleTargetsGone();   // FF7Recomp nx-0048
+ 
+     for (const DownsampleTarget& target : downsampleTargets)
+     {
+@@ -1741,6 +1857,7 @@ void Renderer::prepareFramebuffer()
+         };
+         sceneOther = bgfx::createFrameBuffer(2, other, true);
+     }
++    ff7rBattleTargets(fbFlags);   // FF7Recomp nx-0048
+ 
+     uint16_t sourceWidth = framebufferWidth;
+     uint16_t sourceHeight = framebufferHeight;
+@@ -2063,6 +2180,7 @@ void Renderer::init()
+     updateRendererShaderPaths();
+ 
+     ff7rLiteSetup();   // FF7Recomp nx-0028
++    ff7rBattleSetup();   // FF7Recomp nx-0048
+     ff7rSceneSetup();   // FF7Recomp nx-0047
+ 
+     calcBackendProjMatrix();
+@@ -2546,7 +2664,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+ 
+         bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
+ 
+-        if (internalState.bDoScissorTest) bgfx::setScissor(scissorOffsetX, scissorOffsetY, scissorWidth, scissorHeight);
++        if (internalState.bDoScissorTest)
++        {
++            // FF7Recomp nx-0048: into pixels here, by the target in use (setScissor)
++            const int unitsX = widescreen_enabled ? wide_viewport_width : game_width;
++            const int x = ff7_battle_first(scissorOffsetX, framebufferWidth, unitsX), y = ff7_battle_first(scissorOffsetY, framebufferHeight, game_height);
++            bgfx::setScissor(x, y, ff7_battle_end(scissorOffsetX + scissorWidth, framebufferWidth, unitsX) - x,
++                             ff7_battle_end(scissorOffsetY + scissorHeight, framebufferHeight, game_height) - y);
++        }
+ 
+         // Set current view transform
+         bgfx::setViewTransform(backendViewId, NULL, internalState.backendProjMatrix);
+@@ -3106,6 +3231,11 @@ void Renderer::bindIndexBuffer(WORD* inIndex, uint32_t inCount)
+ 
+ void Renderer::setScissor(uint16_t x, uint16_t y, uint16_t width, uint16_t height)
+ {
++    // FF7Recomp nx-0048: kept in the game's units and made pixels at the draw: the battle sets its viewport before the clear that can change
++    // the target's size, and a width rounded by itself loses the last line at a size that is no whole multiple of the game's
++    const auto getInternalCoordX = [](uint16_t v) { return v; };
++    const auto getInternalCoordY = getInternalCoordX;
++
+     scissorOffsetX = getInternalCoordX(x);
+     scissorOffsetY = getInternalCoordY(y);
+     scissorWidth = getInternalCoordX(width);
+diff --git a/src/renderer.h b/src/renderer.h
+index c7b74407..8b845851 100644
+--- a/src/renderer.h
++++ b/src/renderer.h
+@@ -45,6 +45,7 @@
+ #include <bgfx/bgfx.h>
+ #include "ff7_light.h"   // FF7Recomp nx-0028: the lean lit programs' CPU side (FF7_LIGHT_LEAN)
+ #include "ff7_scene_format.h"   // FF7Recomp nx-0047: the scene target's colour format (FF7_SCENE_FORMAT)
++#include "ff7_battle_res.h"   // FF7Recomp nx-0048
+ 
+ #define FFNX_RENDERER_INVALID_HANDLE { 0 }
+ 
+@@ -476,6 +477,20 @@ private:
+     ff7_scene scene = {};
+     bgfx::FrameBufferHandle sceneOther = BGFX_INVALID_HANDLE;
+     int64_t sceneLastFrame = 0;    // when the last shown frame ended (bx::getHPCounter)
++    // FF7Recomp nx-0048 (FF7_BATTLE_RES, src/host/ff7_battle_res.h): sizeOther is the target of the size not in use, with a depth of its own
++    // (invalid: battles have the usual size), sizeOtherFormat that size's sceneOther. framebufferWidth and -Height are always the
++    // size's in use.
++    ff7_battle battle = {};
++    bgfx::FrameBufferHandle sizeOther = BGFX_INVALID_HANDLE;
++    bgfx::FrameBufferHandle sizeOtherFormat = BGFX_INVALID_HANDLE;
++    uint16_t sizeOtherWidth = 0;
++    uint16_t sizeOtherHeight = 0;
++    bool battleSaid = false;       // the first battle at the small size is in the log
++    char battleLabel[32] = "";
++    void ff7rBattleSetup();
++    void ff7rBattleTargets(uint64_t fbFlags);
++    void ff7rBattleTargetsGone();
++    void ff7rBattleSayLabel();
+     bool passMenu = false;
+     void ff7rSceneSetup();
+     void ff7rSceneFrameEnd();
+@@ -586,8 +601,9 @@ public:
+     void ff7rSayMapSize(int asked);   // FF7Recomp nx-0042
+     const char* ff7rLiteLabel() const { return lite.knob != FF7_KNOB_ALT ? nullptr : lite.alt.on ? "Light: LEAN" : "Light: FFNx"; }
+     // FF7Recomp nx-0047 (FF7_SCENE_FORMAT): the game is about to clear the picture; and what the test label says
+-    void ff7rSceneClear();
+-    const char* ff7rSceneLabel() const { return scene.knob != FF7_SCENE_ALT ? nullptr : scene.format == FF7_SCENE_RGB10A2 ? "Scene: RGB10A2" : "Scene: RGBA16"; }
++    // (true: from here in a target of another size)
++    bool ff7rSceneClear();
++    const char* ff7rSceneLabel() const { return battle.knob == FF7_BATTLE_ALT ? battleLabel : scene.knob != FF7_SCENE_ALT ? nullptr : scene.format == FF7_SCENE_RGB10A2 ? "Scene: RGB10A2" : "Scene: RGBA16"; }
+     // FF7Recomp nx-0028: true: this run never draws with normal or PBR maps (FF7_LITE_MAP_...): do not read this one
+     bool ff7rLiteSkipsMap(int map, const char* file);
+     // FF7Recomp nx-0031 (FF7_WORLDMESH_KEEP): are they read at all; the bytes of the texture the last file load made; a texture

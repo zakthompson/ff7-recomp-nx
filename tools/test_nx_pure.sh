@@ -33,6 +33,18 @@ scene_default FF7_SCENE_RGB10A2 -D__SWITCH__
 scene_default FF7_SCENE_ASIS -D__SWITCH__ -D__SWITCH2__
 scene_default FF7_SCENE_ASIS
 scene_default FF7_SCENE_RGB10A2 -DFF7_SCENE_DEFAULT=FF7_SCENE_RGB10A2   # a test build's own: Switch 1's path on the Mac
+# src/host/ff7_battle_res.h (FF7_BATTLE_RES, patches/ffnx/nx-0048): the setting, which size a battle is drawn at, when the target changes, alt's
+# turns, a scissor's edges; the size without the setting: the screen's on Switch 1 alone
+"$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_battle_res.c" -o "$O/test_battle_res"
+"$O/test_battle_res"
+battle_default() {   # battle_default <size> [the console's defines]
+  local want="$1"; shift
+  printf '#include "ff7_battle_res.h"\n_Static_assert(FF7_BATTLE_DEFAULT == %s, "FF7_BATTLE_RES unset");\n' "$want" |
+    "$CC" -Wall -Werror -Wno-unused-function "$@" -I"$ROOT/src/host" -fsyntax-only -x c -
+}
+battle_default FF7_BATTLE_SCREEN -D__SWITCH__
+battle_default FF7_BATTLE_FULL -D__SWITCH__ -D__SWITCH2__
+battle_default FF7_BATTLE_FULL
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"

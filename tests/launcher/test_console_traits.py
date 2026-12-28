@@ -46,6 +46,12 @@ def test_small_shadows():
     assert _field("Switch2", "small_shadows") == "false"
 
 
+def test_tells_automatic():
+    """FF7_BATTLE_RES (patches/ffnx/nx-0048): only Switch 1 draws battles at the screen's size, so only its game asks whether Resolution is Automatic."""
+    assert _field("Switch1", "tells_automatic") == "true"
+    assert _field("Switch2", "tells_automatic") == "false"
+
+
 def test_prepare_mb_default():
     """S1c Task 7: Play prepares the mods by default on Switch 1 (Everything that fits), not on Switch 2 (0)."""
     assert _field("Switch1", "prepare_mb_default") == "kPrepareEverythingMb"

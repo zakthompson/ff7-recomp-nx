@@ -83,10 +83,13 @@ static inline void ff7_scene_start(ff7_scene *s, int knob)
     s->format = knob == FF7_SCENE_ALT ? FF7_SCENE_RGBA16 : knob;
 }
 
+/* The target in use may be left for another at this clear of the colour (FF7_BATTLE_RES asks it too: ff7_battle_res.h) */
+static inline int ff7_scene_free(const ff7_scene *s, int drawn, int skipped) { return !drawn && !skipped && !s->captures; }
+
 /* A clear of the colour. 1: the other target takes over, before the clear (format is then its). */
 static inline int ff7_scene_clear(ff7_scene *s, int drawn, int skipped)
 {
-    if (s->knob != FF7_SCENE_ALT || drawn || skipped || s->captures) return 0;
+    if (s->knob != FF7_SCENE_ALT || !ff7_scene_free(s, drawn, skipped)) return 0;
     const int due = s->turn.on ? FF7_SCENE_RGB10A2 : FF7_SCENE_RGBA16;
     if (s->format == due) return 0;
     s->format = due;

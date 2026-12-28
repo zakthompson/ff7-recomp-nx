@@ -368,6 +368,32 @@ def test_scene_formats_are_compared_at_one_gpu_clock():
     assert "  mode 1: the two formats never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)" in table
 
 
+SIZE_HEAD = SCENE_HEAD.replace("scene formats", "battle sizes").replace("FF7_SCENE_FORMAT", "FF7_BATTLE_RES").replace("clock format windows", "clock size windows")
+
+
+def test_battle_sizes_are_compared_as_the_formats_are():
+    """FF7_BATTLE_RES=alt: the same table and the same difference between neighbours, by the same code: the formats' lines with the names changed"""
+    mod = load()
+    log = [w for i in range(5) for w in (("a", 8.0 + 0.01 * (i % 3)), ("b", 5.0 + 0.02 * (i % 2)))]
+
+    def lines(a, b):
+        return sum((scene_window(a if n == "a" else b, ms, 384) for n, ms in log), [])
+
+    text = mod.report(mod.analyse(lines("full", "screen")))
+    assert SIZE_HEAD in text and SCENE_HEAD not in text, text
+    formats = mod.report(mod.analyse(lines("rgba16", "rgb10a2")))
+    table = "\n".join(text[text.index(SIZE_HEAD) + 1:])
+    assert "screen minus full over 9 pairs" in table
+    assert table == "\n".join(formats[formats.index(SCENE_HEAD) + 1:]).replace("rgba16", "full").replace("rgb10a2", "screen"), text
+    # never at the same clock: said with this one's word
+    text = mod.report(mod.analyse(scene_window("full", 6.7, 460, "0x92220008") + scene_window("screen", 7, 384)))
+    assert "  mode 1: the two sizes never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)" in text
+    # two boots of one log, one with each setting: two tables, neither with the other's windows
+    text = mod.report(mod.analyse([BOOT.format(1)] + lines("rgba16", "rgb10a2") + [BOOT.format(2)] + lines("full", "screen")))
+    a, b = text.index(SCENE_HEAD), text.index(SIZE_HEAD)
+    assert a < b and not any("full" in t or "boot 2" in t for t in text[a:b]) and not any("rgb" in t or "boot 1" in t for t in text[b:])
+
+
 def test_a_window_whose_clock_changed_is_found():
     """By the apm tags of all its modes, by a reading that is not the tag's clock (the pump reads every 5 s, so it can be the last window's), and
     without tags by the readings before and after it"""

@@ -11,7 +11,7 @@ frame-weighted average and the p95 of the windows' maxima; the render thread's s
 an external world
 mesh's copies drawn (kept, shadow; S1c Task 19); a field's frame split into its background tiles, its models and FFNx's
 drawing of them, with the work of an undrawn frame (S1c Task 34), and FF7_FIELD_NATIVE=alt's, FF7_PACE=alt's and
-FF7_SCENE_FORMAT=alt's two turns side by side; the GPU's time in each render pass (FF7_GPU_PASSES, real ms), and those two formats, per
+FF7_SCENE_FORMAT=alt's and FF7_BATTLE_RES=alt's two turns side by side; the GPU's time in each render pass (FF7_GPU_PASSES, real ms), and those formats and sizes, per
 boot (nx.log goes on from one to the next, and the launcher's CRT settings can differ; each names the last ones logged) and
 GPU clock, the windows in which it changed apart, with the formats' difference between neighbouring turns and its standard error; resource and io totals; the interpreter's calls, steps and time and its top functions summed over the windows. Then
 the sys lines (clocks and apm configurations seen, cpu% and idle% averages, the render thread's cores, the audio mix,
@@ -55,7 +55,7 @@ MODE_RE = re.compile(
     r"(?: \| lit (?P<lset>lean|ffnx|both): lean (?P<llean>[\d.]+) full (?P<lfull>[\d.]+) box (?P<lbox>\d+))?"
     r"(?: \| field tiles (?P<ftiles>\d+) (?P<ftms>[\d.]+) models (?P<fmodels>\d+)/(?P<fparts>\d+) (?P<fmms>[\d.]+) draw (?P<fdms>[\d.]+) undrawn (?P<fund>" + AVG + r"))?(?: \| apm (?P<apm>0x[0-9A-F]{8}|mixed))?"
     r"(?: \| finish (?P<fin>skip|keep|mixed))?(?: \| native (?P<nat>on|off|part|none|mixed))?(?: \| pace (?P<pace>lock|edge|none|mixed))?"
-    r"(?: \| scene (?P<scene>rgba16|rgb10a2))?"
+    r"(?: \| scene (?P<scene>rgba16|rgb10a2|full|screen))?"
     r"(?: \| pass n (?P<p_n>\d+) shadow (?P<p_shadow>" + STAT + r") scene (?P<p_scene>" + STAT + r") menu (?P<p_menu>" + STAT + r") post (?P<p_post>" + STAT +
     r") over (?P<p_over>" + STAT + r") other (?P<p_other>" + STAT + r") sum (?P<p_sum>" + AVG + r") prims (?P<prims>-|\d+))?\s*$")
 PASSES = ("shadow", "scene", "menu", "post", "over", "other")
@@ -67,7 +67,8 @@ BOOT_LINE = "==== nx boot ===="
 CRT_RE = re.compile(r"launcher: setting crt_(\w+) = '?(.*?)'?\s*$")
 CRT_KEYS = ("filter", "style", "curvature", "vignette")
 CRT_STYLES = {"0": "Classic", "1": "TV", "2": "Sharp monitor", "3": "Soft TV"}   # settings_rows.cpp
-FORMATS = ("rgba16", "rgb10a2")
+# the settings that draw the scene in two ways in turns: what the "| scene" tag names in each, the report's words
+TURNS = ((("rgba16", "rgb10a2"), "scene formats", "format", "FF7_SCENE_FORMAT"), (("full", "screen"), "battle sizes", "size", "FF7_BATTLE_RES"))
 PAIRS_MIN = 4   # fewer pairs of neighbouring turns say nothing about their spread
 RES_RE = re.compile(
     r"nx: perf: mode (-?\d+) res: tex\+ (\d+) ([\d.]+)MB (\d+)ms \(rt (\d+)ms\) upd (\d+) ([\d.]+)MB (\d+)ms "
@@ -147,7 +148,7 @@ def new_group():
 
 def tag_key(apm, fin, scene=None):
     """a window's group within its mode: its apm tag (as before FF7_GL_NOFINISH), "finish X", "APM finish X" or "-"; with
-    FF7_SCENE_FORMAT its format after them, "scene X" """
+    FF7_SCENE_FORMAT its format, or FF7_BATTLE_RES=alt its size, after them, "scene X" """
     if fin:
         apm = f"finish {fin}" if apm == "-" else f"{apm} finish {fin}"
     if scene:
@@ -408,7 +409,7 @@ def analyse(lines, start=None, end=None):
     sys_lines, apm_lines, fin_lines, gpu_lines = [], [], [], []
     bclk_lines, bclk_battles, bclk_visits = [], [], []
     hitches, hitches_lost = [], 0
-    scenes = []   # FF7_SCENE_FORMAT's windows: mode, format, window, frames, gpu, the passes
+    scenes = []   # FF7_SCENE_FORMAT's and FF7_BATTLE_RES=alt's windows: mode, format or size, window, frames, gpu, the passes
     windows = []  # each window's boot, apm tags, modes and GPU clock (window_clocks); its mode lines come first, its sys line last
     boot = {"n": 0, "line": 0, "crt": {}}   # the boot a line belongs to; a new one at each boot line and each CRT setting
     latest = {}   # mode, format -> the groups its latest line with a frame went to
@@ -689,8 +690,8 @@ def format_turns(rows):
     return out
 
 
-def turns_difference(stretches, value):
-    """(pairs, mean, standard error) of FORMATS[1] minus FORMATS[0] over all pairs of neighbouring turns; value: a turn's rows to its number, or
+def turns_difference(stretches, value, names):
+    """(pairs, mean, standard error) of names[1] minus names[0] over all pairs of neighbouring turns; value: a turn's rows to its number, or
     None. Every pair, not every second one: a picture that gets dearer all the time then adds to one difference what it takes from the next.
     So a turn between two others is in two pairs, and the mean scatters more than pairs/variance says. For turns that scatter alone, with s2
     the differences' variance, n pairs and m times two pairs with a turn in common: s2 (n + m) / n^2 / (1 - m / (n (n - 1)))"""
@@ -701,7 +702,7 @@ def turns_difference(stretches, value):
         for (name, v), (_, w) in zip(values, values[1:]):
             pair = v is not None and w is not None
             if pair:
-                diffs.append(w - v if name == FORMATS[0] else v - w)
+                diffs.append(w - v if name == names[0] else v - w)
                 shared += before
             before = pair
     n = len(diffs)
@@ -718,8 +719,8 @@ def pass_avg(k):
     return value
 
 
-def format_difference(rows):
-    """what the format does, from one mode's rows of one boot and steady clock"""
+def format_difference(rows, names):
+    """what the format (or the size: names, of TURNS) does, from one mode's rows of one boot and steady clock"""
     stretches = format_turns(rows)
     numbers = []
     seen = [r[5] for r in rows if r[5]]
@@ -727,9 +728,9 @@ def format_difference(rows):
         if any(r[k] is not None for r in seen):   # a pass no frame had: nothing to say
             numbers.append((k, 0.01, pass_avg(k)))
     numbers.append(("gpu", 0.1, gpu_avg))   # the last digit the log has
-    found = [(name, digit, *turns_difference(stretches, value)) for name, digit, value in numbers]
+    found = [(name, digit, *turns_difference(stretches, value, names)) for name, digit, value in numbers]
     pairs = max(f[2] for f in found)
-    count = ", ".join(f"{sum(t[0] == name for s in stretches for t in s)} {name}" for name in FORMATS)
+    count = ", ".join(f"{sum(t[0] == name for s in stretches for t in s)} {name}" for name in names)
     cells = []
     for name, digit, n, mean, error in found:
         if not n:
@@ -737,17 +738,19 @@ def format_difference(rows):
         # a difference the log's rounding can make is none either
         open_ = pairs >= PAIRS_MIN and (n < PAIRS_MIN or abs(mean) < 2 * error or abs(mean) <= digit * 1.001)
         cells.append(f"{name} {mean + 0.0:.2f} +- {fmt(error, 2)}" + (" (not resolved)" if open_ else ""))
-    return (f"{FORMATS[1]} minus {FORMATS[0]} over {pairs} pair{'' if pairs == 1 else 's'} of neighbouring turns ({count})" +
+    return (f"{names[1]} minus {names[0]} over {pairs} pair{'' if pairs == 1 else 's'} of neighbouring turns ({count})" +
             (f", not resolved (fewer than {PAIRS_MIN} pairs)" if pairs < PAIRS_MIN else "") +
             (", mean +- standard error: " + ", ".join(cells) if cells else ""))
 
 
-def scene_formats(rows):
-    """FF7_SCENE_FORMAT=alt: the two formats side by side per boot, mode and GPU clock; the line of a window names one, so none has both. The
-    averages alone do not show what a format does: the picture is another one in each turn. Under them the difference between neighbours"""
+def scene_formats(rows, names, title, word, knob):
+    """one of TURNS, FF7_SCENE_FORMAT=alt or FF7_BATTLE_RES=alt: the two formats or sizes side by side per boot, mode and GPU clock; the line of a
+    window names one, so none has both. The averages alone do not show what the setting does: the picture is another one in each turn. Under
+    them the difference between neighbours"""
+    rows = [r for r in rows if r[1] in names]
     if len({r[1] for r in rows if r[3]}) < 2:
         return []
-    out = ["scene formats in turns (FF7_SCENE_FORMAT), to compare in one boot at one GPU clock only: mode clock format windows frames | gpu avg "
+    out = [f"{title} in turns ({knob}), to compare in one boot at one GPU clock only: mode clock {word} windows frames | gpu avg "
            "(times 1.63: real ms) | passes avg, real ms: " + " ".join(PASSES) + " sum | prims"]
     for boot in boots_of(r[2] for r in rows):
         out.append("  " + boot_text(boot))
@@ -757,7 +760,7 @@ def scene_formats(rows):
             fits = False
             for clock in sorted({r[2]["clock"] for r in of_mode}, key=clock_order):
                 here = [r for r in of_mode if r[2]["clock"] == clock]
-                for name in FORMATS:
+                for name in names:
                     ws = [r for r in here if r[1] == name]
                     if not ws:
                         continue
@@ -766,9 +769,9 @@ def scene_formats(rows):
                     out.append(f"  {mode} {clock or '-'} {name} {sum(1 for r in ws if r[3])} {sum(r[3] for r in ws)} | {fmt(gpu_avg(ws))} | {cells}")
                 if clock_order(clock)[0] == 0 and len({r[1] for r in here if r[3]}) == 2:
                     fits = True
-                    out.append(f"  {mode} {clock} {format_difference(here)}")
+                    out.append(f"  {mode} {clock} {format_difference(here, names)}")
             if not fits and len({r[1] for r in of_mode if r[3]}) == 2:
-                out.append(f"  mode {mode}: the two formats never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)")
+                out.append(f"  mode {mode}: the two {word}s never ran at the same clock: nothing to compare (FF7_BATTLE_CLOCK=1 and FF7_MAP_CLOCK=1 hold it)")
     if any(r[2]["clock"] == CHANGED for r in rows):
         out.append("  changed: the GPU's clock changed in the window, or its reading does not fit the window: not to be compared")
     if any(r[2]["clock"] is None for r in rows):
@@ -1022,7 +1025,8 @@ def report(r):
     out.extend(finish_split(r["by_finish"]))
     out.extend(native_turns(r.get("native", [])))
     out.extend(pace_turns(r.get("pace", [])))
-    out.extend(scene_formats(r.get("scenes", [])))
+    for turns in TURNS:
+        out.extend(scene_formats(r.get("scenes", []), *turns))
     out.extend(hitches_text(r.get("hitches", []), r.get("hitches_lost", 0)))
     return out
 

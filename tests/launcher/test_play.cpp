@@ -611,6 +611,26 @@ TEST(shadow_detail_switch1) {
     }
 }
 
+// FF7_BATTLE_RES (patches/ffnx/nx-0048): on Switch 1 the game is told whether "Resolution" is Automatic. The scale alone does not say so: Automatic
+// writes 2 there, as a player's own 2x does. No mod can say it. Switch 2's FFNx.toml stays as it was
+TEST(resolution_automatic_told_on_switch1) {
+    std::string err;
+    for (int chosen : {0, 1, 2, 3, 4}) {
+        for (Console c : {Console::Switch1, Console::Switch2}) {
+            Fx f;
+            put(f.p.mods() + "/m/mod.xml", std::string("<ModInfo><FFNxConfig><ff7r_resolution_auto>") + (chosen ? "true" : "false") +
+                                               "</ff7r_resolution_auto></FFNxConfig></ModInfo>");
+            f.s.set_int("resolution", chosen);
+            CHECK(Play::write_engine_files(f.p, f.s, f.lib, "", "v-test", &err, c));
+            if (c == Console::Switch1) CHECK(has(f.toml(), std::string("ff7r_resolution_auto = ") + (chosen ? "false" : "true") + "\n"));
+            Fx g;
+            g.s.set_int("resolution", chosen);
+            CHECK(Play::write_engine_files(g.p, g.s, g.lib, "", "v-test", &err, c));
+            CHECK_EQ(has(g.toml(), "ff7r_resolution_auto"), c == Console::Switch1);
+        }
+    }
+}
+
 TEST(fps_120_clamped_on_switch1) {
     static std::vector<std::string> lines;
     lines.clear();
