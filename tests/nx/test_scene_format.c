@@ -1,5 +1,5 @@
 /* test_scene_format.c - src/host/ff7_scene_format.h (FF7_SCENE_FORMAT, FFNx nx-0047): the setting's text, the turns of "alt", and when the
- * other target may take over; and FF7_GPU_PASSES' setting (src/host/ff7_perf.h). Built and run by tools/test_nx_pure.sh. */
+ * other target may take over; what a console draws with (its default, the fallback); and FF7_GPU_PASSES' setting (src/host/ff7_perf.h). Built and run by tools/test_nx_pure.sh. */
 #include <stdio.h>
 #include "ff7_perf.h"
 #include "ff7_scene_format.h"
@@ -20,6 +20,46 @@ static void test_text(void)
         bad = 0;
         CHECK(ff7_scene_format(wrong[i], &bad) == FF7_SCENE_ASIS && bad);   /* as today, and said */
     }
+}
+
+/* The format in use: `def` is the build's own, RGB10A2 on Switch 1 and FFNx's own choice (ASIS) elsewhere */
+static int why;
+static int choose(const char *e, int def, int here, int hdr, int rgba16, int rgb10a2)
+{
+    const ff7_scene_gpu g = { here, hdr, rgba16, rgb10a2 };
+    why = -1;
+    return ff7_scene_choose(e, def, &g, &why);
+}
+
+static void test_choose(void)
+{
+    enum { S1 = FF7_SCENE_RGB10A2, REST = FF7_SCENE_ASIS };
+    /* Switch 1: unset or empty is RGB10A2, and the other values as they were */
+    CHECK(choose(NULL, S1, 1, 0, 1, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_OK);
+    CHECK(choose("", S1, 1, 0, 1, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_OK);
+    CHECK(choose("rgba16", S1, 1, 0, 1, 1) == FF7_SCENE_RGBA16 && why == FF7_SCENE_OK);
+    CHECK(choose("rgb10a2", S1, 1, 0, 1, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_OK);
+    CHECK(choose("alt", S1, 1, 0, 1, 1) == FF7_SCENE_ALT && why == FF7_SCENE_OK);
+    CHECK(choose("rgba8", S1, 1, 0, 1, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_BAD);
+    /* a GPU that cannot draw into RGB10A2, or HDR: FFNx's own choice, with the reason */
+    CHECK(choose(NULL, S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_NO_RGB10A2);
+    CHECK(choose("rgb10a2", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_NO_RGB10A2);
+    CHECK(choose("alt", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_NO_RGB10A2);
+    CHECK(choose("rgba8", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_BAD);
+    CHECK(choose("rgba16", S1, 1, 0, 1, 0) == FF7_SCENE_RGBA16 && why == FF7_SCENE_OK);
+    CHECK(choose(NULL, S1, 1, 1, 1, 1) == FF7_SCENE_ASIS && why == FF7_SCENE_HDR);
+    /* no RGBA16: what is left is the default */
+    CHECK(choose("rgba16", S1, 1, 0, 0, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_NO_RGBA16);
+    CHECK(choose("alt", S1, 1, 0, 0, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_NO_RGBA16);
+    CHECK(choose(NULL, S1, 1, 0, 0, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_OK);
+    /* every other build: FFNx's own choice, whatever the GPU can do */
+    for (int m = 0; m < 16; m++) {
+        CHECK(choose(NULL, REST, m & 1, m >> 1 & 1, m >> 2 & 1, m >> 3) == FF7_SCENE_ASIS && why == FF7_SCENE_OK);
+        CHECK(choose("rgba8", REST, m & 1, m >> 1 & 1, m >> 2 & 1, m >> 3) == FF7_SCENE_ASIS && why == FF7_SCENE_BAD);
+    }
+    CHECK(choose("rgb10a2", REST, 0, 0, 1, 1) == FF7_SCENE_ASIS && why == FF7_SCENE_ELSEWHERE);
+    CHECK(choose("alt", REST, 0, 0, 1, 1) == FF7_SCENE_ASIS && why == FF7_SCENE_ELSEWHERE);
+    CHECK(choose("alt", REST, 1, 0, 1, 1) == FF7_SCENE_ALT && why == FF7_SCENE_OK);   /* the headless tests' */
 }
 
 static void test_fixed(void)
@@ -85,6 +125,7 @@ static void test_passes(void)
 int main(void)
 {
     test_text();
+    test_choose();
     test_fixed();
     test_alt();
     test_passes();

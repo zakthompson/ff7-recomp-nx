@@ -1,11 +1,11 @@
-/* ff7_scene_format.h - FF7_SCENE_FORMAT (Switch 1, a measuring setting): the colour format of the target the scene is drawn into, 8 bytes a
- * pixel (rgba16, as FFNx makes it) or 4 (rgb10a2), or both in turns (alt), and when the one target may take over from the other (FFNx
- * nx-0047, renderer.cpp). Header only. Tests: tests/nx/test_scene_format.c. */
+/* ff7_scene_format.h - FF7_SCENE_FORMAT (Switch 1): the colour format of the target the scene is drawn into, 8 bytes a pixel (rgba16, as
+ * FFNx makes it) or 4 (rgb10a2, Switch 1's default), or both in turns (alt, for measuring), and when the one target may take over from the
+ * other (FFNx nx-0047, renderer.cpp). Header only. Tests: tests/nx/test_scene_format.c. */
 #ifndef FF7_SCENE_FORMAT_H
 #define FF7_SCENE_FORMAT_H
 #include "ff7_knob.h"
 
-/* ASIS: not set, FFNx's own choice, and nothing of this file in use. The two formats' numbers are nx_perf.h's NX_PERF_SCENE_*. */
+/* ASIS: FFNx's own choice, and nothing of this file in use. The two formats' numbers are nx_perf.h's NX_PERF_SCENE_*. */
 enum { FF7_SCENE_ASIS = 0, FF7_SCENE_RGBA16 = 1, FF7_SCENE_RGB10A2 = 2, FF7_SCENE_ALT = 3 };
 
 /* Unset or empty: as is; "rgba16", "rgb10a2", "alt"; anything else: as is, *bad set. */
@@ -20,13 +20,45 @@ static inline int ff7_scene_format(const char *e, int *bad)
     return FF7_SCENE_ASIS;
 }
 
+/* The format without the setting. Measured on the console, RGB10A2 makes the scene's pass 0.5 ms shorter at 384 MHz. */
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#define FF7_SCENE_DEFAULT FF7_SCENE_RGB10A2
+#else
+#define FF7_SCENE_DEFAULT FF7_SCENE_ASIS
+#endif
+
+/* Why a format is not the one asked for */
+enum { FF7_SCENE_OK = 0, FF7_SCENE_BAD, FF7_SCENE_ELSEWHERE, FF7_SCENE_HDR, FF7_SCENE_NO_RGBA16, FF7_SCENE_NO_RGB10A2 };
+/* here: a renderer the setting is for; hdr: the screen's; the formats the GPU can draw into */
+typedef struct { int here, hdr, rgba16, rgb10a2; } ff7_scene_gpu;
+
+static inline int ff7_scene_refused(int knob, const ff7_scene_gpu *g)
+{
+    if (knob == FF7_SCENE_ASIS) return FF7_SCENE_OK;
+    if (!g->here) return FF7_SCENE_ELSEWHERE;
+    if (g->hdr) return FF7_SCENE_HDR;
+    if (knob != FF7_SCENE_RGB10A2 && !g->rgba16) return FF7_SCENE_NO_RGBA16;
+    if (knob != FF7_SCENE_RGBA16 && !g->rgb10a2) return FF7_SCENE_NO_RGB10A2;
+    return FF7_SCENE_OK;
+}
+
+/* What is used: the setting; when it is unset, not understood or refused the default `def`; when that is refused as is. *why: the first refusal. */
+static inline int ff7_scene_choose(const char *e, int def, const ff7_scene_gpu *g, int *why)
+{
+    int bad;
+    const int set = ff7_scene_format(e, &bad), asked = set == FF7_SCENE_ASIS ? def : set;
+    *why = bad ? FF7_SCENE_BAD : ff7_scene_refused(asked, g);
+    if (*why == FF7_SCENE_OK) return asked;
+    return ff7_scene_refused(def, g) == FF7_SCENE_OK ? def : FF7_SCENE_ASIS;
+}
+
 /* The target may only change where nobody can want the old picture any more: at a frame's first clear of the colour, before its first draw.
  * Until then the old target holds the last frame, for the quick menu that shows it again and for a capture (the battle's swirl) taken
  * ahead of the clear. A capture's texture is made in the target's format, as the copy needs it, and may be filled later in the frame:
  * between the two the target stays. */
 typedef struct {
     int knob;
-    int format;            /* the target in use: FF7_SCENE_RGBA16 or _RGB10A2; _ASIS: the setting is not in use */
+    int format;            /* the target in use: FF7_SCENE_RGBA16 or _RGB10A2; _ASIS: FFNx's own choice */
     ff7_turn turn;         /* alt: on, rgb10a2 is due */
     unsigned captures;     /* made in this frame and not filled yet */
 } ff7_scene;

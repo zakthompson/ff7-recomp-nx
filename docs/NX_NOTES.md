@@ -518,7 +518,7 @@ none set. Measurements: `docs/NX_CONSOLE_QUEUE.md`, Q-S1c-1 to Q-S1c-21.
 | `FF7_FREEZE_WATCH` | 1 | Only with `FF7_PERF=1`: the freeze watcher ("The freeze watcher", below). `0`: no watcher thread, so no thread is ever paused and there are no pictures; the timer on the card's calls stays. Anything else is the default, and one line says so. `src/nx/nx_freeze.c`. |
 | `FF7_LIGHT_LEAN` | 1 (Switch 1), 0 (Switch 2) | With Advanced lighting on: the lean lit programs with their own shadow map (1024x1024, or the size chosen in "Shadow detail"; 16 bit depth), below. `0`: FFNx's lit programs and shadow map. `alt` (test builds): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay). Anything else: the default, with a note. One line at start-up names the state, one more per reason a draw needs FFNx's program. With Advanced lighting off nothing of it is made. |
 | `FF7_GPU_PASSES` | 0 | Switch 1, a measuring setting, only with `FF7_PERF=1`. `1`: the GPU's time in each render pass on every window's frame line ("The GPU's time in each pass", below; `patches/bgfx/nx-0013`, `patches/ffnx/nx-0047`). The renderer waits for the GPU between two passes, so frames take a little longer: not a setting to play with. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): pass times compare only at one GPU clock, and the longer frames can bring the boost by themselves. Unset or `0`: no wait, no query, no word in the log. Anything else: `0`, with a line. One line at start-up when it is on; without `FF7_PERF=1`, and on Switch 2, one line says that nothing is measured. |
-| `FF7_SCENE_FORMAT` | unset | Switch 1, a measuring setting: the colour format of the target the scene is drawn into (`src/host/ff7_scene_format.h`, `patches/ffnx/nx-0047`). `rgba16`: 8 bytes a pixel, what an unset one gives too. `rgb10a2`: 4 bytes, 10 bits a colour and 2 of alpha. `alt`: both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay) and in the log at each change. Unset: FFNx's own choice, and nothing in the log. Anything else: as unset, with a line. One line at start-up names the state; on Switch 2 one line says that it does nothing there. Use one `alt` setting at a time: their turns are equally long. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): the slower format is late more often, so with the default it gets the faster clock more often. |
+| `FF7_SCENE_FORMAT` | `rgb10a2` (Switch 1) | Switch 1: the colour format of the target the scene is drawn into ("The scene target's format", below; `src/host/ff7_scene_format.h`, `patches/ffnx/nx-0047`). `rgb10a2`: 4 bytes a pixel, 10 bits a colour and 2 of alpha. `rgba16`: 8 bytes, FFNx's own choice and the default up to 0.2.1: the way back. `alt` (for measuring): both, in turns of 10 s of play, the one in use named top left (the quick menu's overlay) and in the log at each change. Anything else: the default, with a note. One line at start-up names the format. A GPU that cannot draw into RGB10A2 gets FFNx's own choice, which that line names. Switch 2 and the Mac keep FFNx's own choice, with nothing in the log; on Switch 2 one line says so when it is set. Use one `alt` setting at a time: their turns are equally long. Handheld, set `FF7_BATTLE_CLOCK=1` with it (and `FF7_MAP_CLOCK=1` for the lit world map): the slower format is late more often, so with the default it gets the faster clock more often. |
 
 Q-S1c-6 (Guard Scorpion, no mods): with ring and no-finish on, on-time battle presents went from 37% to 90% and frames
 over 25 ms from 5.1% to 1.9%.
@@ -955,11 +955,25 @@ anisotropic filtering took for a steep slope, so the GPU could take many taps wh
 `tests/nx/test_post_shader.py` draws the old and the new shaders on the Mac with every setting, counts the reads and compares the pictures. A change
 of the look on purpose goes into `tests/nx/data/post_before` too.
 
-The scene target's format (`FF7_SCENE_FORMAT`). The frame lines then have `| scene rgba16` or `| scene rgb10a2`, before `pass`, and with `alt` a mode's
+The scene target's format (`FF7_SCENE_FORMAT`). RGB10A2 is Switch 1's default since 0.2.2. Measured on the console, handheld, battles held at 384 MHz
+(`FF7_BATTLE_CLOCK=1`), `alt` with `FF7_GPU_PASSES=1`, real ms, RGB10A2 minus RGBA16 between neighbouring turns: the `scene` pass -0.55 +- 0.11 with the
+classic CRT look (35 pairs) and -0.51 +- 0.15 with TV (19 pairs). The tester saw no difference in fields, menus, the swirl and battles. The passes with RGB10A2
+(two different battles, so only `post` says something about the look):
+
+| CRT look | shadow | scene | menu | post | sum |
+|---|---|---|---|---|---|
+| Classic | 1.22 | 9.41 | 1.80 | 1.78 | 14.24 |
+| TV | 1.35 | 7.87 | 1.78 | 3.36 | 14.42 |
+
+Why the smaller format is enough: both are fixed-point, so both cut a colour to 0..1 before it is blended; the picture is stored gamma-encoded, and every
+8 bit value comes back out of 10 bits as itself; no blend reads the target's alpha, and what draws a capture takes its alpha as 1. Captures (the swirl, the
+widescreen zoom) are made in the target's format, which the GPU's copy needs. Anything new that reads the target's alpha has only four levels of it.
+
+When the setting is given (not by the default), the frame lines have `| scene rgba16` or `| scene rgb10a2`, before `pass`, and with `alt` a mode's
 windows are kept apart by it: a window in which the turn changed has two lines for the mode. `perf_report.py` sets the two side by side, per boot and GPU clock
 ("scene formats in turns"), and says so when they never ran at the same one: `FF7_BATTLE_CLOCK=1` (above) holds it. It works without `FF7_GPU_PASSES` too, by the `gpu` column and `shown`. With `alt` the target changes at the first clear of
 the picture in a frame, before anything is drawn: until then the old one holds the last frame, for the quick menu and for a capture. A
-screen that never clears keeps its target until the next one that does. Both targets are made at the start (4 bytes a pixel more memory
+screen that never clears keeps its target until the next one that does. Both targets are made at the start (8 bytes a pixel more memory
 than unset), on one depth buffer. At a change up to a few frames' `gpu`, `rt`, and `shown` numbers land in the turn that begins; the passes do not. A
 battle's swirl after a change makes its capture textures again, a hitch that `FF7_SWIRL_KEEP` otherwise saves.
 - **How to measure.** A battle left standing for three minutes or more with nothing moving: ATB on "Wait" and an item window open, the quick menu closed,

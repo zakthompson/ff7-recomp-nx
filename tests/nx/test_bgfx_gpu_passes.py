@@ -91,3 +91,17 @@ def test_captures_have_the_targets_format():
                        ("void Renderer::zoomBackendFrameBuffer(", "void Renderer::clearDepthBuffer(")):
         body = r[r.index(start):r.index(end)]
         assert "ff7rSceneColorFormat()" in body and "ff7r_color_format(" not in body
+
+
+def test_the_scenes_format_without_the_setting():
+    """RGB10A2 on Switch 1 (ff7_scene_format.h's FF7_SCENE_DEFAULT): made so at once, one target, and no tag in the windows' lines"""
+    r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
+    setup = r[r.index("void Renderer::ff7rSceneSetup()"):r.index("void Renderer::ff7rSceneClear()")]
+    assert "ff7_scene_choose(e, FF7_SCENE_DEFAULT, &gpu, &why)" in setup
+    assert re.search(r"if \(!given && FF7_SCENE_DEFAULT == FF7_SCENE_ASIS\) return;", setup), "other builds say nothing"
+    assert setup.count("ff7r_perf_scene(") == 1 and re.search(r"if \(given\) ff7r_perf_scene\(scene\.format\);", setup)
+    init = r[r.index("void Renderer::init()"):]
+    assert init.index("ff7rSceneSetup();") < init.index("prepareFramebuffer();")
+    make = r[r.index("void Renderer::prepareFramebuffer()"):r.index("void Renderer::bindTextures()")]
+    assert make.count("sceneOther = bgfx::createFrameBuffer(") == 1
+    assert re.search(r"if \(scene\.knob == FF7_SCENE_ALT\)\s*\{[^}]*bgfx::createTexture2D\(", make)

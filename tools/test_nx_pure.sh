@@ -23,6 +23,15 @@ CC="${CC:-clang}"
 # FF7_GPU_PASSES' setting
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_scene_format.c" -o "$O/test_scene_format"
 "$O/test_scene_format"
+# the format without the setting: RGB10A2 on Switch 1 alone
+scene_default() {   # scene_default <format> [the console's defines]
+  local want="$1"; shift
+  printf '#include "ff7_scene_format.h"\n_Static_assert(FF7_SCENE_DEFAULT == %s, "FF7_SCENE_FORMAT unset");\n' "$want" |
+    "$CC" -Wall -Werror -Wno-unused-function "$@" -I"$ROOT/src/host" -fsyntax-only -x c -
+}
+scene_default FF7_SCENE_RGB10A2 -D__SWITCH__
+scene_default FF7_SCENE_ASIS -D__SWITCH__ -D__SWITCH2__
+scene_default FF7_SCENE_ASIS
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"
