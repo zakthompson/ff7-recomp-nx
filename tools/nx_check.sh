@@ -46,7 +46,8 @@
 #                     and movie_quit, movie_files: a movie at "sdmc:/..." opens and plays, and movie_damaged: one that cannot be
 #                     opened costs only itself; SKIPPED with the reason when build/ffmpeg-mac is missing), then the world map scripts
 #                     --m3 worldmap, worldmap_return, worldmap_battle, worldmap_clock, worldmap_camera, worldmap_camera_setting and
-#                     worldmap_auto on the save FF7_WORLDMAP_SAVE names (its slot 1 starts on the world map), and worldmap and
+#                     worldmap_auto on the save FF7_WORLDMAP_SAVE names (its slot 1 starts on the world map), worldmap_battle twice
+#                     more for FF7_BATTLE_RES (tools/nx/check_battle_res.py --long: in the hand, and docked in between), and worldmap and
 #                     worldmap_return again with the mod profile FF7_WORLDMAP_PROFILE names
 #                     (a mod with an external world mesh: the only runs over the kept, joined and culled mesh). No save and no
 #                     mod is in this repository: without them the steps are SKIPPED, with the reason. Give both in the
@@ -278,13 +279,14 @@ if [ "$TIER" = full ]; then
   # The world map (S1c Tasks 19, 28, 35; upstream 2.0.48, 2.0.64, 2.0.72: a battle's clock, its camera, auto battle): the
   # game's own map, then a mod's external mesh with the FFNx options the launcher would give it. The save and the mod are the caller's (see the header).
   WM_STOCK=(worldmap worldmap_return worldmap_battle worldmap_clock worldmap_camera worldmap_camera_setting worldmap_auto); WM_MESH=(worldmap worldmap_return)
-  wm_all() { for s in "${WM_STOCK[@]}"; do "$1" "$s" "$2"; done; for s in "${WM_MESH[@]}"; do "$1" "${s}_mesh" "$2"; done; }
+  wm_all() { for s in "${WM_STOCK[@]}" battle_res; do "$1" "$s" "$2"; done; for s in "${WM_MESH[@]}"; do "$1" "${s}_mesh" "$2"; done; }
   if [ -z "${FF7_WORLDMAP_SAVE:-}" ]; then wm_all skipped "FF7_WORLDMAP_SAVE not set: a save file whose slot 1 starts on the world map"
   elif ! passed build_headless_mac_ffnx; then wm_all skip "build_headless_mac_ffnx failed"
   else
     for s in "${WM_STOCK[@]}"; do
       step "$s" env -u FF7_WORLDMAP_PROFILE FF7_RUN_TIMEOUT=1200 bash tools/run_headless_mac.sh --m3 "$s"
     done
+    step battle_res "$PY" tools/nx/check_battle_res.py --long
     for s in "${WM_MESH[@]}"; do
       if [ -z "${FF7_WORLDMAP_PROFILE:-}" ]; then skipped "${s}_mesh" "FF7_WORLDMAP_PROFILE not set: the profile.xml of a mod with a world mesh"
       else

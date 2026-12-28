@@ -95,6 +95,18 @@ static inline int ff7_battle_frame(ff7_battle *b, uint32_t frame_ms, int counts)
 /* A scissor's edges in pixels, of a value in the game's units: the first pixel, and the one after the last, of those whose centre lies in the
  * rectangle or on its edge. At a whole multiple that is the value times it. At 1.5 FFNx's own rounding, down for the place and down for the
  * width, leaves out the last line or column of a rectangle at an odd place. */
-static inline int ff7_battle_first(int v, int size, int units) { return (int)((2ll * v * size + units - 1) / (2ll * units)); }
-static inline int ff7_battle_end(int v, int size, int units) { return (int)((2ll * v * size + units) / (2ll * units)); }
+static inline int ff7_battle_floor(long long a, long long b) { return (int)(a / b - (a % b < 0)); }
+static inline int ff7_battle_first(int v, int size, int units) { return ff7_battle_floor(2ll * v * size + units - 1, 2ll * units); }
+static inline int ff7_battle_end(int v, int size, int units) { return ff7_battle_floor(2ll * v * size + units, 2ll * units); }
+
+/* A scissor in one direction, for bgfx::setScissor, of the place and length the renderer keeps in 16 bits: a place below zero is one, as bgfx
+ * reads its own. No length stays none: bgfx then skips the draw. */
+typedef struct { int at, len; } ff7_battle_span;
+static inline ff7_battle_span ff7_battle_scissor(uint16_t at, uint16_t len, int size, int units)
+{
+    const int from = (int16_t)at;
+    ff7_battle_span s = { ff7_battle_first(from, size, units), 0 };
+    if (len) s.len = ff7_battle_end(from + len, size, units) - s.at;
+    return s;
+}
 #endif

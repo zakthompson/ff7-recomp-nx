@@ -992,7 +992,9 @@ The size a battle is drawn at (`FF7_BATTLE_RES`, `src/host/ff7_battle_res.h`, `p
   pass. For the console's own 1280x720 Automatic takes the nearest one, 1.5 rounded up: 2x, 1708x960, which is 1.78 times the pixels the screen has. The
   surplus is seen as smoothing only.
 - **Rule.** Switch 1, in the hand, "Resolution" on Automatic, in a battle: 720 lines high, the width in the usual target's own proportion and even: 1280 in
-  16:9, 1152 in 16:10, 960 in 4:3 and stretched. In all but stretched the last pass then puts one pixel on one. Never more than the usual size.
+  16:9, 1152 in 16:10, 960 in 4:3 and stretched. In 16:9 and 4:3 the last pass then puts one pixel on one. In 16:10 nearly:
+  FFNx keeps the picture's place on the screen in whole units (691 wide at 38, for 691.2 at 38.4), so it is under a pixel off. Stretched, 960 becomes
+  1280. Never more than the usual size.
   Everything else is as before: docked, fields, the map, menus outside battle, the results, movies, a Resolution set to a number (2x too), a mod's
   1x, Switch 2, the Mac. The launcher says whether it is Automatic (`ff7r_resolution_auto` in FFNx.toml, written on Switch 1 only), since both write
   2 for the scale.
@@ -1012,9 +1014,10 @@ The size a battle is drawn at (`FF7_BATTLE_RES`, `src/host/ff7_battle_res.h`, `p
   lines and the display's pixels. A cell is read with one tap in its middle: of 720 lines that is one pixel, of 960 the mean of four, so the three cell
   looks can be a little crisper, and shimmer a little more, in such a battle. Sharpen alone goes by the scene's pixels: its four neighbours are one screen pixel away in such a battle and 0.75 outside it, so
   it works a little wider there.
-- **On the Mac.** The headless renderer takes the setting (unset: nothing changes) and FFNx.log says each change with the game's mode.
-  `FF7_TEST_DOCK_FRAMES=N` docks or undocks it every N frames: `FF7_BATTLE_RES=screen FF7_TEST_DOCK_FRAMES=400 tools/run_headless_mac.sh --m3
-  worldmap_battle`, with `ff7r_resolution_auto = true` in the run's FFNx.toml. It draws no picture: how it looks is for a console.
+- **On the Mac.** `FF7_WORLDMAP_SAVE=<a save that starts on the map> tools/nx/check_battle_res.py`: two headless runs into a battle and out of it, one
+  in the hand, one docked and undocked (`FF7_TEST_DOCK_FRAMES=N`: every N frames), about a minute and a half; it checks the lines in which FFNx.log says each
+  change with the game's mode. `--long`, in the full tier: two battles fought to their end. The headless renderer takes the setting (unset: nothing
+  changes) but draws no picture: how it looks is for a console.
 
 At which refresh a picture is seen (FF7_PERF=1 on Switch 1, S1c Tasks 37 and 38). The time between two frames does not show a picture that
 stayed on the screen for one refresh too long: 16.9 ms can hide one, 24 ms need not. Nor does the moment a frame is handed over: in Q-S1c-20 the

@@ -109,6 +109,9 @@
 #   each n-th call of each is compared; a mode's counts are logged when it is left and every 500 frames of it.
 #   "worldmap_battle" (S1c Task 35): worldmap's save; two random battles, fought to their end. The battle enhancement is on
 #   (boosters.txt), so that the party wins whatever it meets.
+#   "worldmap_battle_res": worldmap's save; one random battle, left for the title after 8 s. For tools/nx/check_battle_res.py.
+#   With FF7_BATTLE_RES set, any --m3 run's FFNx.toml says that Resolution is on Automatic, as Switch 1's launcher writes it.
+#   FF7_TEST_DOCK_FRAMES=N docks or undocks the run every N frames (1920x1080 and 1280x720).
 #   "worldmap_clock" (upstream 2.0.48, #108): worldmap's save; a battle left for the title while a script holds its clock, then
 #   another one: its gauges must move. A profile whose mod changed the call at 0x429B90 runs the other way of letting go.
 #   "worldmap_auto" (upstream 2.0.72, #161): worldmap's save; auto battle fights two random battles without input (the second
@@ -302,6 +305,7 @@ TOML
     sed -i.bak -e 's/^enable_analogue_controls = .*/enable_analogue_controls = true/' "$GAME_DIR/FFNx.toml"; rm -f "$GAME_DIR/FFNx.toml.bak"
     grep -qx 'enable_analogue_controls = true' "$GAME_DIR/FFNx.toml" || { echo "error: FFNx.toml: could not set enable_analogue_controls" >&2; exit 1; }
   fi
+  [ -z "${FF7_BATTLE_RES:-}" ] || [ -z "$M3" ] || printf '\nff7r_resolution_auto = true\n' >> "$GAME_DIR/FFNx.toml"
   toml_set
   if [ "$M3" = movie_files ] && { [ "$MOVIES_OWN" = 1 ] || [ -z "${FF7_TEST_MOVIES:-}" ]; }; then
     mkdir "$GAME_DIR/sdmc:"; cp "$ROOT/game/data/movies/eidoslogo.avi" "$GAME_DIR/sdmc:/eidoslogo.avi"
@@ -355,7 +359,12 @@ toml_set() {
 run_one() {
   local base ssdir test n v
   base="$(printf '0x%016X' "$(( $1 ))")"; ssdir="$2"; test="$3"; shift 3
-  n=1; while [ -e "$ROOT/logs/headless-mac-$n.log" ]; do n=$((n + 1)); done
+  # the next free number, taken in one step: two runs can start at once (tools/nx/check_battle_res.py)
+  n=1
+  until (set -C; : > "$ROOT/logs/headless-mac-$n.log") 2>/dev/null; do
+    [ -e "$ROOT/logs/headless-mac-$n.log" ] || { echo "error: cannot write to logs/" >&2; exit 1; }
+    n=$((n + 1))
+  done
   LOG="$ROOT/logs/headless-mac-$n.log"
   : > "$LOG"
   local envs=(HOME="$HOME" PATH=/usr/bin:/bin)

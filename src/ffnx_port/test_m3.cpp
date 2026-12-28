@@ -1537,6 +1537,24 @@ int bc_continue() {   // the title's Continue, the save file, its first slot (as
     else ff7_platform_pad_inject(0);
     return 0;
 }
+// FF7_TEST_M3=worldmap_battle_res, with worldmap's save (tools/nx/check_battle_res.py): a random battle, left for the title after some seconds
+// in it, in which FF7_TEST_DOCK_FRAMES can dock and undock.
+int br_stay() {
+    if (driver_mode() != MODE_BATTLE) return -1;
+    if (!g_wm_t0) g_wm_t0 = now_ms();
+    if (now_ms() - g_wm_t0 < 8000) return 0;
+    g_wm_t0 = 0;
+    return 1;
+}
+const Step WORLDMAP_BATTLE_RES[] = {
+    {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
+    WV_MAP,
+    {Op::call, 0, 180000, wv_fight, nullptr}, {Op::wait_mode, MODE_BATTLE, 60000, nullptr, nullptr},
+    {Op::call, 0, 60000, br_stay, nullptr},
+    {Op::call, 0, 60000, bc_to_title, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 const Step WORLDMAP_CLOCK[] = {
     {Op::wait_mode, MODE_WORLDMAP, BOOT_TO_FIELD_MS, nullptr, nullptr},
     WV_MAP,
@@ -2310,6 +2328,7 @@ const Script SCRIPTS[] = {
     SCRIPT("worldmap", WORLDMAP),
     SCRIPT("worldmap_return", WORLDMAP_RETURN),
     SCRIPT("worldmap_battle", WORLDMAP_BATTLE),
+    SCRIPT("worldmap_battle_res", WORLDMAP_BATTLE_RES),
     SCRIPT("worldmap_clock", WORLDMAP_CLOCK),
     SCRIPT("worldmap_auto", WORLDMAP_AUTO),
     SCRIPT("savestate_mod_refused", SAVESTATE_MOD_REFUSED),

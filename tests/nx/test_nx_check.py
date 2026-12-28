@@ -176,6 +176,7 @@ def test_the_world_map_runs_need_a_save_and_say_so(tree):
     p, calls = tree("--full")
     for step in (*STOCK, "worldmap_mesh", "worldmap_return_mesh"):
         assert result(p, step).startswith("SKIPPED (FF7_WORLDMAP_SAVE not set"), result(p, step)
+    assert result(p, "battle_res").startswith("SKIPPED (FF7_WORLDMAP_SAVE not set") and not [c for c in calls if "check_battle_res" in c]
     assert not [c for c in calls if "--m3 worldmap" in c]
 
 
@@ -186,6 +187,7 @@ def test_the_world_map_runs(tree):
     assert [c for c in calls if "--m3 worldmap" in c] == [
         f"run_headless_mac.sh --m3 {s}" for s in STOCK]
     assert result(p, "worldmap_return") == "PASS"
+    assert result(p, "battle_res") == "PASS" and calls.count("python tools/nx/check_battle_res.py --long") == 1
     assert result(p, "worldmap_return_mesh").startswith("SKIPPED (FF7_WORLDMAP_PROFILE not set")
     # with a mod's world mesh: the stock runs stay stock, the mesh runs get the mod and its FFNx options
     p, calls = tree("--full", FF7_WORLDMAP_SAVE=str(save), FF7_WORLDMAP_PROFILE=str(save))

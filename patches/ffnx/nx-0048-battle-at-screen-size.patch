@@ -46,10 +46,10 @@ index aa5af211..8e51fae0 100644
  	newRenderer.setClearFlags(
  		clear_color || mode == MODE_MENU || mode == MODE_MAIN_MENU || mode == MODE_CONDOR,
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index aa92724b..022a8557 100644
+index aa92724b..fae1fe31 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
-@@ -731,10 +731,36 @@ static bool ff7r_measured_here()
+@@ -731,10 +731,34 @@ static bool ff7r_measured_here()
      return type == bgfx::RendererType::OpenGLES || type == bgfx::RendererType::Noop;
  }
  
@@ -61,11 +61,9 @@ index aa92724b..022a8557 100644
 +    ff7_battle_start(&battle, ff7_battle_knob(e, FF7_BATTLE_DEFAULT, &bad));
 +    if (bad)
 +        ff7r_lite_say((std::string("FF7_BATTLE_RES=") + e + ": not understood (screen, full or alt): as without the setting").c_str());
-+    if (battle.knob == FF7_BATTLE_ALT && !ff7r_measured_here())
-+    {
-+        ff7r_lite_say("FF7_BATTLE_RES=alt: only for Switch 1's renderer: battles are drawn at the usual size");
-+        ff7_battle_start(&battle, FF7_BATTLE_FULL);
-+    }
++    else if (e && *e && !ff7r_measured_here())
++        ff7r_lite_say((std::string("FF7_BATTLE_RES=") + e + ": only for Switch 1's renderer: battles are drawn at the usual size").c_str());
++    if (!ff7r_measured_here()) ff7_battle_start(&battle, FF7_BATTLE_FULL);   // and ff7rBattleTargets says nothing
 +    if (battle.knob == FF7_BATTLE_ALT) ff7r_perf_scene(FF7_BATTLE_TAG_FULL);   // the windows' tag
 +}
 +
@@ -86,7 +84,7 @@ index aa92724b..022a8557 100644
      const bool given = e && *e;
      const auto has = [](bgfx::TextureFormat::Enum f) { return (bgfx::getCaps()->formats[f] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0; };
      const ff7_scene_gpu gpu = { ff7r_measured_here(), internalState.bIsHDR && bgfx::getRendererType() != bgfx::RendererType::Noop,   // the Noop one claims it
-@@ -756,39 +782,75 @@ void Renderer::ff7rSceneSetup()
+@@ -756,39 +780,75 @@ void Renderer::ff7rSceneSetup()
          ff7r_lite_say((line + no(why) + tail + bimg::getName(bimg::TextureFormat::Enum(ff7rSceneColorFormat()))).c_str());
          return;
      }
@@ -170,7 +168,7 @@ index aa92724b..022a8557 100644
  }
  
  // FF7_GPU_PASSES: the debug flag that makes bgfx time its views, 0 when they are not measured
-@@ -1291,6 +1353,7 @@ void Renderer::destroyAll()
+@@ -1291,6 +1351,7 @@ void Renderer::destroyAll()
      if (bgfx::isValid(sceneOther))   // FF7Recomp nx-0047
          bgfx::destroy(sceneOther);
      sceneOther = BGFX_INVALID_HANDLE;
@@ -178,7 +176,7 @@ index aa92724b..022a8557 100644
  
      if (bgfx::isValid(shadowMapFrameBuffer))   // FF7Recomp nx-0028: one of the two may not have been made
          bgfx::destroy(shadowMapFrameBuffer);
-@@ -1347,7 +1410,7 @@ void Renderer::renderFrame()
+@@ -1347,7 +1408,7 @@ void Renderer::renderFrame()
      bgfx::TextureHandle frameTexture = bgfx::getTexture(backendFrameBuffer);
  
      // Do staged down-sampling for high-quality super-sampling
@@ -187,7 +185,7 @@ index aa92724b..022a8557 100644
      {
          const float fullWidth = widescreen_enabled ? wide_game_width : game_width;
          const float fullHeight = widescreen_enabled ? wide_game_height : game_height;
-@@ -1676,6 +1739,58 @@ bgfx::TextureFormat::Enum Renderer::ff7rSceneColorFormat() const
+@@ -1676,6 +1737,59 @@ bgfx::TextureFormat::Enum Renderer::ff7rSceneColorFormat() const
           : scene.format == FF7_SCENE_RGB10A2 ? bgfx::TextureFormat::RGB10A2 : ff7r_color_format(internalState.bIsHDR);
  }
  
@@ -221,6 +219,7 @@ index aa92724b..022a8557 100644
 +        ff7rBattleSayLabel();
 +    }
 +
++    if (!ff7r_measured_here()) return;   // ff7rBattleSetup has said it
 +    const char* e = getenv("FF7_BATTLE_RES");
 +    const bool given = e && *e;
 +    if (!given && FF7_BATTLE_DEFAULT == FF7_BATTLE_FULL) return;
@@ -231,7 +230,7 @@ index aa92724b..022a8557 100644
 +                                         : "battles are drawn at " + small + ", the screen's own size, everything else at " + usual)
 +        : "battles are drawn at " + usual + " as everything else" +
 +          (why == FF7_BATTLE_DOCKED ? ": docked" : why == FF7_BATTLE_CHOSEN ? ": Resolution is not on Automatic"
-+         : why == FF7_BATTLE_NO_LARGER ? ": no larger than the screen" : why == FF7_BATTLE_ELSEWHERE ? ": only for Switch 1's renderer" : "");
++         : why == FF7_BATTLE_NO_LARGER ? ": no larger than the screen" : "");
 +    ff7r_lite_say((std::string("FF7_BATTLE_RES=") + (given ? e : "screen (unset: the default)") + ": " + what).c_str());
 +}
 +
@@ -246,7 +245,7 @@ index aa92724b..022a8557 100644
  void Renderer::prepareFramebuffer()
  {
      // If already existing, destroy
-@@ -1684,6 +1799,7 @@ void Renderer::prepareFramebuffer()
+@@ -1684,6 +1798,7 @@ void Renderer::prepareFramebuffer()
      if (bgfx::isValid(sceneOther))   // FF7Recomp nx-0047
          bgfx::destroy(sceneOther);
      sceneOther = BGFX_INVALID_HANDLE;
@@ -254,7 +253,7 @@ index aa92724b..022a8557 100644
  
      for (const DownsampleTarget& target : downsampleTargets)
      {
-@@ -1741,6 +1857,7 @@ void Renderer::prepareFramebuffer()
+@@ -1741,6 +1856,7 @@ void Renderer::prepareFramebuffer()
          };
          sceneOther = bgfx::createFrameBuffer(2, other, true);
      }
@@ -262,7 +261,7 @@ index aa92724b..022a8557 100644
  
      uint16_t sourceWidth = framebufferWidth;
      uint16_t sourceHeight = framebufferHeight;
-@@ -2063,6 +2180,7 @@ void Renderer::init()
+@@ -2063,6 +2179,7 @@ void Renderer::init()
      updateRendererShaderPaths();
  
      ff7rLiteSetup();   // FF7Recomp nx-0028
@@ -270,7 +269,7 @@ index aa92724b..022a8557 100644
      ff7rSceneSetup();   // FF7Recomp nx-0047
  
      calcBackendProjMatrix();
-@@ -2546,7 +2664,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+@@ -2546,7 +2663,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
  
          bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
  
@@ -279,25 +278,28 @@ index aa92724b..022a8557 100644
 +        {
 +            // FF7Recomp nx-0048: into pixels here, by the target in use (setScissor)
 +            const int unitsX = widescreen_enabled ? wide_viewport_width : game_width;
-+            const int x = ff7_battle_first(scissorOffsetX, framebufferWidth, unitsX), y = ff7_battle_first(scissorOffsetY, framebufferHeight, game_height);
-+            bgfx::setScissor(x, y, ff7_battle_end(scissorOffsetX + scissorWidth, framebufferWidth, unitsX) - x,
-+                             ff7_battle_end(scissorOffsetY + scissorHeight, framebufferHeight, game_height) - y);
++            const ff7_battle_span x = ff7_battle_scissor(scissorOffsetX, scissorWidth, framebufferWidth, unitsX),
++                                  y = ff7_battle_scissor(scissorOffsetY, scissorHeight, framebufferHeight, game_height);
++            bgfx::setScissor(x.at, y.at, x.len, y.len);
 +        }
  
          // Set current view transform
          bgfx::setViewTransform(backendViewId, NULL, internalState.backendProjMatrix);
-@@ -3106,6 +3231,11 @@ void Renderer::bindIndexBuffer(WORD* inIndex, uint32_t inCount)
+@@ -3106,7 +3230,13 @@ void Renderer::bindIndexBuffer(WORD* inIndex, uint32_t inCount)
  
  void Renderer::setScissor(uint16_t x, uint16_t y, uint16_t width, uint16_t height)
  {
+-    scissorOffsetX = getInternalCoordX(x);
 +    // FF7Recomp nx-0048: kept in the game's units and made pixels at the draw: the battle sets its viewport before the clear that can change
-+    // the target's size, and a width rounded by itself loses the last line at a size that is no whole multiple of the game's
++    // the target's size, and a width rounded by itself loses the last line at a size that is no whole multiple of the game's.
++    // So FFNx's lines below stay as they are, but these two stand in for the members of the same names: units in, the same units out, no pixels
 +    const auto getInternalCoordX = [](uint16_t v) { return v; };
 +    const auto getInternalCoordY = getInternalCoordX;
 +
-     scissorOffsetX = getInternalCoordX(x);
++    scissorOffsetX = getInternalCoordX(x);   // the game's units, as everywhere in this function
      scissorOffsetY = getInternalCoordY(y);
      scissorWidth = getInternalCoordX(width);
+     scissorHeight = getInternalCoordY(height);
 diff --git a/src/renderer.h b/src/renderer.h
 index c7b74407..8b845851 100644
 --- a/src/renderer.h

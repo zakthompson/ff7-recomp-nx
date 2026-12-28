@@ -112,12 +112,12 @@ static void test_edges(void)
     static const int units[] = { 640, 768, 854 };
     for (int u = 0; u < 3; u++)
         for (int k = 1; k <= 8; k++)
-            for (int v = 0; v < 65536; v += 7)
+            for (int v = -32768; v < 65536; v += 7)
                 if (ff7_battle_first(v, units[u] * k, units[u]) != v * k || ff7_battle_end(v, units[u] * k, units[u]) != v * k) { CHECK(!"whole"); return; }
     /* 1.5 and 1280 of 854: every pixel whose centre lies in the rectangle or on its edge is in, no other */
     static const int of[][2] = { { 720, 480 }, { 960, 640 }, { 1152, 768 }, { 1280, 854 } };
     for (int i = 0; i < 4; i++)
-        for (int a = 0; a < of[i][1]; a++)
+        for (int a = -of[i][1]; a < of[i][1]; a++)   /* and from left of the picture, or above it */
             for (int b = a + 1; b <= of[i][1]; b += 3) {
                 const int s = of[i][0], u = of[i][1], first = ff7_battle_first(a, s, u), end = ff7_battle_end(b, s, u);
                 const int in_first = (2 * first + 1) * u >= 2 * a * s, before = (2 * first - 1) * u < 2 * a * s;
@@ -129,6 +129,42 @@ static void test_edges(void)
     CHECK(107 * 1280 / 854 + 640 * 1280 / 854 == 1119);
 }
 
+/* What bgfx makes of a scissor: it keeps the place as int16_t and the length as uint16_t, cuts it to the target, and skips the draw when nothing is left */
+static int bgfx_drawn(ff7_battle_span s, int target, int *from)
+{
+    const int at = (int16_t)(uint16_t)s.at, len = (uint16_t)s.len, end = at + len < target ? at + len : target;
+    *from = at > 0 ? at : 0;
+    return end > *from ? end - *from : 0;
+}
+
+static void test_spans(void)
+{
+    int from;
+    static const int of[][2] = { { 720, 480 }, { 960, 640 }, { 1152, 768 }, { 1280, 854 } };
+    for (int i = 0; i < 4; i++) {
+        const int s = of[i][0], u = of[i][1];
+        /* nothing in the game's units is nothing in pixels, at an odd place and at an even one */
+        for (int at = -40; at < u; at++) {
+            CHECK(ff7_battle_scissor((uint16_t)at, 0, s, u).len == 0);
+            CHECK(bgfx_drawn(ff7_battle_scissor((uint16_t)at, 0, s, u), s, &from) == 0);
+            CHECK(ff7_battle_scissor((uint16_t)at, 1, s, u).len > 0);
+        }
+        /* a place below zero, which the renderer keeps in 16 bits: the part in the picture is drawn, from its edge */
+        CHECK(bgfx_drawn(ff7_battle_scissor((uint16_t)-10, 110, s, u), s, &from) == ff7_battle_end(100, s, u) && from == 0);
+        CHECK(bgfx_drawn(ff7_battle_scissor((uint16_t)-11, 111, s, u), s, &from) == ff7_battle_end(100, s, u) && from == 0);
+        CHECK(bgfx_drawn(ff7_battle_scissor((uint16_t)-10, 10, s, u), s, &from) == 0);   /* it ends where the picture starts */
+    }
+    /* a whole multiple: what FFNx gave bgfx, v * size / units in 16 bits, for every place and length */
+    static const int units[] = { 480, 640, 768, 854 };
+    for (int n = 0; n < 4; n++)
+        for (int k = 1; k <= 8; k++)
+            for (int at = -1000; at < 3000; at += 3)
+                for (int len = 0; len < 2000; len += 13) {
+                    const ff7_battle_span p = ff7_battle_scissor((uint16_t)at, (uint16_t)len, units[n] * k, units[n]);
+                    if ((uint16_t)p.at != (uint16_t)((uint16_t)at * k) || (uint16_t)p.len != (uint16_t)(len * k)) { CHECK(!"as before"); return; }
+                }
+}
+
 int main(void)
 {
     test_text();
@@ -136,6 +172,7 @@ int main(void)
     test_changes();
     test_alt();
     test_edges();
+    test_spans();
     if (fails) { printf("test_battle_res: %d failure(s)\n", fails); return 1; }
     printf("test_battle_res: ok\n");
     return 0;

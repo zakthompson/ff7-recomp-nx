@@ -141,4 +141,14 @@ def test_a_scissor_becomes_pixels_at_the_draw():
     assert "framebufferWidth" not in set_ and set_.count("const auto getInternalCoordX = ") == 1 and set_.count("const auto getInternalCoordY = ") == 1
     assert r.count("bgfx::setScissor(") == 1
     draw = r[r.index("void Renderer::draw("):r.index("void Renderer::setScissor(")]
-    assert draw.count("ff7_battle_first(") == 2 and draw.count("ff7_battle_end(") == 2
+    assert draw.count("ff7_battle_scissor(") == 2
+
+
+def test_elsewhere_one_line_says_so():
+    """on Switch 2 the setting is refused where it is read, once; the targets, made again at each dock, say nothing more"""
+    r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
+    setup = r[r.index("void Renderer::ff7rBattleSetup()"):r.index("void Renderer::ff7rBattleSayLabel()")]
+    assert re.search(r"else if \(e && \*e && !ff7r_measured_here\(\)\)\s*ff7r_lite_say\([^;]*only for Switch 1's renderer", setup), setup
+    assert re.search(r"if \(!ff7r_measured_here\(\)\) ff7_battle_start\(&battle, FF7_BATTLE_FULL\);", setup), setup
+    targets = r[r.index("void Renderer::ff7rBattleTargets("):r.index("void Renderer::ff7rBattleTargetsGone()")]
+    assert re.search(r"if \(!ff7r_measured_here\(\)[^)]*\) return;", targets) and "only for" not in targets, targets
