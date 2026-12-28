@@ -966,7 +966,8 @@ classic CRT look (35 pairs) and -0.51 +- 0.15 with TV (19 pairs). The tester saw
 | TV | 1.35 | 7.87 | 1.78 | 3.36 | 14.42 |
 
 Why the smaller format is enough: both are fixed-point, so both cut a colour to 0..1 before it is blended; the picture is stored gamma-encoded, and every
-8 bit value comes back out of 10 bits as itself; no blend reads the target's alpha, and what draws a capture takes its alpha as 1. Captures (the swirl, the
+8 bit value comes back out of 10 bits as itself (an additive layer under 1/2046, an eighth of an 8 bit step, is lost); no blend reads the target's alpha, what
+draws a capture takes its alpha as 1, and the zoom copies the alpha with blending off. Captures (the swirl, the
 widescreen zoom) are made in the target's format, which the GPU's copy needs. Anything new that reads the target's alpha has only four levels of it.
 
 When the setting is given (not by the default), the frame lines have `| scene rgba16` or `| scene rgb10a2`, before `pass`, and with `alt` a mode's

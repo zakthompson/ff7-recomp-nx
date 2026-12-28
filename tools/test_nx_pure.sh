@@ -32,6 +32,7 @@ scene_default() {   # scene_default <format> [the console's defines]
 scene_default FF7_SCENE_RGB10A2 -D__SWITCH__
 scene_default FF7_SCENE_ASIS -D__SWITCH__ -D__SWITCH2__
 scene_default FF7_SCENE_ASIS
+scene_default FF7_SCENE_RGB10A2 -DFF7_SCENE_DEFAULT=FF7_SCENE_RGB10A2   # a test build's own: Switch 1's path on the Mac
 # src/host/ff7_rename.h (rename that replaces: Horizon's does not overwrite): with a failing-over-target hook and the real rename
 "$CC" -O1 -g -Wall -Werror -I"$ROOT/src/host" "$ROOT/tests/nx/test_rename.c" -o "$O/test_rename"
 "$O/test_rename"

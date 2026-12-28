@@ -8,7 +8,7 @@
 /* ASIS: FFNx's own choice, and nothing of this file in use. The two formats' numbers are nx_perf.h's NX_PERF_SCENE_*. */
 enum { FF7_SCENE_ASIS = 0, FF7_SCENE_RGBA16 = 1, FF7_SCENE_RGB10A2 = 2, FF7_SCENE_ALT = 3 };
 
-/* Unset or empty: as is; "rgba16", "rgb10a2", "alt"; anything else: as is, *bad set. */
+/* "rgba16", "rgb10a2", "alt"; unset or empty: ASIS, which leaves the choice to the build's default (ff7_scene_choose); anything else too, *bad set. */
 static inline int ff7_scene_format(const char *e, int *bad)
 {
     *bad = 0;
@@ -20,12 +20,20 @@ static inline int ff7_scene_format(const char *e, int *bad)
     return FF7_SCENE_ASIS;
 }
 
-/* The format without the setting. Measured on the console, RGB10A2 makes the scene's pass 0.5 ms shorter at 384 MHz. */
+/* The format without the setting. Measured on the console, RGB10A2 makes the scene's pass 0.5 ms shorter at 384 MHz.
+ * A test build may give its own (-DFF7_SCENE_DEFAULT=...). */
+#ifndef FF7_SCENE_DEFAULT
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
 #define FF7_SCENE_DEFAULT FF7_SCENE_RGB10A2
 #else
 #define FF7_SCENE_DEFAULT FF7_SCENE_ASIS
 #endif
+#endif
+/* The setting's word for a format */
+static inline const char *ff7_scene_name(int f)
+{
+    return f == FF7_SCENE_RGBA16 ? "rgba16" : f == FF7_SCENE_RGB10A2 ? "rgb10a2" : f == FF7_SCENE_ALT ? "alt" : "FFNx's own choice";
+}
 
 /* Why a format is not the one asked for */
 enum { FF7_SCENE_OK = 0, FF7_SCENE_BAD, FF7_SCENE_ELSEWHERE, FF7_SCENE_HDR, FF7_SCENE_NO_RGBA16, FF7_SCENE_NO_RGB10A2 };
@@ -42,14 +50,19 @@ static inline int ff7_scene_refused(int knob, const ff7_scene_gpu *g)
     return FF7_SCENE_OK;
 }
 
-/* What is used: the setting; when it is unset, not understood or refused the default `def`; when that is refused as is. *why: the first refusal. */
-static inline int ff7_scene_choose(const char *e, int def, const ff7_scene_gpu *g, int *why)
+/* What is used: the setting; when it is unset, not understood or refused the default `def`; when that is refused as is. *why: what is wrong with
+ * the setting (unset: with the default); *why_def: what else is wrong with the default taken in its place. */
+static inline int ff7_scene_choose(const char *e, int def, const ff7_scene_gpu *g, int *why, int *why_def)
 {
     int bad;
     const int set = ff7_scene_format(e, &bad), asked = set == FF7_SCENE_ASIS ? def : set;
     *why = bad ? FF7_SCENE_BAD : ff7_scene_refused(asked, g);
+    *why_def = FF7_SCENE_OK;
     if (*why == FF7_SCENE_OK) return asked;
-    return ff7_scene_refused(def, g) == FF7_SCENE_OK ? def : FF7_SCENE_ASIS;
+    const int no = ff7_scene_refused(def, g);
+    if (no == FF7_SCENE_OK) return def;
+    if (no != *why) *why_def = no;
+    return FF7_SCENE_ASIS;
 }
 
 /* The target may only change where nobody can want the old picture any more: at a frame's first clear of the colour, before its first draw.

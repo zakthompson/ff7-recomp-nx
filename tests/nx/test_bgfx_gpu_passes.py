@@ -97,7 +97,8 @@ def test_the_scenes_format_without_the_setting():
     """RGB10A2 on Switch 1 (ff7_scene_format.h's FF7_SCENE_DEFAULT): made so at once, one target, and no tag in the windows' lines"""
     r = re.sub(r"//[^\n]*", "", read("FFNx", "src/renderer.cpp"))
     setup = r[r.index("void Renderer::ff7rSceneSetup()"):r.index("void Renderer::ff7rSceneClear()")]
-    assert "ff7_scene_choose(e, FF7_SCENE_DEFAULT, &gpu, &why)" in setup
+    assert "ff7_scene_choose(e, FF7_SCENE_DEFAULT, &gpu, &why, &whyDefault)" in setup
+    assert "rgb10a2 (unset" not in setup and "ff7_scene_name(FF7_SCENE_DEFAULT)" in setup, "the default's name comes from FF7_SCENE_DEFAULT"
     assert re.search(r"if \(!given && FF7_SCENE_DEFAULT == FF7_SCENE_ASIS\) return;", setup), "other builds say nothing"
     assert setup.count("ff7r_perf_scene(") == 1 and re.search(r"if \(given\) ff7r_perf_scene\(scene\.format\);", setup)
     init = r[r.index("void Renderer::init()"):]

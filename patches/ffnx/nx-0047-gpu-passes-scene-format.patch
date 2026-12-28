@@ -33,7 +33,7 @@ index 0650602b..c81a5a3b 100644
      bgfx::setViewMode(IMGUI_VIEW_ID, bgfx::ViewMode::Sequential);
  
 diff --git a/src/renderer.cpp b/src/renderer.cpp
-index 725f4ef1..be8f78a3 100644
+index 725f4ef1..aa92724b 100644
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
 @@ -65,6 +65,8 @@ bool ffnx_companion_extra_view(uint16_t *view);
@@ -45,7 +45,7 @@ index 725f4ef1..be8f78a3 100644
  // FF7Recomp nx-0032: patches/bgfx/nx-0009's knob, and the textures made since the last bgfx::frame (game thread)
  #include "ff7_boot.h"
  #include "ff7_load_drain.h"
-@@ -721,6 +723,91 @@ void Renderer::ff7rLiteFrameEnd()
+@@ -721,6 +723,93 @@ void Renderer::ff7rLiteFrameEnd()
                                  : "FF7_LIGHT_LEAN=alt: from here FFNx's lit programs and shadow map");
  }
  
@@ -65,19 +65,21 @@ index 725f4ef1..be8f78a3 100644
 +    const auto has = [](bgfx::TextureFormat::Enum f) { return (bgfx::getCaps()->formats[f] & BGFX_CAPS_FORMAT_TEXTURE_FRAMEBUFFER) != 0; };
 +    const ff7_scene_gpu gpu = { ff7r_measured_here(), internalState.bIsHDR && bgfx::getRendererType() != bgfx::RendererType::Noop,   // the Noop one claims it
 +                                has(bgfx::TextureFormat::RGBA16), has(bgfx::TextureFormat::RGB10A2) };
-+    int why = FF7_SCENE_OK;
-+    const int knob = ff7_scene_choose(e, FF7_SCENE_DEFAULT, &gpu, &why);
++    int why = FF7_SCENE_OK, whyDefault = FF7_SCENE_OK;
++    const int knob = ff7_scene_choose(e, FF7_SCENE_DEFAULT, &gpu, &why, &whyDefault);
 +    ff7_scene_start(&scene, knob);
 +    if (!given && FF7_SCENE_DEFAULT == FF7_SCENE_ASIS) return;
-+    const std::string line = std::string("FF7_SCENE_FORMAT=") + (given ? e : "rgb10a2 (unset: the default)") + ": ";
++    const std::string def = ff7_scene_name(FF7_SCENE_DEFAULT);
++    const std::string line = "FF7_SCENE_FORMAT=" + (given ? std::string(e) : def + " (unset: the default)") + ": ";
 +    if (why != FF7_SCENE_OK)
 +    {
-+        const char* no = why == FF7_SCENE_BAD ? "not understood (rgba16, rgb10a2 or alt)"
-+                       : why == FF7_SCENE_ELSEWHERE ? "only for Switch 1's renderer"
-+                       : why == FF7_SCENE_HDR ? "not with HDR"
-+                       : why == FF7_SCENE_NO_RGBA16 ? "this GPU cannot draw into RGBA16" : "this GPU cannot draw into RGB10A2";
-+        ff7r_lite_say((line + no + (given ? ": as without the setting, the scene is drawn into " : ": the scene is drawn into ") +
-+                       bimg::getName(bimg::TextureFormat::Enum(ff7rSceneColorFormat()))).c_str());
++        const auto no = [](int w) { return w == FF7_SCENE_BAD ? "not understood (rgba16, rgb10a2 or alt)"
++                                         : w == FF7_SCENE_ELSEWHERE ? "only for Switch 1's renderer"
++                                         : w == FF7_SCENE_HDR ? "not with HDR"
++                                         : w == FF7_SCENE_NO_RGBA16 ? "this GPU cannot draw into RGBA16" : "this GPU cannot draw into RGB10A2"; };
++        const std::string tail = whyDefault != FF7_SCENE_OK ? "; the default, " + def + ": " + no(whyDefault) + ": the scene is drawn into "
++                               : given ? ": as without the setting, the scene is drawn into " : ": the scene is drawn into ";
++        ff7r_lite_say((line + no(why) + tail + bimg::getName(bimg::TextureFormat::Enum(ff7rSceneColorFormat()))).c_str());
 +        return;
 +    }
 +    if (given) ff7r_perf_scene(scene.format);   // the windows' tag
@@ -137,7 +139,7 @@ index 725f4ef1..be8f78a3 100644
  // BGFX CALLBACKS
  void RendererCallbacks::fatal(const char* _filePath, uint16_t _line, bgfx::Fatal::Enum _code, const char* _str)
  {
-@@ -1199,6 +1286,9 @@ void Renderer::destroyAll()
+@@ -1199,6 +1288,9 @@ void Renderer::destroyAll()
      bgfx::destroy(indexBufferHandle);
  
      bgfx::destroy(backendFrameBuffer);
@@ -147,7 +149,7 @@ index 725f4ef1..be8f78a3 100644
  
      if (bgfx::isValid(shadowMapFrameBuffer))   // FF7Recomp nx-0028: one of the two may not have been made
          bgfx::destroy(shadowMapFrameBuffer);
-@@ -1577,11 +1667,21 @@ static bgfx::TextureFormat::Enum ff7r_lite_depth_format()
+@@ -1577,11 +1669,21 @@ static bgfx::TextureFormat::Enum ff7r_lite_depth_format()
      return format;
  }
  
@@ -169,7 +171,7 @@ index 725f4ef1..be8f78a3 100644
  
      for (const DownsampleTarget& target : downsampleTargets)
      {
-@@ -1609,7 +1709,7 @@ void Renderer::prepareFramebuffer()
+@@ -1609,7 +1711,7 @@ void Renderer::prepareFramebuffer()
          framebufferHeight,
          false,
          1,
@@ -178,7 +180,7 @@ index 725f4ef1..be8f78a3 100644
          fbFlags | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP
      );
  
-@@ -1628,6 +1728,18 @@ void Renderer::prepareFramebuffer()
+@@ -1628,6 +1730,18 @@ void Renderer::prepareFramebuffer()
          true
      );
  
@@ -197,7 +199,7 @@ index 725f4ef1..be8f78a3 100644
      uint16_t sourceWidth = framebufferWidth;
      uint16_t sourceHeight = framebufferHeight;
      while (viewWidth != 0 && viewHeight != 0 &&
-@@ -1949,6 +2061,7 @@ void Renderer::init()
+@@ -1949,6 +2063,7 @@ void Renderer::init()
      updateRendererShaderPaths();
  
      ff7rLiteSetup();   // FF7Recomp nx-0028
@@ -205,7 +207,7 @@ index 725f4ef1..be8f78a3 100644
  
      calcBackendProjMatrix();
  
-@@ -2055,7 +2168,7 @@ void Renderer::init()
+@@ -2055,7 +2170,7 @@ void Renderer::init()
          .add(bgfx::Attrib::Indices, 4, bgfx::AttribType::Uint8, false, true)
          .end();
  
@@ -214,7 +216,7 @@ index 725f4ef1..be8f78a3 100644
  
      bgfx::frame();
  
-@@ -2266,6 +2379,7 @@ void Renderer::shutdown()
+@@ -2266,6 +2381,7 @@ void Renderer::shutdown()
  
  void Renderer::clearShadowMap()
  {
@@ -222,7 +224,7 @@ index 725f4ef1..be8f78a3 100644
      bgfx::setViewClear(0, BGFX_CLEAR_DEPTH, internalState.clearColorValue, 1.0f, 0);
      bgfx::touch(0);
  }
-@@ -2281,6 +2395,7 @@ void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlread
+@@ -2281,6 +2397,7 @@ void Renderer::drawToShadowMap(bool uniformsAlreadyAttached, bool texturesAlread
      auto lightingState = lighting.getLightingState();
  
      // Set view to render in the framebuffer
@@ -230,7 +232,7 @@ index 725f4ef1..be8f78a3 100644
      bgfx::setViewFrameBuffer(0, ff7rShadowMap());   // FF7Recomp nx-0028: the set in use's
  
      // Set current view rect
-@@ -2407,12 +2522,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+@@ -2407,12 +2524,14 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
      // Set current view rect
      if (bgfx::isValid(targetFrameBuffer))
      {
@@ -245,7 +247,7 @@ index 725f4ef1..be8f78a3 100644
          bgfx::setViewFrameBuffer(backendViewId, BGFX_INVALID_HANDLE);
          bgfx::setViewRect(backendViewId, 0, 0, window_size_x, window_size_y);
  
-@@ -2422,6 +2539,7 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
+@@ -2422,6 +2541,7 @@ void Renderer::draw(bool uniformsAlreadyAttached, bool texturesAlreadyAttached,
      else
      {
          // Set view to render in the framebuffer
@@ -253,7 +255,7 @@ index 725f4ef1..be8f78a3 100644
          bgfx::setViewFrameBuffer(backendViewId, backendFrameBuffer);
  
          bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
-@@ -2740,6 +2858,7 @@ void Renderer::ff7rFrame(uint8_t frameFlags, bool held)
+@@ -2740,6 +2860,7 @@ void Renderer::ff7rFrame(uint8_t frameFlags, bool held)
          s.gpu_freq = st->gpuTimerFreq;
          s.gpu_frame = st->gpuFrameNum;
          s.draws = st->numDraw;
@@ -261,7 +263,7 @@ index 725f4ef1..be8f78a3 100644
          s.gpu_timer = bgfx_nx_perf_gpu_timer;
          ff7r_perf_bgfx_frame(ff7r_perf_t0, &s);
      }
-@@ -2804,6 +2923,7 @@ void Renderer::ff7rPresentHeld()
+@@ -2804,6 +2925,7 @@ void Renderer::ff7rPresentHeld()
      bgfx::update(indexBufferHandle, 0, bgfx::copy(indexBufferData.data(), vectorSizeOf(indexBufferData)));
      ff7rFrame(BGFX_FRAME_NONE, true);
  
@@ -269,7 +271,7 @@ index 725f4ef1..be8f78a3 100644
      internalState.bHasDrawBeenDone = false;
      internalState.bHasColorClearBeenDone = false;
      bgfx::dbgTextClear();
-@@ -2825,6 +2945,7 @@ void Renderer::show()
+@@ -2825,6 +2947,7 @@ void Renderer::show()
          FF7R_PERF(ff7r_perf_undrawn());   // FF7Recomp nx-0021 (FF7_PERF)
          ff7r_frame_shown = false;        // FF7Recomp nx (nx-0013)
          bgfx::discard(BGFX_DISCARD_ALL);
@@ -277,7 +279,7 @@ index 725f4ef1..be8f78a3 100644
          internalState.bHasDrawBeenDone = false;
          internalState.bHasColorClearBeenDone = false;
          vertexBufferData.clear();
-@@ -2840,6 +2961,7 @@ void Renderer::show()
+@@ -2840,6 +2963,7 @@ void Renderer::show()
  
      if (presentFrame && !internalState.bHasDrawBeenDone)
      {
@@ -285,7 +287,7 @@ index 725f4ef1..be8f78a3 100644
          bgfx::setViewFrameBuffer(backendViewId, backendFrameBuffer);
          bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
      }
-@@ -2871,7 +2993,9 @@ void Renderer::show()
+@@ -2871,7 +2995,9 @@ void Renderer::show()
      if (!presentFrame) frameFlags |= BGFX_FRAME_FLUSH;
      ff7rFrame(frameFlags);   // FF7Recomp nx (nx-0013): shared with ff7rPresentHeld
      ff7rLiteFrameEnd();   // FF7Recomp nx-0028
@@ -295,7 +297,7 @@ index 725f4ef1..be8f78a3 100644
      internalState.bHasDrawBeenDone = false;
      internalState.bHasColorClearBeenDone = false;
  
-@@ -3667,7 +3791,8 @@ uint32_t Renderer::createBlitTexture(uint32_t x, uint32_t y, uint32_t width, uin
+@@ -3667,7 +3793,8 @@ uint32_t Renderer::createBlitTexture(uint32_t x, uint32_t y, uint32_t width, uin
      uint16_t newWidth = getInternalCoordX(width);
      uint16_t newHeight = getInternalCoordY(height);
  
@@ -305,7 +307,7 @@ index 725f4ef1..be8f78a3 100644
  #ifdef FFNX_ANDROID
      // FF7Recomp nx-0023 (FF7_SWIRL_KEEP): a free kept texture of this size and format, else a new one made to be kept
      // (without contents: its blit clears what it does not cover), else (every slot held) one made as below
-@@ -3775,6 +3900,7 @@ void Renderer::blitTexture(uint16_t dest, uint32_t x, uint32_t y, uint32_t width
+@@ -3775,6 +3902,7 @@ void Renderer::blitTexture(uint16_t dest, uint32_t x, uint32_t y, uint32_t width
      }
  
      backendViewId++;
@@ -313,7 +315,7 @@ index 725f4ef1..be8f78a3 100644
  
      bgfx::TextureHandle texHandle = { dest };
  #ifdef FFNX_ANDROID
-@@ -3797,7 +3923,7 @@ void Renderer::zoomBackendFrameBuffer(uint16_t x, uint16_t y, uint16_t width, ui
+@@ -3797,7 +3925,7 @@ void Renderer::zoomBackendFrameBuffer(uint16_t x, uint16_t y, uint16_t width, ui
  {
      if(!internalState.bHasDrawBeenDone) return;
  
@@ -322,7 +324,7 @@ index 725f4ef1..be8f78a3 100644
  
      backendViewId++;
      bgfx::setViewClear(backendViewId, BGFX_CLEAR_NONE, internalState.clearColorValue, 1.0f);
-@@ -3870,6 +3996,8 @@ void Renderer::zoomBackendFrameBuffer(uint16_t x, uint16_t y, uint16_t width, ui
+@@ -3870,6 +3998,8 @@ void Renderer::zoomBackendFrameBuffer(uint16_t x, uint16_t y, uint16_t width, ui
  void Renderer::clearDepthBuffer()
  {
      backendViewId++;
@@ -331,7 +333,7 @@ index 725f4ef1..be8f78a3 100644
      bgfx::setViewMode(backendViewId, bgfx::ViewMode::Sequential);
      bgfx::setViewRect(backendViewId, 0, 0, framebufferWidth, framebufferHeight);
      bgfx::setViewFrameBuffer(backendViewId, backendFrameBuffer);
-@@ -4024,7 +4152,7 @@ void Renderer::doScissorTest(bool flag)
+@@ -4024,7 +4154,7 @@ void Renderer::doScissorTest(bool flag)
  
  void Renderer::setWireframeMode(bool flag)
  {

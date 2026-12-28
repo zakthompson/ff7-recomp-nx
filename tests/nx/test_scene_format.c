@@ -18,17 +18,18 @@ static void test_text(void)
     static const char *const wrong[] = { "1", "0", "RGB10A2", "rgba16f", "alt ", "rgba8" };
     for (unsigned i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
         bad = 0;
-        CHECK(ff7_scene_format(wrong[i], &bad) == FF7_SCENE_ASIS && bad);   /* as today, and said */
+        CHECK(ff7_scene_format(wrong[i], &bad) == FF7_SCENE_ASIS && bad);   /* as unset, and said */
     }
 }
 
 /* The format in use: `def` is the build's own, RGB10A2 on Switch 1 and FFNx's own choice (ASIS) elsewhere */
-static int why;
+static int why;   /* the setting's */
+static int why_def;   /* the default's, where the setting is refused */
 static int choose(const char *e, int def, int here, int hdr, int rgba16, int rgb10a2)
 {
     const ff7_scene_gpu g = { here, hdr, rgba16, rgb10a2 };
-    why = -1;
-    return ff7_scene_choose(e, def, &g, &why);
+    why = why_def = -1;
+    return ff7_scene_choose(e, def, &g, &why, &why_def);
 }
 
 static void test_choose(void)
@@ -45,7 +46,11 @@ static void test_choose(void)
     CHECK(choose(NULL, S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_NO_RGB10A2);
     CHECK(choose("rgb10a2", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_NO_RGB10A2);
     CHECK(choose("alt", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_NO_RGB10A2);
-    CHECK(choose("rgba8", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_BAD);
+    CHECK(choose("rgba8", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why == FF7_SCENE_BAD && why_def == FF7_SCENE_NO_RGB10A2);   /* both are said */
+    CHECK(choose("rgba8", S1, 1, 1, 1, 1) == FF7_SCENE_ASIS && why == FF7_SCENE_BAD && why_def == FF7_SCENE_HDR);
+    CHECK(choose("rgba8", S1, 1, 0, 1, 1) == FF7_SCENE_RGB10A2 && why == FF7_SCENE_BAD && why_def == FF7_SCENE_OK);
+    CHECK(choose(NULL, S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why_def == FF7_SCENE_OK);      /* the reason is the default's own: said once */
+    CHECK(choose("rgb10a2", S1, 1, 0, 1, 0) == FF7_SCENE_ASIS && why_def == FF7_SCENE_OK);   /* the same reason twice: once */
     CHECK(choose("rgba16", S1, 1, 0, 1, 0) == FF7_SCENE_RGBA16 && why == FF7_SCENE_OK);
     CHECK(choose(NULL, S1, 1, 1, 1, 1) == FF7_SCENE_ASIS && why == FF7_SCENE_HDR);
     /* no RGBA16: what is left is the default */
