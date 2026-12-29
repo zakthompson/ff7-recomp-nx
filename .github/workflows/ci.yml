@@ -1,8 +1,10 @@
 # The builder's and the release tools' tests, on Linux and Windows (the macOS run is the developer's: tools/nx_check.sh).
 # They need no devkitPro, LLVM or game: the toolchain and the kit are fakes (tests/builder/conftest.py).
-# For a pull request also the real Windows and Linux packages, made as a release makes them (.github/actions/freeze and
-# package) but with the engine kits of the latest published release, whose version they carry, then tested and kept for
-# a week as artifacts: for a try on a real PC, not for players. No secret is needed: a fork's pull request runs it all.
+# For a pull request also the real packages, made as a release makes them (.github/actions/freeze and package) but with
+# the engine kits of the latest published release, whose version they carry, then tested and kept for a week as
+# artifacts: for a try on a real PC, not for players. The macOS app is signed for the runner alone (ad hoc): Apple's
+# half, the signature, the notarization and Gatekeeper, is only in release.yml. No secret is needed: a fork's pull
+# request runs it all.
 name: ci
 
 on:
@@ -25,6 +27,7 @@ jobs:
       matrix:
         runner: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +37,7 @@ jobs:
           python-version: "3.12"
       # distlib: the console-script launcher (t64.exe) the Windows fake tools are made with (tests/builder/conftest.py)
       - name: the test dependencies (the release's pins; builder/ff7nx-builder.spec's header)
+        shell: bash   # PowerShell, Windows' default, would hide a first command that failed
         run: |
           python --version
           python -m pip --version
@@ -58,6 +62,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           QT_QPA_PLATFORM: offscreen
         run: |
+          # Qt's offscreen platform finds no fonts on Windows by itself, and would measure and draw boxes
+          if [ "$RUNNER_OS" = Windows ]; then export QT_QPA_FONTDIR='C:\Windows\Fonts'; fi
           python -c "import certifi, PySide6.QtWidgets"
           python -m pytest -q -rs tests/builder/gui
 
@@ -72,6 +78,8 @@ jobs:
             os_name: windows-x64
           - runner: ubuntu-22.04
             os_name: linux-x64
+          - runner: macos-15   # release.yml's
+            os_name: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -95,7 +103,9 @@ jobs:
           cd "$RUNNER_TEMP/kit"
           awk -v a="kit-switch1-$V.zip" -v b="kit-switch2-$V.zip" '$2 == a || $2 == b' SHA256SUMS.txt > ../kits.sha256
           [ "$(wc -l < ../kits.sha256)" -eq 2 ] || { echo "::error::$tag's SHA256SUMS.txt doesn't name both kits"; exit 1; }
-          sha256sum --check --strict ../kits.sha256
+          sum=sha256sum
+          [ "$RUNNER_OS" != macOS ] || sum="shasum -a 256"
+          $sum --check --strict ../kits.sha256
           rm SHA256SUMS.txt
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
@@ -106,15 +116,71 @@ jobs:
           version: ${{ steps.kits.outputs.version }}
       - id: package
         name: package
+        if: runner.os != 'macOS'
+        timeout-minutes: 20
         uses: ./.github/actions/package
         with:
           os-name: ${{ matrix.os_name }}
           version: ${{ steps.kits.outputs.version }}
 
+      # the macOS app, put together, signed and opened in the order of release.yml's macos-sign job. It shows what needs
+      # no certificate: that everything in the app is where macOS wants it, and that the window opens on this runner
+      - name: make_package.py --assemble (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          V: ${{ steps.kits.outputs.version }}
+        run: |
+          python tools/release/make_package.py --os macos-arm64 --assemble \
+            --dist "$RUNNER_TEMP/dist/ff7-recomp-nx.app" --llvm "$RUNNER_TEMP/llvm" \
+            --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" \
+            --version "$V" --out "$RUNNER_TEMP/app"
+      # the short version of macos-sign's step, which stays by itself: it runs beside the certificate. Without the
+      # hardened runtime, which lets no ad-hoc signed library in
+      - name: sign the macOS app, for this runner alone
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/app/ff7-recomp-nx.app"
+          sign() { while IFS= read -r f; do codesign --force --sign - "$f"; done; }
+          find "$app" -depth -type f ! -path "$app/Contents/MacOS/ff7-recomp-nx" -print0 \
+            | while IFS= read -r -d '' f; do
+                case "$(file -b "$f")" in *Mach-O*) echo "$f" ;; esac
+              done | sign
+          find "$app" -type d -path '*.framework/Versions/*' -prune -print | sign
+          echo "$app" | sign
+          codesign --verify --deep --strict "$app"
+      - id: mac
+        name: make_package.py --zip-app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          V: ${{ steps.kits.outputs.version }}
+        run: |
+          python tools/release/make_package.py --zip-app "$RUNNER_TEMP/app/ff7-recomp-nx.app" --version "$V" \
+            --out "$RUNNER_TEMP/out"
+          zip="$RUNNER_TEMP/out/ff7-recomp-nx-$V-macos-arm64.zip"
+          ditto -x -k "$zip" "$RUNNER_TEMP/unzipped"
+          codesign --verify --deep --strict "$RUNNER_TEMP/unzipped/ff7-recomp-nx.app"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+      - name: the unzipped app's --self-test, the builder (both consoles) and the window (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          app="$RUNNER_TEMP/unzipped/ff7-recomp-nx.app/Contents"
+          bin="$app/MacOS"
+          ls -la "$app" "$bin" "$app/Frameworks" "$app/Resources" "$app/Resources/llvm/bin"
+          test -L "$app/Resources/llvm/bin/ld.lld"   # a symlink still: lld picks its flavour from its name
+          "$app/Resources/llvm/bin/ld.lld" --version
+          "$bin/ff7nx-builder" --self-test --console switch1
+          "$bin/ff7nx-builder" --self-test --console switch2
+          bash tools/release/window_check.sh "$bin/ff7-recomp-nx" cocoa
+
       - name: keep the package
         uses: actions/upload-artifact@v4
         with:
           name: trial-package-${{ matrix.os_name }}
-          path: ${{ steps.package.outputs.zip }}
+          path: ${{ steps.package.outputs.zip || steps.mac.outputs.zip }}
           retention-days: 7
           if-no-files-found: error

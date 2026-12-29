@@ -43,6 +43,7 @@ jobs:
   draft:
     name: the tag and its draft release
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -110,6 +111,7 @@ jobs:
           - runner: ubuntu-22.04
             os_name: linux-x64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       V: ${{ needs.draft.outputs.version }}
     steps:
@@ -190,6 +192,7 @@ jobs:
       - id: package
         name: package
         if: runner.os != 'macOS'
+        timeout-minutes: 20
         uses: ./.github/actions/package
         with:
           os-name: ${{ matrix.os_name }}
@@ -208,6 +211,7 @@ jobs:
     name: sign, notarize and test the macOS package
     needs: [draft, package]
     runs-on: macos-15
+    timeout-minutes: 120   # Apple's notarization alone may take 60
     env:
       V: ${{ needs.draft.outputs.version }}
       PKG: ff7-recomp-nx-${{ needs.draft.outputs.version }}-macos-arm64
@@ -446,6 +450,7 @@ jobs:
     name: SHA256SUMS.txt
     needs: [draft, package, macos-sign]
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     env:
       V: ${{ needs.draft.outputs.version }}
     steps:

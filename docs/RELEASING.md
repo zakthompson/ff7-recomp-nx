@@ -40,10 +40,11 @@ fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to
 3. **CI is green on `nx`** (`.github/workflows/ci.yml`: the builder's, the window's and the release tools' tests on
    `ubuntu-22.04` and `windows-latest`). Until the first `windows-latest` run has passed, those tests have never run on
    Windows: that first run is the real Windows test check, so read its log, not only its status.
-   For a pull request `ci.yml` also makes the Windows and Linux packages as step 5 below does, with the kits of the
-   latest published release and that release's version, runs their self-tests and keeps each for a week as an artifact
-   (`trial-package-<os>`, a zip that holds the package's zip): for a try on a real PC before there is a candidate. Never
-   publish one.
+   For a pull request `ci.yml` also makes the three packages as step 5 below does, with the kits of the latest
+   published release and that release's version, runs their self-tests and keeps each for a week as an artifact
+   (`trial-package-<os>`, a zip that holds the package's zip): for a try on a real PC before there is a candidate. The
+   macOS app among them has no Developer ID and no ticket from Apple, so macOS won't open a downloaded copy with a
+   double-click; its self-tests show that the app is put together right and that its window opens. Never publish one.
 4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
    address or secret in the tracked files, no tracked file under `.superpowers/`, and none of the former in the messages
    of commits not pushed yet (run it before the push: after it they are history); `history` finds no game data or

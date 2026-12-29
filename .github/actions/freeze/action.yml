@@ -117,9 +117,12 @@ runs:
         missing=$(while IFS= read -r n; do [ -e "$n" ] || echo "$n"; done < "$RUNNER_TEMP/xcb.txt" | tr '\n' ' ')
         [ -z "$missing" ] || { echo "::error::not in the bundle: $missing(install their packages before PyInstaller)"; exit 1; }
 
-    # the self-test can't show this: GitHub's machine has the Visual C++ runtime, a clean PC may not
+    # the self-tests can't show this: GitHub's machine has the Visual C++ runtime, a clean PC may not. The two programs
+    # start before any folder of the package is known to Windows, so they must do with Windows' own
     - name: the bundle's DLLs are its own or Windows' (tools/release/pe_imports.py)
       if: runner.os == 'Windows'
       shell: bash
       run: |
-        python tools/release/pe_imports.py --bundle "$RUNNER_TEMP/dist/ff7-recomp-nx" "$RUNNER_TEMP/dist/ff7nx-builder"
+        python tools/release/pe_imports.py --bundle "$RUNNER_TEMP/dist/ff7-recomp-nx/files"
+        python tools/release/pe_imports.py "$RUNNER_TEMP/dist/ff7-recomp-nx/ff7-recomp-nx.exe" \
+          "$RUNNER_TEMP/dist/ff7nx-builder/ff7nx-builder.exe"

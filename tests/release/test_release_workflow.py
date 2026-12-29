@@ -3,14 +3,17 @@ tools/release/window_check.sh. They run on GitHub only, so their text is checked
 something (what is signed, and in which order; what is refused) run here too, taken out of the YAML, with stand-ins for
 the programs that need a Mac, a certificate or the network."""
 import hashlib
+import importlib.util
 import io
 import os
+import pathlib
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import textwrap
+import time
 import zipfile
 
 import pytest
@@ -87,8 +90,8 @@ def test_each_package_job_downloads_both_kits():
 
 
 def test_each_make_package_line_has_two_kits():
-    calls = re.findall(r"make_package\.py --os.*", (PACKAGE + YML).replace("\\\n", " "))
-    assert len(calls) == 2, calls   # the packages of Linux and Windows, and the macOS app
+    calls = re.findall(r"make_package\.py --os.*", (PACKAGE + YML + CI).replace("\\\n", " "))
+    assert len(calls) == 3, calls   # the packages of Linux and Windows, the macOS app, and its trial
     for c in calls:
         assert c.count("--kit ") == 2, c
         assert all(f"/{kit}" in c for kit in KITS), c
@@ -96,19 +99,20 @@ def test_each_make_package_line_has_two_kits():
 
 def test_each_package_is_self_tested():
     """The builder for both consoles, and the window on the system's own platform, its lines in the log."""
-    for text, platforms in ((PACKAGE, ("windows", "xcb")), (job("macos-sign"), ("cocoa",))):
+    for text, platforms in ((PACKAGE, ("windows", "xcb")), (job("macos-sign"), ("cocoa",)),
+                            (job("package", CI), ("cocoa",))):
         assert "--self-test --console switch1" in text and "--self-test --console switch2" in text
         for platform in platforms:
             assert re.search(rf'window_check\.sh "\$\w+/ff7-recomp-nx(\.exe)?" {platform}\n', text), platform
     assert "xvfb-run" in PACKAGE and "QT_QPA_PLATFORM=xcb" in PACKAGE
-    assert "QT_QPA_PLATFORM" not in code(YML)   # nothing but the Mac's own there
+    assert "QT_QPA_PLATFORM" not in code(YML) + code(job("package", CI))   # nothing but the Mac's own there
 
 
 # ---- what the two workflows share -----------------------------------------------------------------------------------
 def test_both_workflows_make_the_package_with_the_same_actions():
     for text in (job("package"), job("package", CI)):
         assert text.index("uses: ./.github/actions/freeze") < text.index("uses: ./.github/actions/package")
-        for part in ("pyinstaller", "fetch_llvm.py", "make_package.py", "pip install"):
+        for part in ("pyinstaller", "fetch_llvm.py", 'make_package.py --os "$OS_NAME"', "pip install"):
             assert part not in code(text), part
     for part in ("--require-hashes", "fetch_llvm.py", "pyinstaller --noconfirm", "pe_imports.py"):
         assert part in code(FREEZE), part
@@ -170,12 +174,38 @@ def test_ci_tests_the_window():
         assert f" {name}" in linux
 
 
+def test_ci_steps_of_several_commands_run_in_bash():
+    """PowerShell, Windows' default, goes on after a command that failed and reports only the last one. And a step that
+    names no shell gets a bash that doesn't mind a failure in the middle of a pipe."""
+    for s in steps_of_all_jobs(CI):
+        if "run: |" in s:
+            assert "shell: bash" in s or "if: runner.os == 'Linux'" in s, s
+
+
+def test_ci_gives_qt_fonts_on_windows():
+    """The offscreen platform there looks only in QT_QPA_FONTDIR and beside Qt, and would draw boxes."""
+    text = script(job("tests", CI), "pytest, the window")
+    assert text.index("export QT_QPA_FONTDIR='C:\\Windows\\Fonts'") < text.index("pytest")
+    assert 'os.environ.setdefault("QT_QPA_FONTDIR"' in _read("tests", "builder", "gui", "conftest.py")
+
+
+def test_nothing_waits_for_ever():
+    for text in (YML, CI):
+        jobs = re.findall(r"(?m)^  ([a-z-]+):$", text.split("\njobs:\n")[1])
+        assert jobs
+        for name in jobs:
+            assert re.search(r"(?m)^    timeout-minutes: \d+\b", job(name, text)), name
+        assert "timeout-minutes: 20" in step(job("package", text), "package")
+
+
 def test_ci_keeps_the_package_for_a_try():
     text = job("package", CI)
-    assert "windows-latest" in text and "ubuntu-22.04" in text and "macos" not in code(text)
+    assert "windows-latest" in text and "ubuntu-22.04" in text and "macos-15" in text and "fail-fast: false" in text
+    assert "if: runner.os != 'macOS'" in step(text, "package")
     keep = step(text, "keep the package")
     assert "actions/upload-artifact@v4" in keep and "retention-days: 7" in keep
-    assert "path: ${{ steps.package.outputs.zip }}" in keep and "if-no-files-found: error" in keep
+    assert "path: ${{ steps.package.outputs.zip || steps.mac.outputs.zip }}" in keep
+    assert "if-no-files-found: error" in keep
 
 
 GH = """gh() {
@@ -254,16 +284,30 @@ def test_linux_installs_what_qt_loads_before_freezing():
     assert at("the builder's version") < at("PyInstaller")
 
 
-def _program(tmp_path, *lines, code=0, stderr=""):
-    """A stand-in for the packaged window: writes lines to the file it is given."""
-    p = tmp_path / "ff7-recomp-nx"
-    body = "".join(f"echo '{line}' >> \"$2\"\n" for line in lines)
-    p.write_text(f'#!/bin/bash\n[ "$1" = --self-test ] || exit 64\n{body}echo "{stderr}" >&2\nexit {code}\n')
-    p.chmod(0o755)
-    return str(p)
+def _fake_tool(path, source):
+    """tests/builder/conftest.py's: a program that runs the Python source, on Windows a real .exe with a child."""
+    path_there = os.path.join(ROOT, "tests", "builder", "conftest.py")
+    spec = importlib.util.spec_from_file_location("builder_conftest", path_there)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.fake_tool(path, source)
 
 
-@posix
+def _check_window(tmp_path, source, platform="xcb", **env):
+    """window_check.sh on a stand-in for the packaged window, with Git's bash on Windows, as there."""
+    (tmp_path / "temp").mkdir()
+    shell = "bash"
+    if sys.platform == "win32":   # the bash that Windows itself has is another system's (WSL)
+        above = pathlib.Path(shutil.which("git") or "").parents   # Git/cmd, Git/bin or Git/mingw64/bin
+        shell = next((str(p / "bin" / "bash.exe") for p in above if (p / "bin" / "bash.exe").is_file()), None)
+        if shell is None and not os.environ.get("GITHUB_ACTIONS"):
+            pytest.skip("needs Git's bash")
+    program = _fake_tool(tmp_path / "ff7-recomp-nx", "import sys\nassert sys.argv[1] == '--self-test'\n" + source)
+    r = subprocess.run([shell, WINDOW_CHECK.replace(os.sep, "/"), program, platform], capture_output=True, text=True,
+                       timeout=60, env={**os.environ, "RUNNER_TEMP": str(tmp_path / "temp"), **env})
+    return r
+
+
 @pytest.mark.parametrize("lines, status, says", [
     (["PASS the window opens (xcb)", "PASS a safe connection to GitHub"], 0, None),
     (["PASS the window opens (offscreen)"], 0, "xcb"),              # not the system's own platform
@@ -271,14 +315,42 @@ def _program(tmp_path, *lines, code=0, stderr=""):
     ([], 134, "exit code 134"),                                     # Qt ends the program where it finds no screen
 ])
 def test_window_check(tmp_path, lines, status, says):
-    r = subprocess.run(["bash", WINDOW_CHECK, _program(tmp_path, *lines, code=status), "xcb"], capture_output=True,
-                       text=True, env={**os.environ, "RUNNER_TEMP": str(tmp_path)})
+    r = _check_window(tmp_path, f"open(sys.argv[2], 'a').write({''.join(n + chr(10) for n in lines)!r})\n"
+                                f"sys.exit({status})\n")
     assert (r.returncode == 0) == (says is None), (r.stdout, r.stderr)
     for line in lines:
         assert line in r.stdout
     if says:
         assert says in r.stdout.split("::error::")[1]
-    assert os.listdir(tmp_path) == ["ff7-recomp-nx"]   # nothing is left behind
+    assert os.listdir(tmp_path / "temp") == []   # nothing is left behind
+
+
+ENDLESS = """
+import os, subprocess, time
+beat = "import sys, time\\nwhile True:\\n    open(sys.argv[1], 'a').write('.')\\n    time.sleep(0.05)"
+open(sys.argv[2], "w").write("PASS the window opens (windows)\\n")
+new = {} if sys.platform == "win32" else {"start_new_session": True}   # as ff7nx/runner.py starts the builder
+subprocess.Popen([sys.executable, "-c", beat, os.environ["BEATS"] + "2"], **new)
+exec(beat.replace("sys.argv[1]", "os.environ['BEATS'] + '1'"))
+"""
+
+
+def test_a_window_that_does_not_end_is_reported(tmp_path):
+    """On Windows a message box holds the program, and nobody can click it."""
+    beats = [tmp_path / "beats1", tmp_path / "beats2"]
+    began = time.monotonic()
+    r = _check_window(tmp_path, ENDLESS, "windows", WINDOW_CHECK_SECONDS="4", BEATS=str(tmp_path / "beats"))
+    assert r.returncode == 1 and time.monotonic() - began < 40, (r.stdout, r.stderr)
+    assert "PASS the window opens (windows)" in r.stdout   # what is known
+    said = r.stdout.split("::error::")[1]
+    assert "did not end within 4 seconds" in said and "message box" in said
+    sizes = [b.stat().st_size for b in beats]
+    time.sleep(1)
+    assert all(sizes) and sizes == [b.stat().st_size for b in beats]   # it and what it started are gone
+
+
+def test_window_check_waits_three_minutes():
+    assert "${WINDOW_CHECK_SECONDS:-180}" in _read("tools", "release", "window_check.sh")
 
 
 # ---- macOS ----------------------------------------------------------------------------------------------------------
@@ -407,12 +479,12 @@ TeamIdentifier=T
 """
 
 
-def _signed(tmp_path, macho, **env):
+def _signed(tmp_path, macho, text=None, **env):
     _tree(tmp_path / "app", macho)
     _tree(tmp_path / "app", [f"{CONTENTS}/Resources/base_library.zip", f"{CONTENTS}/Info.plist"], b"PK")
     os.makedirs(tmp_path / "app" / QT / "lib" / "QtCore.framework" / "Versions", exist_ok=True)
     os.symlink("A", tmp_path / "app" / QT / "lib" / "QtCore.framework" / "Versions" / "Current")
-    r = bash(tmp_path, FILE + CODESIGN + _signing(), **{"id": "ID", "UNTIMED": "nothing", **env})
+    r = bash(tmp_path, FILE + CODESIGN + (text or _signing()), **{"id": "ID", "UNTIMED": "nothing", **env})
     calls = tmp_path / "calls.txt"
     return r, calls.read_text().splitlines() if calls.exists() else []
 
@@ -438,6 +510,34 @@ def test_signing_goes_from_the_inside_out(tmp_path):
             assert c.endswith("[--force --timestamp --options runtime --sign ID]"), c   # no --deep, no entitlements
     last = max(i for i, c in enumerate(calls) if c.startswith("sign "))
     assert "verify ff7-recomp-nx.app [--verify --deep --strict]" in calls[last:]
+
+
+@posix
+def test_the_trial_is_signed_from_the_inside_out_too(tmp_path):
+    """ci.yml's own short version: for that Mac alone, so no identity, no runtime and no timestamp."""
+    trial = script(job("package", CI), "sign the macOS app")
+    r, calls = _signed(tmp_path, SIGNED, trial)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    signed = [c.split()[1] for c in calls if c.startswith("sign ")]
+    main = f"{CONTENTS}/MacOS/ff7-recomp-nx"
+    files = [n for n in SIGNED if n != main]
+    folders = {os.path.dirname(n) for n in files if ".framework/Versions/" in n}
+    assert sorted(signed[:len(files)]) == sorted(files)
+    assert set(signed[len(files):-1]) == folders and signed[-1] == "ff7-recomp-nx.app"
+    assert all(c.endswith("[--force --sign -]") for c in calls if c.startswith("sign "))
+    assert calls[-1] == "verify ff7-recomp-nx.app [--verify --deep --strict]"
+    assert "runtime" not in trial and "secrets" not in trial
+
+
+def test_the_macos_trial_makes_and_opens_the_app_as_a_release_does():
+    text = job("package", CI)
+    at = [text.index(p) for p in ("./.github/actions/freeze", "--assemble", "codesign --force", "--zip-app",
+                                  "ditto -x -k", "--self-test --console switch1", "window_check.sh",
+                                  "actions/upload-artifact")]
+    assert at == sorted(at)
+    for name in ("make_package.py --assemble", "sign the macOS app", "make_package.py --zip-app",
+                 "the unzipped app's --self-test"):
+        assert "if: runner.os == 'macOS'" in step(text, name)
 
 
 @posix

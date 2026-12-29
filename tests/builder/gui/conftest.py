@@ -8,6 +8,8 @@ import time
 import pytest
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"   # no window, whoever uses this computer
+if sys.platform == "win32":   # there this platform finds no fonts by itself, and every letter would be the same box
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"))
 
 from conftest import FAKE_EXE, make_data, write  # noqa: E402
 from ff7nx import check, events, settings, steam  # noqa: E402

@@ -1,6 +1,7 @@
 # The Windows or Linux package from what .github/actions/freeze left in $RUNNER_TEMP and the two engine kits in
 # $RUNNER_TEMP/kit, unzipped as a player would and tested. release.yml and ci.yml both use it, so that what a pull
-# request tries is what a release does. (macOS: release.yml's macos-sign job.) It is given no secret and no token.
+# request tries is what a release does. (macOS: release.yml's macos-sign job, and ci.yml's own steps for a trial.) It is
+# given no secret and no token.
 name: pack and test the package
 description: $RUNNER_TEMP/out/ff7-recomp-nx-<version>-<os-name>.zip, its self-tests passed
 inputs:

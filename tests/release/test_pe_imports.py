@@ -63,41 +63,58 @@ def test_not_a_pe_fails(tmp_path, capsys):
     assert f"{p}: not read as a PE file" in out and f"not part of Windows: {p} (not read)" in out, out
 
 
+IMPORTED = {"python312.dll": ["VCRUNTIME140.dll"], "vcruntime140.dll": ["KERNEL32.dll"],
+            "PySide6/QtCore.pyd": ["qt6core.DLL", "python312.dll", "shiboken6.abi3.dll"],
+            "PySide6/Qt6Core.dll": ["MSVCP140.dll", "d3d11.dll"], "PySide6/msvcp140.dll": ["VCRUNTIME140.dll"],
+            "PySide6/plugins/platforms/qwindows.dll": ["Qt6Core.dll", "MSVCP140.dll"],
+            "shiboken6/Shiboken.pyd": ["shiboken6.abi3.dll"], "shiboken6/shiboken6.abi3.dll": ["VCRUNTIME140.dll"]}
+
+
 @pytest.fixture
 def bundle(tmp_path, monkeypatch):
-    """A bundle whose files import what imported says, by file name."""
-    imported = {"app.exe": ["KERNEL32.dll"], "Qt6Core.dll": ["VCRUNTIME140.dll", "d3d11.dll"],
-                "QtCore.pyd": ["qt6core.DLL", "python312.dll"], "python312.dll": ["VCRUNTIME140.dll"],
-                "vcruntime140.dll": ["KERNEL32.dll"]}
-    places = {"app.exe": "", "Qt6Core.dll": "files/PySide6", "QtCore.pyd": "files/PySide6"}
-    for n in imported:
-        folder = tmp_path / "b" / places.get(n, "files")
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / n).write_bytes(b"")
-    (tmp_path / "b" / "files" / "notes.txt").write_text("not read")
-    monkeypatch.setattr(pi, "imports", lambda path: (imported[os.path.basename(path)], []))
-    return tmp_path / "b"
+    """files/ as PyInstaller lays it out, whose DLLs import what IMPORTED says, by file name."""
+    for n in IMPORTED:
+        p = tmp_path / "files" / n
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"")
+    (tmp_path / "files" / "notes.txt").write_text("not read")
+    by_name = {n.rsplit("/", 1)[-1]: v for n, v in IMPORTED.items()}
+    monkeypatch.setattr(pi, "imports", lambda path: (by_name[os.path.basename(path)], []))
+    return tmp_path / "files"
 
 
 def test_a_bundle_may_need_what_it_holds(bundle, capsys):
     assert pi.main(["--bundle", str(bundle)]) == 0
     out = capsys.readouterr().out
-    assert out.count(": imports ") == 5 and "notes.txt" not in out, out
+    assert out.count(": imports ") == len(IMPORTED) and "notes.txt" not in out, out
 
 
-@pytest.mark.parametrize("name", ["vcruntime140.dll", "python312.dll", "Qt6Core.dll"])
+@pytest.mark.parametrize("name", ["vcruntime140.dll", "python312.dll", "PySide6/Qt6Core.dll",
+                                  "shiboken6/shiboken6.abi3.dll"])
 def test_a_bundle_without_a_dll_fails(bundle, name, capsys):
-    os.remove(next(p for p in bundle.rglob(name)))
+    os.remove(bundle / name)
     assert pi.main(["--bundle", str(bundle)]) == 1
-    assert "not part of Windows, and not in the bundle: " in capsys.readouterr().out
+    assert "not part of Windows, and not where the program looks: " in capsys.readouterr().out
 
 
-def test_a_bundle_of_two_folders(bundle, tmp_path):
-    """PyInstaller writes the builder's program into a folder of its own."""
-    (tmp_path / "c").mkdir()
-    shutil.move(bundle / "files" / "vcruntime140.dll", tmp_path / "c" / "vcruntime140.dll")
+@pytest.mark.parametrize("name, to, needs", [
+    ("vcruntime140.dll", "PySide6", "python312.dll needs VCRUNTIME140.dll"),   # loaded before PySide6 is known
+    ("vcruntime140.dll", "shiboken6", "python312.dll needs VCRUNTIME140.dll"),
+    ("shiboken6/shiboken6.abi3.dll", "PySide6", "Shiboken.pyd needs shiboken6.abi3.dll"),   # and this one too
+    ("PySide6/msvcp140.dll", "PySide6/plugins/platforms", "Qt6Core.dll needs MSVCP140.dll"),
+])
+def test_a_dll_in_the_wrong_folder_fails(bundle, name, to, needs, capsys):
+    """GitHub's machine has the Visual C++ runtime itself, so only this can tell."""
+    shutil.move(bundle / name, bundle / to / name.rsplit("/", 1)[-1])
     assert pi.main(["--bundle", str(bundle)]) == 1
-    assert pi.main(["--bundle", str(bundle), str(tmp_path / "c")]) == 0
+    out = capsys.readouterr().out
+    assert needs in out and f"(it is in {to})" in out.replace(os.sep, "/"), out
+
+
+@pytest.mark.parametrize("name, to", [("PySide6/msvcp140.dll", ""), ("shiboken6/shiboken6.abi3.dll", "")])
+def test_a_dll_beside_the_builder_serves_all(bundle, name, to):
+    shutil.move(bundle / name, bundle / to / name.rsplit("/", 1)[-1])
+    assert pi.main(["--bundle", str(bundle)]) == 0
 
 
 def test_an_empty_bundle_fails(tmp_path, capsys):
@@ -107,4 +124,4 @@ def test_an_empty_bundle_fails(tmp_path, capsys):
 
 def test_usage():
     assert pi.main([]) == 64
-    assert pi.main(["--bundle"]) == 64
+    assert pi.main(["--bundle"]) == 64 and pi.main(["--bundle", "a", "b"]) == 64
