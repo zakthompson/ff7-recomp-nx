@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 
+#include "conflict_checker.hpp"
 #include "fsutil.hpp"
 #include "json.hpp"
 #include "mod_info.hpp"
@@ -136,4 +137,20 @@ TEST(mod_files_overlay) {
     hit = mod_files(profile, cache, rels);
     CHECK_EQ(read_file(hit[0]), "beta sound");
     CHECK_EQ(hit[1], "");
+}
+
+// Nothing in the launcher keeps an archive open once it has read it: on Horizon the mod could then not be updated, trimmed or
+// removed until the launcher was closed.
+TEST(mods_are_closed_after_reading) {
+    TempDir td;
+    const std::string iro = td.at("mods/alpha.iro"), profile = td.at("mods/profile.xml");
+    cp(data() + "/library/alpha.iro", iro);
+    cp(data() + "/library/beta_ui", td.at("mods/beta_ui"));
+    put(profile, "<Profile Language=\"en\">\n  <Mod Path=\"alpha.iro\"/>\n  <Mod Path=\"beta_ui\"/>\n</Profile>\n");
+    CHECK_EQ(read_file(mod_files(profile, td.at("cache/sfx"), {"sfx/1.ogg"})[0]), "alpha sound");
+    CHECK(!ff7l_test::is_open(iro));
+    CHECK(ConflictChecker::conflicts_json(profile).find("alpha.iro") != std::string::npos);
+    CHECK(!ff7l_test::is_open(iro));
+    mod_json(iro);
+    CHECK(!ff7l_test::is_open(iro));
 }

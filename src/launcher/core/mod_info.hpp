@@ -17,12 +17,10 @@ std::string mod_json(const std::string &path);
 // picture. False when it is not there, is empty, is larger than 32 MB, or the name is empty or has "..".
 bool read_mod_file(const std::string &mod_path, const std::string &name, std::vector<uint8_t> &out);
 
-// Where the game would read each of `rels` (paths relative to the game folder) with the profile's enabled mods: the
-// replacing file (an IRO entry is extracted into cache_dir), or "" where no mod replaces it.
-std::vector<std::string> mod_files(const std::string &profile, const std::string &cache_dir,
-                                   const std::vector<std::string> &rels);
-
-// The mod overlay is one global set (src/mods/mods.cpp): the conflict report and mod_files each load it, one at a time.
+// The mod overlay is one global set (src/mods/mods.cpp): the conflict report, ModOverlay and Play each load it, one at a
+// time. Whoever loads it unloads it (ff7_mods_load(nullptr, nullptr)) before letting go of this mutex: a loaded overlay has
+// every enabled archive open, and Horizon neither renames nor deletes an open file, so no mod could be updated, trimmed or
+// removed. ModDownloader's swap takes it too.
 std::mutex &overlay_mutex();
 
 // ff7_mods_cache_sync(1) for a scope: the overlay's cache prune (and the game cache's size-limit scan and eviction) run
@@ -39,5 +37,27 @@ class ModsCacheSyncScope {
     static int stop(void *cancel);
     int was_;
 };
+
+// The profile's enabled mods, loaded (into cache_dir) for a scope that holds overlay_mutex.
+class ModOverlay {
+  public:
+    ModOverlay(const std::string &profile, const std::string &cache_dir);
+    ~ModOverlay();
+    ModOverlay(const ModOverlay &) = delete;
+    ModOverlay &operator=(const ModOverlay &) = delete;
+    // Where the game would read each of `rels` (paths relative to the game folder): the replacing file (an IRO entry is
+    // extracted into cache_dir, or named in place, "iro:/...", which can be opened only while this lives), or "" where no
+    // mod replaces it.
+    std::vector<std::string> files(const std::vector<std::string> &rels) const;
+  private:
+    std::lock_guard<std::mutex> lk_;
+    // the load's prune of cache_dir (a mod's folder no mod in the profile uses) before the constructor returns: on the pool
+    // (the menu sounds' load), and nothing of it left running when Play starts the game
+    ModsCacheSyncScope sync_;
+};
+
+// ModOverlay::files, for paths that are only looked at
+std::vector<std::string> mod_files(const std::string &profile, const std::string &cache_dir,
+                                   const std::vector<std::string> &rels);
 
 }  // namespace ff7l

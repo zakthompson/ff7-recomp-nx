@@ -162,32 +162,32 @@ static std::string make_profile(const TempDir &td, const std::vector<std::pair<s
 TEST(mod_sounds_config) {
     TempDir td;
     std::string prof = make_profile(td, {{"sfx/config.toml", "[4]\nshuffle = [ 12, 13 ]\n"}, {"sfx/12.ogg", "twelve"}});
-    auto m = Sfx::mod_sounds(prof, td.at("cache/modfiles"));
+    auto m = Sfx::mod_sounds(ModOverlay(prof, td.at("cache/modfiles")));
     CHECK_EQ(m.size(), (size_t)1);
     CHECK_EQ(m.count(4), (size_t)1);
     CHECK_EQ(read_file(m[4]), "twelve");
     // a mod with only sfx/1.ogg maps 1
     TempDir td2;
     prof = make_profile(td2, {{"sfx/1.ogg", "one"}});
-    m = Sfx::mod_sounds(prof, td2.at("cache/modfiles"));
+    m = Sfx::mod_sounds(ModOverlay(prof, td2.at("cache/modfiles")));
     CHECK_EQ(m.size(), (size_t)1);
     CHECK_EQ(read_file(m[1]), "one");
     // the mapping wins over the same id's own file; a section's second key does not replace the first
     TempDir td3;
     prof = make_profile(td3, {{"sfx/config.toml", "[\"3\"]\nsequential = [ 7 ]\nshuffle = [ 8 ]\n[ other ]\nshuffle = [ 1 ]\n"},
                               {"sfx/7.ogg", "seven"}, {"sfx/3.ogg", "three"}, {"sfx/8.ogg", "eight"}});
-    m = Sfx::mod_sounds(prof, td3.at("cache/modfiles"));
+    m = Sfx::mod_sounds(ModOverlay(prof, td3.at("cache/modfiles")));
     CHECK_EQ(read_file(m[3]), "seven");
     CHECK_EQ(m.count(1), (size_t)0);
     // a line over 256 characters is skipped (never reaches std::regex); the lines around it still count
     TempDir td4;
     prof = make_profile(td4, {{"sfx/config.toml", "[3]\n" + std::string(100000, ' ') + "shuffle = [ 9 ]\nsequential = [ 7 ]\n"},
                               {"sfx/9.ogg", "nine"}, {"sfx/7.ogg", "seven"}});
-    m = Sfx::mod_sounds(prof, td4.at("cache/modfiles"));
+    m = Sfx::mod_sounds(ModOverlay(prof, td4.at("cache/modfiles")));
     CHECK_EQ(read_file(m[3]), "seven");
     // an empty profile name maps nothing; so does a profile that is not there
-    CHECK(Sfx::mod_sounds("", td.at("cache/modfiles")).empty());
-    CHECK(Sfx::mod_sounds(td.at("mods/none.xml"), td.at("cache/modfiles")).empty());
+    CHECK(Sfx::mod_sounds(ModOverlay("", td.at("cache/modfiles"))).empty());
+    CHECK(Sfx::mod_sounds(ModOverlay(td.at("mods/none.xml"), td.at("cache/modfiles"))).empty());
 }
 
 // a mono Vorbis stream of `n` samples (a 440 Hz tone), by vorbisenc

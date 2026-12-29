@@ -19,6 +19,7 @@
 #include "cancel.hpp"
 #include "fsutil.hpp"
 #include "log.hpp"
+#include "mod_info.hpp"   // overlay_mutex
 #include "mods.h"   // ff7_mods_rescue_archive
 #include "un7z.h"
 #include "unzip.hpp"
@@ -615,6 +616,18 @@ bool ModDownloader::settle(const Paths &p, const std::string &name) {
     return true;
 }
 
+// The installed mod out of the way. A page or a picture of it can have it open for a moment on another thread, and Horizon
+// does not rename an open file (busy.hpp): tried again for about two seconds.
+static bool rename_when_closed(const std::string &from, const std::string &to) {
+    for (int i = 0;; i++) {
+        if (do_rename(from, to)) return true;
+        if (i == 20 || shutdown_requested()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    log("launcher: mods: cannot move %s out of the way (%s)", from.c_str(), fs_error().c_str());
+    return false;
+}
+
 // src in as dst, the one there first set aside as dst.old (placeIro :362-370; M4b-R14 for a folder: the Java deletes the
 // old tree first, which leaves a window with no mod). The journal downloads/<name>.placing exists from before the first
 // rename until dst.old is gone (a folder: moved into the mod cache, clear_away): a stop between the steps leaves both, which recover_old settles at the next start (or the
@@ -624,12 +637,13 @@ std::string ModDownloader::swap_in(const std::string &src, const std::string &ds
     const std::string name = base_name(dst), old = dst + ".old", journal = downloads_ + "/" + name + ".placing";
     const std::string cannot_replace = "cannot replace " + name;
     const NameClaim claim("swap", name, nullptr);   // L3: after another placement of this name, never beside it
+    const std::lock_guard<std::mutex> closed(overlay_mutex());   // no load of the mods has the archive open
     if (is_file(journal) && !settle(p_, name)) throw DlError(cannot_replace);   // an earlier stop's, not settled yet
     if (exists(old)) throw DlError(cannot_replace + ": " + name + ".old is in the way");   // not ours: left alone
     if (!write_atomic(journal, "", nullptr)) throw DlError(cannot_replace);
     const bool had = exists(dst);
     if (is_file(dst)) ff7_mods_rescue_archive(dst.c_str(), p_.root.c_str());   // while its own saves can still be told from progress
-    if (had && !do_rename(dst, old)) {
+    if (had && !rename_when_closed(dst, old)) {
         std::remove(journal.c_str());
         throw DlError(cannot_replace);
     }

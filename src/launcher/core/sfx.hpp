@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "mod_info.hpp"
 #include "paths.hpp"
 
 namespace Sfx {
@@ -34,9 +35,9 @@ std::vector<int16_t> adpcm(const uint8_t *d, size_t n, int ch, int align, const 
                            const std::vector<int> &c2);
 
 // The enabled mods' file for each used id (sfx/config.toml's first entry of the id's section, else sfx/<id>.ogg),
-// through the mod overlay; the cache folder takes what is extracted from archives. An id no mod has is absent; a profile
-// that is not there maps nothing.   (:92-125)
-std::map<int, std::string> mod_sounds(const std::string &profile, const std::string &cache_dir);
+// through the mod overlay, which must live until they have been read. An id no mod has is absent; a profile that is not
+// there maps nothing.   (:92-125)
+std::map<int, std::string> mod_sounds(const ff7l::ModOverlay &mods);
 
 // An .ogg file (libvorbisfile), mono or stereo, up to 8 MB of samples.
 bool decode_ogg(const std::string &file, Pcm &out);

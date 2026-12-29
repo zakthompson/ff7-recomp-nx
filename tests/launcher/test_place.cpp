@@ -17,12 +17,14 @@
 #include <sys/stat.h>
 
 #include "cancel.hpp"
+#include "conflict_checker.hpp"
 #include "download_queue.hpp"
 #include "fsutil.hpp"
 #include "http.hpp"
 #include "log.hpp"
 #include "mod_catalog.hpp"
 #include "mod_downloader.hpp"
+#include "mod_info.hpp"
 #include "mod_library.hpp"
 #include "un7z.h"
 #include "uninstall.hpp"
@@ -599,6 +601,67 @@ TEST(swap_settles_a_stale_old) {   // a stop's leftovers met by the next placeme
     CHECK_EQ(list_dir(d.at("mods")), std::vector<std::string>{"S.iro"});
     CHECK(same_file(d.at("mods/S.iro"), arc("plain.iro")));
     CHECK(!is_file(d.at("downloads/S.iro.placing")));
+}
+
+// Horizon neither renames nor deletes a file that is open anywhere in the launcher (busy.hpp)
+bool horizon_refuses(const std::string &from, const std::string &) { return ff7l_test::is_open(from); }
+
+TEST(update_of_a_mod_the_launcher_has_read) {   // 0.2.2: every update of an archive that was on failed on the console
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    Transfer t;
+    CHECK_EQ(dl.place(part_of(dl, "plain.iro", "u"), "plain.iro", "U", t), std::string("U.iro"));
+    write_file(d.at("mods/profile.xml"), "<Profile Language=\"en\">\n  <Mod Path=\"U.iro\"/>\n</Profile>\n");
+    mod_files(d.at("mods/profile.xml"), d.at("cache/modfiles"), {"sfx/1.ogg"});   // as the menu sounds' load
+    ConflictChecker::conflicts_json(d.at("mods/profile.xml"));                   // as the Mods page
+    ModDownloader::set_rename_hook_for_tests(horizon_refuses);
+    CHECK_EQ(place_err(dl, part_of(dl, "plain.iro", "u"), "plain.iro", "U"), std::string("(no error)"));
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK(same_file(d.at("mods/U.iro"), arc("plain.iro")));
+    CHECK(!is_file(d.at("mods/U.iro.old")) && !is_file(d.at("downloads/U.iro.placing")));
+}
+
+TEST(update_waits_for_a_reader) {   // a mod's page or picture reads it just then, on another thread
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    write_file(d.at("mods/W.iro"), "IROS the old one");
+    FILE *f = std::fopen(d.at("mods/W.iro").c_str(), "rb");
+    CHECK(f != nullptr);
+    std::thread reader([f] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); std::fclose(f); });
+    ModDownloader::set_rename_hook_for_tests(horizon_refuses);
+    CHECK_EQ(place_err(dl, part_of(dl, "plain.iro", "w"), "plain.iro", "W"), std::string("(no error)"));
+    reader.join();
+    CHECK(same_file(d.at("mods/W.iro"), arc("plain.iro")));
+    // one that never lets go: refused after a moment, the old copy as it was
+    write_file(d.at("mods/W.iro"), "IROS the old one");
+    f = std::fopen(d.at("mods/W.iro").c_str(), "rb");
+    CHECK_EQ(place_err(dl, part_of(dl, "plain.iro", "w"), "plain.iro", "W"), std::string("cannot replace W.iro"));
+    std::fclose(f);
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK_EQ(read_file(d.at("mods/W.iro")), std::string("IROS the old one"));
+    CHECK(!is_file(d.at("mods/W.iro.old")) && !is_file(d.at("downloads/W.iro.placing")));
+}
+
+TEST(update_waits_for_a_load_of_the_mods) {   // the conflict check on the pool, started by the mod installed before this one
+    ff7l_test::TempDir d;
+    const Paths p{d.path()};
+    ModDownloader dl(p);
+    write_file(d.at("mods/L.iro"), "IROS the old one");
+    std::atomic<bool> loading{true}, early{false};
+    std::unique_lock<std::mutex> load(overlay_mutex());
+    ModDownloader::set_rename_hook_for_tests([&](const std::string &, const std::string &) { if (loading) early = true; return false; });
+    std::string err;
+    std::thread place([&] { err = place_err(dl, part_of(dl, "plain.iro", "l"), "plain.iro", "L"); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    loading = false;
+    load.unlock();
+    place.join();
+    ModDownloader::set_rename_hook_for_tests(nullptr);
+    CHECK_EQ(err, std::string("(no error)"));
+    CHECK(!early);
+    CHECK(same_file(d.at("mods/L.iro"), arc("plain.iro")));
 }
 
 TEST(swap_rollback_failure_keeps_old) {   // M2: the new one cannot go in and the old one cannot come back

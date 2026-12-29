@@ -366,6 +366,7 @@ std::string conflicts_json(const std::string &profile_path) {
     char *json = ff7_mods_conflicts_json(profile_path.c_str());
     std::string s = json ? json : "{}";
     std::free(json);
+    ff7_mods_load(nullptr, nullptr);   // the archives closed (overlay_mutex)
     return s;
 }
 

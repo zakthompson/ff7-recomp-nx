@@ -19,6 +19,8 @@ bool rename_plain(const std::string &from, const std::string &to);
 // tmp in place of path, the old path kept as bak (put back if tmp cannot go in): the target is never lost for a moment
 // (ff7_replace_keep_bak). false leaves the old file at path, or at bak when even the put-back failed.
 bool replace_keep_bak(const std::string &tmp, const std::string &path, const std::string &bak);
+// Why the last file operation on this thread failed: errno's text and, on the Switch, the file system's own result (0xe02: open)
+std::string fs_error();
 std::string read_file(const std::string &path, bool *ok = nullptr);
 bool make_dirs(const std::string &dir);
 bool remove_tree(const std::string &path);   // file or folder, paced (pace_gate.hpp); true when gone

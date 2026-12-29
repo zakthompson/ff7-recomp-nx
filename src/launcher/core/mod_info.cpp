@@ -169,21 +169,26 @@ bool read_mod_file(const std::string &mod_path, const std::string &name_in, std:
     return true;
 }
 
-std::vector<std::string> mod_files(const std::string &profile, const std::string &cache_dir,
-                                   const std::vector<std::string> &rels) {
-    std::vector<std::string> out(rels.size());
-    std::lock_guard<std::mutex> lk(overlay_mutex());
-    // the load's prune of cache_dir (a mod's folder no mod in the profile uses) before this returns: on the pool (the
-    // menu sounds' load), and nothing of it left running when Play starts the game
-    ModsCacheSyncScope sync;
+ModOverlay::ModOverlay(const std::string &profile, const std::string &cache_dir) : lk_(overlay_mutex()) {
     ff7_mods_load(profile.c_str(), cache_dir.c_str());
+}
+ModOverlay::~ModOverlay() {
+    ff7_mods_load(nullptr, nullptr);
+    CacheRefresh::note_change();   // what the load pruned and the lookups unpacked
+}
+std::vector<std::string> ModOverlay::files(const std::vector<std::string> &rels) const {
+    std::vector<std::string> out(rels.size());
     for (size_t i = 0; i < rels.size(); i++) {
         char buf[4096];
         const char *hit = ff7_mods_redirect(rels[i].c_str(), buf, sizeof buf);
         if (hit) out[i] = hit;
     }
-    CacheRefresh::note_change();   // what the load pruned and the lookups unpacked
     return out;
+}
+
+std::vector<std::string> mod_files(const std::string &profile, const std::string &cache_dir,
+                                   const std::vector<std::string> &rels) {
+    return ModOverlay(profile, cache_dir).files(rels);
 }
 
 }  // namespace ff7l

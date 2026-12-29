@@ -85,6 +85,16 @@ bool replace_keep_bak(const std::string &tmp, const std::string &path, const std
     return ff7_replace_keep_bak(tmp.c_str(), path.c_str(), bak.c_str()) == 0;
 }
 
+std::string fs_error() {
+    std::string s = strerror(errno);
+#ifdef __SWITCH__
+    char rc[32];
+    std::snprintf(rc, sizeof rc, ", rc 0x%x", (unsigned)fsdevGetLastResult());
+    s += rc;
+#endif
+    return s;
+}
+
 std::string read_file(const std::string &path, bool *ok) {
     std::string out;
     FILE *f = fopen(path.c_str(), "rb");

@@ -112,13 +112,11 @@ std::vector<int16_t> adpcm(const uint8_t *d, size_t n, int ch, int align, const 
     return out;
 }
 
-std::map<int, std::string> mod_sounds(const std::string &profile, const std::string &cache_dir) {
+std::map<int, std::string> mod_sounds(const ff7l::ModOverlay &mods) {
     std::map<int, std::string> out;
-    if (profile.empty() || !ff7l::is_file(profile)) return out;
-    ff7l::make_dirs(cache_dir);
     // config.toml: [<id>] then shuffle|sequential = [ <first>, ... ]: the first entry of an id's first such line
     std::map<int, std::string> mapped;
-    const std::string cfg = ff7l::mod_files(profile, cache_dir, {"sfx/config.toml"})[0];
+    const std::string cfg = mods.files({"sfx/config.toml"})[0];
     if (!cfg.empty()) {
         static const std::regex SECTION("^\\s*\\[\\s*\"?(\\d+)\"?\\s*\\]"), FIRST("^\\s*(shuffle|sequential)\\s*=\\s*\\[\\s*(\\d+)");
         bool ok = false;
@@ -152,7 +150,7 @@ std::map<int, std::string> mod_sounds(const std::string &profile, const std::str
         rels.push_back("sfx/" + std::to_string(id) + ".ogg");
         ids.push_back(id);
     }
-    const std::vector<std::string> hit = ff7l::mod_files(profile, cache_dir, rels);
+    const std::vector<std::string> hit = mods.files(rels);
     for (size_t i = 0; i < hit.size(); i++)
         if (!out.count(ids[i]) && !hit[i].empty() && ff7l::is_file(hit[i])) out[ids[i]] = hit[i];
     return out;
@@ -203,7 +201,9 @@ void Bank::load(const ff7l::Paths &p, const std::string &profile) {
     const long long stamp = profile.empty() ? -1 : ff7l::mtime_ms(profile);
     const std::string fmt = p.game() + "/data/sound/audio.fmt", dat = p.game() + "/data/sound/audio.dat";
     const bool have_game = ff7l::is_file(fmt) && ff7l::is_file(dat);   // :57
-    const std::map<int, std::string> modded = mod_sounds(profile, p.cache("modfiles"));
+    ff7l::make_dirs(p.cache("modfiles"));
+    const ff7l::ModOverlay mods(profile, p.cache("modfiles"));
+    const std::map<int, std::string> modded = mod_sounds(mods);
     std::map<int, Pcm> set;
     for (int id : USED) {
         if (ff7l::shutdown_requested()) return;   // M4b-R25: a set cut short is not kept

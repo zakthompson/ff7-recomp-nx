@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <cstdlib>
+#include <sys/stat.h>
 
 namespace ff7l_test {
 
@@ -68,6 +69,15 @@ private:
     std::string path_;
     int fails_at_start_;
 };
+
+// Whether this process has the file at path open: Horizon then neither renames nor deletes it, which the Mac would do.
+inline bool is_open(const std::string &path) {
+    struct stat want, st;
+    if (::stat(path.c_str(), &want) != 0) return false;
+    for (int fd = 0; fd < 1024; fd++)
+        if (::fstat(fd, &st) == 0 && st.st_dev == want.st_dev && st.st_ino == want.st_ino) return true;
+    return false;
+}
 
 }  // namespace ff7l_test
 
