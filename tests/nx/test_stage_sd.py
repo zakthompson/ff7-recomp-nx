@@ -331,7 +331,8 @@ def test_push_syncs_sd_folder(fake, tmp_path):
         assert (root / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes() == b"NRO0 fake"
         assert (root / "ff7-recomp-nx" / "game" / "data" / "lang-en" / "kernel" / "kernel.bin").read_bytes() == b"kernel"
         # sd/ and sd-seed/ both land at the card's root (the dev push is seed-only for the seed files too)
-        assert files_under(root) == sorted(files_under(fake["out"] / "sd") + files_under(fake["out"] / "sd-seed"))
+        assert files_under(root) == sorted(files_under(fake["out"] / "sd") + files_under(fake["out"] / "sd-seed")
+                                           + ["ff7-recomp-nx/card-id.txt"])   # the push's own: ftp.CARD_ID
         # nothing staged: push refuses before connecting
         assert stage_sd.main(["push", str(tmp_path / "empty"), "--host", "127.0.0.1",
                               "--port", str(srv.address[1])]) == 1

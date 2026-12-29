@@ -41,7 +41,7 @@ def test_sd_copy_keeps_seed_files(out, tmp_path):
     rep = sdcopy.install_to(str(out), str(card), reseed=False, log=said.append)
     assert (rep.uploaded, rep.skipped, rep.kept) == (0, 2, 2)
     keys = list(json.loads((out / ".pushed.json").read_text()))
-    assert len(keys) == 1 and keys[0].startswith("folder:")
+    assert keys == ["card:" + (card / "ff7-recomp-nx" / "card-id.txt").read_text().strip()]
 
     # a changed file of the same size is copied again; the card's own copy of a seed file still kept
     write(str(out / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"), b"NRO1")
@@ -84,6 +84,73 @@ def test_sd_copy_needs_a_staged_out(tmp_path):
     card.mkdir()
     with pytest.raises(sdcopy.SdCopyError):
         sdcopy.install_to(str(tmp_path / "nothing"), str(card), reseed=False, log=lambda m: None)
+
+
+def test_sd_copy_a_card_without_id_keeps_todays_entries(out, tmp_path):
+    card = tmp_path / "card"
+    said = []
+    card.mkdir()
+    sdcopy.install_to(str(out), str(card), reseed=False, log=said.append)
+    entries = json.loads((out / ".pushed.json").read_text()).popitem()[1]
+    (card / "ff7-recomp-nx" / "card-id.txt").unlink()   # as 0.2.2 left the card and the build's folder
+    (out / ".pushed.json").write_text(json.dumps({"folder:" + sdcopy._key(str(card)): entries}))
+    rep = sdcopy.install_to(str(out), str(card), reseed=False, log=said.append)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (0, 2, 2)
+    ident = (card / "ff7-recomp-nx" / "card-id.txt").read_text().strip()
+    assert json.loads((out / ".pushed.json").read_text()) == {"card:" + ident: entries}
+
+
+def test_sd_copy_two_cards_in_turn(out, tmp_path):
+    """Two cards that show up as the same folder, in turn: each is known by its own id."""
+    card = tmp_path / "card"
+    card.mkdir()
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 4
+    card.rename(tmp_path / "first")
+    card.mkdir()
+    write(str(card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"), b"OLD0")   # the same size
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 4
+    card.rename(tmp_path / "second")
+    (tmp_path / "first").rename(card)
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 0
+
+
+def test_sd_copy_failed_file_leaves_nothing(out, tmp_path):
+    """A copy that fails half way removes its .part; the old file stays; the error names the file."""
+    card = tmp_path / "card"
+    card.mkdir()
+    write(str(out / "sd" / "big.bin"), b"1" * (3 << 20))
+    sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None)
+    write(str(out / "sd" / "big.bin"), b"2" * (3 << 20))
+    seen = []
+
+    def full(done, total):
+        seen.append(done)
+        if done:
+            raise OSError(28, "No space left on device")
+
+    with pytest.raises(OSError) as e:
+        sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None, on_progress=full)
+    assert (e.value.errno, e.value.filename) == (28, str(out / "sd" / "big.bin"))
+    assert 0 < seen[-1] < 3 << 20
+    assert rd(card / "big.bin") == b"1" * (3 << 20)
+    assert not [p for p in card.rglob("*") if p.name.endswith(".part")]
+
+
+def test_sd_copy_progress(out, tmp_path, capsys):
+    card = tmp_path / "card"
+    write(str(card / "ff7-recomp-nx" / "game" / "FFNx.toml"), b"the player's toml")
+    write(str(out / "sd" / "big.bin"), b"1" * (3 << 20))
+    total = sum(p.stat().st_size for d in ("sd", "sd-seed") for p in (out / d).rglob("*") if p.is_file())
+    for _ in range(2):
+        seen, said = [], []
+
+        def progress(done, of):
+            seen.append((done, of))
+            print("progress")   # goes where the caller's prints go, not into the copy's log
+
+        sdcopy.install_to(str(out), str(card), reseed=False, log=said.append, on_progress=progress)
+        assert seen[0] == (0, total) and seen[-1] == (total, total) and seen == sorted(seen)
+        assert capsys.readouterr().out == "progress\n" * len(seen) and "progress" not in said
 
 
 # the builder's --sd DIR

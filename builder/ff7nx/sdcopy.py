@@ -1,13 +1,13 @@
 """--sd DIR: a staged out/ copied to a folder laid out as the SD card's root (the card in the PC's reader, or any
 folder), with ftp.push's rules: ftp.push_out and ftp.sync run over FolderConn, a folder that answers as the console's
 FTP server does. So out/sd is copied over the folder (a file is skipped when it is the same size there and its
-sha256 is the one <out>/.pushed.json recorded for this folder), and out/sd-seed only where the folder has no such
-file (reseed: always).
+sha256 is the one <out>/.pushed.json recorded for this card: ftp.open_pushed), and out/sd-seed only where the folder
+has no such file (reseed: always).
 """
 import contextlib
+import errno
 import io
 import os
-import shutil
 import sys
 
 from . import ftp
@@ -71,17 +71,45 @@ class FolderConn:
             return bool(e and e[0] == "file")
         return self.stat(rpath) is not None
 
-    def put(self, local, remote, mtime=None):
+    def put(self, local, remote, mtime=None, on_bytes=None, replace=True):
+        """Copy a file, by way of <name>.part. on_bytes and replace as in ftp.Conn.put."""
+        try:
+            with open(local, "rb") as f:
+                self._store(f, remote, mtime, on_bytes, replace)
+        except OSError as e:
+            if e.filename is None:   # a read or a write that fails (a full card) names no file
+                e.filename = local
+            raise
+
+    def read_text(self, remote):
+        """The text of a small file, or None if it is not there."""
+        try:
+            with open(self._local(remote), "rb") as f:
+                return f.read().decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+
+    def write_text(self, remote, text):
+        """Write a small file, as put does."""
+        self._store(io.BytesIO(text.encode("utf-8")), remote)
+
+    def _store(self, f, remote, mtime=None, on_bytes=None, replace=True):
         dst = self._local(remote)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         tmp = dst + ".part"
         try:
-            shutil.copyfile(local, tmp)
+            with open(tmp, "wb") as t:
+                while block := f.read(1 << 20):
+                    t.write(block)
+                    if on_bytes:
+                        on_bytes(len(block))
             if mtime is not None:
                 try:
                     os.utime(tmp, (mtime, mtime))
                 except OSError:
                     pass   # a card's filesystem may not keep it; the hashes decide what is copied, not the dates
+            if not replace and os.path.lexists(dst):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst)
             os.replace(tmp, dst)
         except BaseException:
             if os.path.lexists(tmp):
@@ -107,9 +135,10 @@ class _Lines(io.TextIOBase):
             self.log(line)
 
 
-def install_to(out: str, dest: str, reseed: bool, log) -> ftp.SyncReport:
+def install_to(out: str, dest: str, reseed: bool, log, on_progress=None) -> ftp.SyncReport:
     """Copy out/sd and out/sd-seed to dest (ftp.push_out's rules over FolderConn). Each line ftp.sync prints goes to
-    log. SdCopyError for a dest inside out, a dest that is not a folder, or an out with nothing staged."""
+    log; on_progress(done, total) as in ftp.push_out. SdCopyError for a dest inside out, a dest that is not a folder, or
+    an out with nothing staged."""
     out, dest = os.path.abspath(out), os.path.abspath(dest)
     if inside(dest, out):
         raise SdCopyError(f"{dest} is inside the build's own folder {out}: choose the SD card's folder (its root)")
@@ -120,9 +149,15 @@ def install_to(out: str, dest: str, reseed: bool, log) -> ftp.SyncReport:
     except ftp.FtpToolError as e:
         raise SdCopyError(str(e)) from None
     w = _Lines(log)
+
+    def progress(done, total):
+        with contextlib.redirect_stdout(w.stdout):   # as for log: what it prints is no line of the copy
+            on_progress(done, total)
+
     with contextlib.redirect_stdout(w):
-        pushed = ftp.Pushed(out, "folder:" + _key(dest), log=print)
-        rep = ftp.push_out(FolderConn(dest), out, pushed, reseed=reseed)
+        conn = FolderConn(dest)
+        pushed = ftp.open_pushed(conn, out, "folder:" + _key(dest), log=print)
+        rep = ftp.push_out(conn, out, pushed, reseed=reseed, on_progress=progress if on_progress else None)
     if w.buf:
         w.finish(w.buf)
     return rep

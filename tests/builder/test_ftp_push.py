@@ -1,44 +1,139 @@
-"""builder/ff7nx/ftp.py push(): files are skipped by content (.pushed.json), not by size and date."""
+"""builder/ff7nx/ftp.py push(): files are skipped by content (.pushed.json), not by size and date; a push that breaks
+off leaves no half file and is repaired by the next one; a card is known by its id, not by the console's address."""
+import contextlib
+import ftplib
 import json
 import logging
 import os
+import re
+import shutil
+import socket
 import threading
 
 import pytest
 
 pytest.importorskip("pyftpdlib")
 from pyftpdlib.authorizers import DummyAuthorizer  # noqa: E402
-from pyftpdlib.handlers import FTPHandler  # noqa: E402
+from pyftpdlib.handlers import DTPHandler, FTPHandler  # noqa: E402
+from pyftpdlib.ioloop import IOLoop  # noqa: E402
 from pyftpdlib.servers import FTPServer  # noqa: E402
 
-from ff7nx import ftp  # noqa: E402
+from ff7nx import ftp, sdcopy  # noqa: E402
 
 logging.getLogger("pyftpdlib").setLevel(logging.WARNING)
 pytestmark = pytest.mark.filterwarnings("ignore:write permissions assigned to anonymous user",
                                         "ignore::DeprecationWarning:pyftpdlib.handlers.ftp.control")
 
+ID = "/ff7-recomp-nx/card-id.txt"
+
+
+class Data(DTPHandler):
+    ac_in_buffer_size = 1024   # so that a cut comes near its byte
+
+    def handle_read(self):
+        super().handle_read()
+        cut = self.cmd_channel.console.cut
+        if cut is not None and self.tot_bytes_received >= cut:
+            self.cmd_channel.close()   # and this data connection with it
+
+    handle_read_event = handle_read
+
+
+class Handler(FTPHandler):
+    """The console's ftpd: no MFMT (its files' mtimes are the upload times), and a rename onto an existing file is
+    refused, as the console's file system does."""
+    proto_cmds = {k: v for k, v in FTPHandler.proto_cmds.items() if k != "MFMT"}
+    dtp_handler = Data
+    console = None
+
+    def process_command(self, cmd, *args, **kw):
+        c = self.console
+        path = args[0] if args else ""
+        if path.startswith(c.root):
+            path = path[len(c.root):].replace(os.sep, "/") or "/"
+        c.log.append((cmd, path))
+        how = c.fault(cmd, path) if c.fault else None
+        if how == "drop":   # the connection goes before the console does it
+            return self.close()
+        if how == "refuse":
+            return self.respond("550 refused by the test")
+        super().process_command(cmd, *args, **kw)
+
+    def ftp_RNTO(self, path):
+        if os.path.lexists(path):
+            return self.respond("550 File exists.")
+        return super().ftp_RNTO(path)
+
+
+class Console:
+    """An FTP server on localhost over root. log: the commands it got, (command, path on the card). fault: None, or
+    called with each command before it runs: "drop", "refuse" or None. cut: the bytes of a STOR after which
+    the connection goes."""
+
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self.log, self.fault, self.cut = [], None, None
+        auth = DummyAuthorizer()
+        auth.add_anonymous(self.root, perm="elradfmwMT")
+        self.srv = FTPServer(("127.0.0.1", 0), type("H", (Handler,), {"authorizer": auth, "console": self}),
+                             ioloop=IOLoop())   # its own: the default one is shared by every server of the process
+        self.port = self.srv.address[1]
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while not self.stop.is_set():
+            self.srv.serve_forever(timeout=0.05, blocking=False, handle_exit=False)
+        self.srv.close_all()
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(5)
+
+    @contextlib.contextmanager
+    def cut_after(self, n):
+        self.cut = n
+        try:
+            yield
+        finally:
+            self.cut = None
+
+    def once(self, cmd, path, how):
+        """how happens at the first cmd of path, and never again."""
+        def fault(c, p):
+            if (c, p) == (cmd, path):
+                self.fault = None
+                return how
+        self.fault = fault
+
+    def push(self, out, **kw):
+        return ftp.push(str(out), "127.0.0.1", self.port, **kw)
+
 
 @pytest.fixture
-def card(tmp_path):
-    root = tmp_path / "card"
-    root.mkdir()
-    auth = DummyAuthorizer()
-    auth.add_anonymous(str(root), perm="elradfmwMT")
-    # no MFMT: the console's ftpd, whose remote mtime is the upload time
-    cmds = {k: v for k, v in FTPHandler.proto_cmds.items() if k != "MFMT"}
-    srv = FTPServer(("127.0.0.1", 0), type("H", (FTPHandler,), {"authorizer": auth, "proto_cmds": cmds}))
-    stop = threading.Event()
+def consoles():
+    """consoles(root): a console whose card is root; more than one may share a card."""
+    made = []
 
-    def run():
-        while not stop.is_set():
-            srv.serve_forever(timeout=0.05, blocking=False, handle_exit=False)
-        srv.close_all()
+    def make(root):
+        made.append(Console(str(root)))
+        return made[-1]
 
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    yield srv.address[1], root
-    stop.set()
-    t.join(5)
+    yield make
+    for c in made:
+        c.close()
+
+
+@pytest.fixture
+def console(tmp_path, consoles):
+    (tmp_path / "card").mkdir()
+    return consoles(tmp_path / "card")
+
+
+@pytest.fixture
+def card(tmp_path, console):
+    return console.port, tmp_path / "card"
 
 
 def make_out(tmp_path, data=b"AAAA"):
@@ -68,7 +163,8 @@ def test_push_skips_unchanged_by_hash(card, tmp_path):
     rep = ftp.push(str(out), "127.0.0.1", port)
     assert (rep.uploaded, rep.skipped) == (0, 1)
     data = json.loads((out / ".pushed.json").read_text())
-    assert list(data) == [f"127.0.0.1:{port}"] and list(data[f"127.0.0.1:{port}"]) == ["/app/a.bin"]
+    key = "card:" + (root / "ff7-recomp-nx" / "card-id.txt").read_text().strip()
+    assert list(data) == [key] and list(data[key]) == ["/app/a.bin"]
     # the card's copy replaced by one of the same size: the hash says it was pushed, the size says nothing
     # changed there, so skipped; a file that is gone from the card is uploaded again
     (root / "app" / "a.bin").unlink()
@@ -92,16 +188,16 @@ def test_push_records_only_finished_uploads(card, tmp_path, monkeypatch):
     (out / "sd" / "app" / "b.bin").write_bytes(b"BBBB")
     real = ftp.Conn.put
 
-    def put(self, local, remote, mtime=None):
+    def put(self, local, remote, **kw):
         if remote.endswith("b.bin"):
             raise ftp.FtpToolError("connection lost")
-        return real(self, local, remote, mtime)
+        return real(self, local, remote, **kw)
 
     monkeypatch.setattr(ftp.Conn, "put", put)
     with pytest.raises(ftp.FtpToolError):
         ftp.push(str(out), "127.0.0.1", port)
     data = json.loads((out / ".pushed.json").read_text())
-    assert list(data[f"127.0.0.1:{port}"]) == ["/app/a.bin"]
+    assert [list(entries) for entries in data.values()] == [["/app/a.bin"]]
     assert not (out / ".pushed.json.tmp").exists()
 
 
@@ -110,3 +206,459 @@ def test_sha256_streams_large_file(tmp_path):
     p.write_bytes(b"x" * (3 << 20) + b"y")
     import hashlib
     assert ftp.sha256_file(str(p)) == hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+# ---- a push that breaks off
+
+def fill(folder, files):
+    for rel, data in files.items():
+        p = folder.joinpath(*rel.split("/"))
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+
+def files_of(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def new_out(folder, sd, seed=None):
+    fill(folder / "sd", sd)
+    fill(folder / "sd-seed", seed or {})
+    return folder
+
+
+def pushed(out):
+    return json.loads((out / ".pushed.json").read_text())
+
+
+def card_id(root):
+    return (root / "ff7-recomp-nx" / "card-id.txt").read_text().strip()
+
+
+BOOSTERS = "ff7-recomp-nx/boosters.txt"
+TOML = "ff7-recomp-nx/game/FFNx.toml"
+
+
+@pytest.mark.parametrize("where", ["sd", "seed"])
+def test_a_cut_upload_leaves_no_file_under_its_name(console, card, tmp_path, where):
+    root = card[1]
+    big = {BOOSTERS: b"x" * 100_000}
+    out = new_out(tmp_path / "out", {"app/a.bin": b"A"} if where == "seed" else big, big if where == "seed" else None)
+    with console.cut_after(5_000), pytest.raises(ftplib.all_errors):
+        console.push(out)
+    assert BOOSTERS not in files_of(root)
+    assert 0 < len(files_of(root)[BOOSTERS + ".part"]) < 100_000
+    console.push(out)
+    assert files_of(root)[BOOSTERS] == b"x" * 100_000
+    assert not [n for n in files_of(root) if n.endswith(".part")]
+
+
+def test_a_cut_update_leaves_the_old_file(console, card, tmp_path):
+    root = card[1]
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1" * 100_000})
+    console.push(out)
+    fill(out / "sd", {"app/a.bin": b"2" * 100_000})
+    with console.cut_after(5_000), pytest.raises(ftplib.all_errors):
+        console.push(out)
+    assert files_of(root)["app/a.bin"] == b"1" * 100_000
+    assert console.push(out).uploaded == 1
+    assert files_of(root)["app/a.bin"] == b"2" * 100_000
+
+
+def test_put_sends_part_then_deletes_then_renames(console, card, tmp_path):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"}, {TOML: b"ours"})
+    fill(card[1], {TOML: b"theirs"})
+    console.push(out)
+    console.log.clear()
+    fill(out / "sd", {"app/a.bin": b"2"})
+    console.push(out, reseed=True)
+    for path in ("/app/a.bin", "/" + TOML):
+        assert [c for c in console.log if c[1].startswith(path)] == [
+            ("STOR", path + ".part"), ("DELE", path), ("RNFR", path + ".part"), ("RNTO", path)]
+    assert files_of(card[1])[TOML] == b"ours"
+
+
+def test_a_break_between_delete_and_rename_is_repaired(console, card, tmp_path):
+    root = card[1]
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"}, {TOML: b"ours"})
+    console.push(out)
+    fill(out / "sd", {"app/a.bin": b"2"})
+    console.once("RNTO", "/app/a.bin", "refuse")
+    with pytest.raises(ftplib.error_perm):
+        console.push(out)
+    assert "app/a.bin" not in files_of(root)
+    assert console.push(out).uploaded == 1
+    assert files_of(root)["app/a.bin"] == b"2"
+    # the same with --reseed: the next push, without it, puts the builder's file there
+    console.once("RNTO", "/" + TOML, "drop")
+    with pytest.raises(ftplib.all_errors):
+        console.push(out, reseed=True)
+    assert TOML not in files_of(root)
+    assert console.push(out).uploaded == 1
+    assert files_of(root)[TOML] == b"ours"
+
+
+def test_an_open_file_is_left_as_it_is(console, card, tmp_path):
+    """The console refuses to delete an open file: the push fails, and the file is whole."""
+    root = card[1]
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"})
+    console.push(out)
+    fill(out / "sd", {"app/a.bin": b"2"})
+    console.once("DELE", "/app/a.bin", "refuse")
+    with pytest.raises(ftplib.error_perm):
+        console.push(out)
+    assert files_of(root)["app/a.bin"] == b"1"
+    assert console.push(out).uploaded == 1
+
+
+def test_player_settings_are_never_deleted(console, card, tmp_path):
+    root = card[1]
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"}, {TOML: b"ours", BOOSTERS: b"ours"})
+    fill(root, {TOML: b"theirs"})
+    rep = console.push(out)
+    assert (rep.uploaded, rep.kept) == (2, 1)
+    assert files_of(root)[TOML] == b"theirs"
+    assert not [c for c in console.log if c[1].startswith("/" + TOML)]
+    assert ("DELE", "/" + BOOSTERS) not in console.log   # none on the card: nothing to delete
+
+
+def test_player_settings_survive_a_folder_the_console_does_not_show(console, card, tmp_path):
+    """The console says 550 to the folder's listing (a card that fails for a moment), so its settings look absent:
+    they are not deleted, and the console refuses the rename onto them."""
+    root = card[1]
+    out = new_out(tmp_path / "out", {"ff7-recomp-nx/a.bin": b"1"}, {BOOSTERS: b"ours"})
+    fill(root, {BOOSTERS: b"theirs"})
+    listed = []
+
+    def fault(cmd, path):
+        if path == "/ff7-recomp-nx" and cmd == "MLSD":
+            listed.append(cmd)
+        return "refuse" if path == "/ff7-recomp-nx" and len(listed) == 2 and cmd in ("MLSD", "CWD") else None
+
+    console.fault = fault
+    with pytest.raises(ftplib.error_perm):
+        console.push(out)
+    assert len(listed) == 2
+    console.fault = None
+    assert files_of(root)[BOOSTERS] == b"theirs"
+    assert console.push(out).kept == 1
+
+
+# ---- the card's id
+
+def test_new_address_sends_nothing_again(consoles, console, card, tmp_path):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1", "app/b.bin": b"2"}, {TOML: b"ours"})
+    assert console.push(out).uploaded == 3
+    was = card_id(card[1])
+    assert re.fullmatch("[0-9a-f]{32}", was)
+    other = consoles(card[1])
+    assert other.port != console.port
+    rep = other.push(out)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (0, 2, 1)
+    assert card_id(card[1]) == was and list(pushed(out)) == ["card:" + was]
+
+
+def test_wifi_after_sd_sends_nothing_again(console, card, tmp_path):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"}, {TOML: b"ours"})
+    assert sdcopy.install_to(str(out), str(card[1]), False, lambda m: None).uploaded == 2
+    rep = console.push(out)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (0, 1, 1)
+    rep = sdcopy.install_to(str(out), str(card[1]), False, lambda m: None)
+    assert (rep.uploaded, rep.skipped, rep.kept) == (0, 1, 1)
+
+
+def test_a_card_another_pc_wrote_is_sent_whole(console, card, tmp_path):
+    a = new_out(tmp_path / "a", {"app/a.bin": b"1", "app/b.bin": b"1"})
+    b = new_out(tmp_path / "b", {"app/a.bin": b"2", "app/b.bin": b"2"})
+    ids = []
+    for out in (a, b, a):
+        assert console.push(out).uploaded == 2
+        ids.append(card_id(card[1]))
+        assert files_of(card[1])["app/a.bin"] == (out / "sd" / "app" / "a.bin").read_bytes()
+    assert len(set(ids)) == 3
+
+
+@pytest.mark.parametrize("on_card", [None, b"", b"0123", b"g" * 32, b"\xff\xfe" * 16])
+def test_a_card_without_id_keeps_todays_entries(console, card, tmp_path, on_card):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"})
+    fill(card[1], {"app/a.bin": b"1", **({} if on_card is None else {ID[1:]: on_card})})
+    entries = {"/app/a.bin": ftp.sha256_file(str(out / "sd" / "app" / "a.bin"))}
+    (out / ".pushed.json").write_text(json.dumps({f"127.0.0.1:{console.port}": entries, "192.0.2.20:5000": {}}))
+    rep = console.push(out)
+    assert (rep.uploaded, rep.skipped) == (0, 1)
+    assert pushed(out) == {"card:" + card_id(card[1]): entries, "192.0.2.20:5000": {}}
+    assert console.push(out).uploaded == 0
+
+
+def test_the_id_is_the_first_file_written(console, card, tmp_path):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"})
+    recorded = []
+
+    def fault(cmd, path):
+        if cmd in ("RNTO", "STOR"):
+            recorded.append(list(pushed(out)) if (out / ".pushed.json").exists() else None)
+
+    console.fault = fault
+    console.push(out)
+    # the id is on the card before the entries are saved under it, and those before any other file goes
+    ident = "card:" + card_id(card[1])
+    assert recorded == [None, None, [ident], [ident]]
+    assert [p for c, p in console.log if c == "STOR"] == [ID + ".part", "/app/a.bin.part"]
+
+
+def test_read_and_write_text(card, tmp_path):
+    for conn in (ftp.connect("127.0.0.1", card[0]), sdcopy.FolderConn(str(card[1]))):
+        assert conn.read_text("/x/none.txt") is None
+        conn.write_text("/x/t.txt", "one\n")
+        conn.write_text("/x/t.txt", "Zw\u00f6lf\n")
+        assert conn.read_text("/x/t.txt") == "Zw\u00f6lf\n"
+        assert files_of(card[1]) == {"x/t.txt": "Zw\u00f6lf\n".encode()}
+        (card[1] / "x" / "t.txt").unlink()
+        if isinstance(conn, ftp.Conn):
+            conn.close()
+
+
+# ---- a break at every point there is
+
+class FolderFTP:
+    """ftplib.FTP over a folder, without sockets (a real server for each point below would use up the PC's ports): what
+    Conn calls, answered as the console does. Each call that changes or reads the card is one step; the connection goes
+    at step break_at: "before" it is done, "half" way through (a STOR's file is cut), or "after", before the PC hears
+    of it."""
+    root = None
+    steps, break_at, how, gone = [], None, "before", False
+
+    def __init__(self):
+        type(self).gone = False
+
+    def path(self, p):
+        return os.path.join(self.root, *[x for x in p.split("/") if x])
+
+    @contextlib.contextmanager
+    def step(self, *what):
+        cls = type(self)
+        if cls.gone:
+            raise EOFError
+        cls.steps.append(what)
+        here = len(cls.steps) - 1 == cls.break_at
+        if here and cls.how == "before":
+            cls.gone = True
+            raise EOFError
+        try:
+            yield here
+        finally:   # also when the answer lost is a refusal
+            if here:
+                cls.gone = True
+                raise EOFError
+
+    def missing(self, p):
+        if not os.path.lexists(p):
+            raise ftplib.error_perm("550 No such file or directory.")
+
+    def connect(self, host, port, timeout): pass
+    def login(self, user, password): pass
+    def set_pasv(self, on): pass
+    def voidcmd(self, cmd): assert cmd == "TYPE I"
+    def sendcmd(self, cmd): return "211-Extensions:\n MLST type*;size*;modify*;\n SIZE\n MDTM\n211 End"
+    def quit(self): pass
+    def close(self): pass
+
+    def cwd(self, p):
+        with self.step("CWD", p):
+            self.missing(self.path(p))
+
+    def mkd(self, p):
+        with self.step("MKD", p):
+            os.mkdir(self.path(p))
+
+    def mlsd(self, p):
+        with self.step("MLSD", p):
+            self.missing(self.path(p))
+            return [(e.name, {"type": "dir" if e.is_dir() else "file", "size": str(e.stat().st_size),
+                              "modify": "20260101000000"}) for e in os.scandir(self.path(p))]
+
+    def storbinary(self, cmd, f, callback=None):
+        with self.step(*cmd.split(" ")) as here:
+            data = f.read()
+            if here and self.how == "half":
+                data = data[:len(data) // 2]
+            with open(self.path(cmd.split(" ")[1]), "wb") as t:
+                t.write(data)
+
+    def retrbinary(self, cmd, callback):
+        with self.step(*cmd.split(" ")):
+            self.missing(self.path(cmd.split(" ")[1]))
+            with open(self.path(cmd.split(" ")[1]), "rb") as f:
+                callback(f.read())
+
+    def delete(self, p):
+        with self.step("DELE", p):
+            self.missing(self.path(p))
+            os.remove(self.path(p))
+
+    def rename(self, a, b):
+        with self.step("RNTO", b):
+            if os.path.lexists(self.path(b)):
+                raise ftplib.error_perm("550 File exists.")
+            os.rename(self.path(a), self.path(b))
+
+
+V1 = {"app/a.bin": b"1111", "ff7-recomp-nx/b.bin": b"1111"}
+V2 = {"app/a.bin": b"2222", "ff7-recomp-nx/b.bin": b"2222"}   # the same sizes: only the content tells
+SEED = {TOML: b"ours", BOOSTERS: b"ours"}
+
+
+class Breaks:
+    """A card, two out folders, and pushes ("ftp", over FolderFTP) or copies ("folder") to it."""
+
+    def __init__(self, tmp_path, monkeypatch, way):
+        self.card, self.out, self.other = (tmp_path / n for n in ("card", "out", "other"))
+        self.way = way
+        self.ftp = type("FTP", (FolderFTP,), {"root": str(self.card), "steps": []})
+        monkeypatch.setattr(ftplib, "FTP", self.ftp)
+
+    def go(self, out=None):
+        out = str(out or self.out)
+        if self.way == "folder":
+            return sdcopy.install_to(out, str(self.card), False, lambda m: None)
+        return ftp.push(out, "192.0.2.20", 5000)
+
+    def start(self, kind):
+        """Before the push that breaks: the card holds the player's FFNx.toml and no boosters.txt."""
+        for d in (self.card, self.out, self.other):
+            shutil.rmtree(d, ignore_errors=True)
+        self.card.mkdir()
+        fill(self.card, {TOML: b"theirs"})
+        new_out(self.out, V1, SEED)
+        address = "folder:" + sdcopy._key(str(self.card)) if self.way == "folder" else "192.0.2.20:5000"
+        by_0_2_2 = json.dumps({address: {"/" + n: ftp.sha256_file(str(self.out / "sd" / n)) for n in V1}})
+        if kind == "update":         # this PC's card, and a new build
+            self.go()
+            (self.card / BOOSTERS).unlink()
+            fill(self.out / "sd", V2)
+        elif kind == "no id":        # written by 0.2.2, and a new build
+            fill(self.card, V1)
+            (self.out / ".pushed.json").write_text(by_0_2_2)
+            fill(self.out / "sd", V2)
+        elif kind == "another pc":   # what 0.2.2 recorded here is not what another PC put there since
+            self.go(new_out(self.other, V2))
+            (self.out / ".pushed.json").write_text(by_0_2_2)
+
+    def check(self, build):
+        """After the break: whole files only, the player's own untouched. The next push of build, unbroken, puts all of
+        it on the card, and the one after has nothing to send."""
+        now = files_of(self.card)
+        for name in V1:
+            assert now.get(name) in (None, V1[name], V2[name])
+        assert now[TOML] == b"theirs" and now.get(BOOSTERS) in (None, b"ours")
+        assert now.get(ID[1:]) is None or re.fullmatch(b"[0-9a-f]{32}\n", now[ID[1:]])
+        fill(self.out / "sd", build)
+        self.go()
+        now = files_of(self.card)
+        ident = now.pop(ID[1:]).decode().strip()
+        assert now == {**build, TOML: b"theirs", BOOSTERS: b"ours"}
+        assert set(pushed(self.out)["card:" + ident]) >= {"/" + n for n in V1}
+        assert self.go().uploaded == 0
+
+
+KINDS = ["empty", "update", "no id", "another pc"]
+
+
+@pytest.mark.parametrize("build", [V1, V2], ids=["older build next", "same build next"])
+@pytest.mark.parametrize("how", ["before", "half", "after"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_lost_connection_at_any_step(tmp_path, monkeypatch, kind, how, build):
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    n = 0
+    while True:
+        b.start(kind)
+        b.ftp.steps, b.ftp.break_at, b.ftp.how = [], n, how
+        with contextlib.suppress(EOFError):
+            b.go()
+        steps, b.ftp.break_at = b.ftp.steps, None
+        if len(steps) <= n:   # the push was over before step n
+            break
+        assert b.ftp.gone
+        assert not [s for s in steps if s[1].startswith("/" + TOML)], steps
+        b.check(build)
+        n += 1
+    assert n > 15, steps
+
+
+@pytest.mark.parametrize("build", [V1, V2], ids=["older build next", "same build next"])
+@pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
+@pytest.mark.parametrize("way", ["ftp", "folder"])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_failure_at_any_rename_on_the_pc(tmp_path, monkeypatch, kind, way, after, build):
+    """os.replace fails before or after its work: .pushed.json's own writes, and with a folder the card's files."""
+    real = os.replace
+    b = Breaks(tmp_path, monkeypatch, way)
+    n = 0
+    while True:
+        b.start(kind)
+        seen = []
+
+        def replace(src, dst):
+            seen.append(dst)
+            if len(seen) == n + 1 and not after:
+                raise OSError(5, "lost")
+            real(src, dst)
+            if len(seen) == n + 1:
+                raise OSError(5, "lost")
+
+        monkeypatch.setattr(os, "replace", replace)
+        with contextlib.suppress(OSError):
+            b.go()
+        monkeypatch.setattr(os, "replace", real)
+        if len(seen) <= n:
+            break
+        b.check(build)
+        n += 1
+    assert n > 3, seen
+
+
+# ---- progress, and a console that doesn't answer
+
+def test_progress_counts_bytes_to_the_total(console, card, tmp_path):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"a" * 50_000, "app/b.bin": b"b" * 20_000, "app/empty": b""},
+                  {TOML: b"t" * 300, BOOSTERS: b"b" * 40})
+    fill(card[1], {TOML: b"theirs"})
+    total = 50_000 + 20_000 + 300 + 40
+    for uploaded in (4, 0):   # sent and kept, then skipped and kept
+        seen = []
+        assert console.push(out, on_progress=lambda d, t: seen.append((d, t))).uploaded == uploaded
+        assert seen[0] == (0, total) and seen[-1] == (total, total) and seen == sorted(seen)
+        assert {t for _, t in seen} == {total}
+    assert len(seen) < 10
+
+
+def test_progress_never_goes_back_when_a_file_fails(console, card, tmp_path):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"a" * 1000, "app/b.bin": b"b" * 3_000_000})
+    seen = []
+    with console.cut_after(100_000), pytest.raises(ftplib.all_errors):
+        console.push(out, on_progress=lambda d, t: seen.append((d, t)))
+    assert seen[0] == (0, 3_001_000) and seen == sorted(seen) and 1000 < seen[-1][0] <= 3_001_000
+
+
+def test_a_console_that_does_not_answer(tmp_path, console):
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"})
+    with socket.socket() as s:   # a port nobody listens on, once it is closed
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with pytest.raises(ftp.ConnectFailed) as e:
+        ftp.push(str(out), "127.0.0.1", port)
+    assert isinstance(e.value, ftp.FtpToolError) and isinstance(e.value.__cause__, ConnectionRefusedError)
+    assert str(e.value) == e.value.__cause__.strerror
+    console.fault = lambda cmd, path: "drop"
+    with pytest.raises(ftp.ConnectFailed) as e:
+        console.push(out)
+    assert str(e.value) == "the FTP server closed the connection"
+    console.fault = lambda cmd, path: "refuse"
+    with pytest.raises(ftp.ConnectFailed) as e:
+        console.push(out)
+    assert str(e.value) == "550 refused by the test"
+    # lost on the way: what it was before
+    console.once("STOR", "/app/a.bin.part", "drop")
+    with pytest.raises(ftplib.all_errors) as e:
+        console.push(out)
+    assert not isinstance(e.value, ftp.FtpToolError)

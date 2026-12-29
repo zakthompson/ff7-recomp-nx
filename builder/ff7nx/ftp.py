@@ -4,15 +4,22 @@ tools/nx/ftp.py.
 connect(), Conn.put/get/mv, sync() (new or changed files; with seed_only, files already on the card are kept) and
 push() (out/sd/, then out/sd-seed/ seed-only: push_out, whose rules sdcopy.install_to shares). The command line is
 tools/nx/ftp.py.
+
+A push may break off at any point (Wi-Fi, a console that sleeps, a cancel), and the next one repairs it: a file gets its
+name on the card only once it is whole (Conn.put), and what the card is known to hold never says more than it holds
+(Pushed, open_pushed).
 """
 import calendar
 import ftplib
 import hashlib
+import io
 import json
 import os
 import posixpath
+import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 
 DEFAULT_PORT = 1337
@@ -20,6 +27,10 @@ DEFAULT_PORT = 1337
 
 class FtpToolError(Exception):
     pass
+
+
+class ConnectFailed(FtpToolError):
+    """push() could not connect or log in, so nothing was sent; its text is the reason, its __cause__ the error."""
 
 
 def _mtime_from_fact(s):
@@ -130,17 +141,47 @@ class Conn:
             self.ftp.mkd(rdir)
         self._dirs.add(rdir)
 
-    def put(self, local, remote, mtime=None):
+    def put(self, local, remote, mtime=None, on_bytes=None, replace=True):
+        """Upload a file. It is sent as <remote>.part and renamed once it is whole, so a break never leaves a partial
+        file under the real name (a partial seed file would be kept as the player's). The file it replaces is deleted
+        just before the rename, because the console's file system refuses to rename onto an existing one: a break
+        between the two leaves no file, and the next push sends it. A .part that a break left is overwritten then.
+        replace=False: the card is thought to have no such file, so none is deleted (if it has one after all, the
+        console refuses the rename). on_bytes(n) is called for each block sent."""
+        with open(local, "rb") as f:
+            self._store(f, remote, mtime, on_bytes, replace)
+
+    def _store(self, f, remote, mtime=None, on_bytes=None, replace=True):
         remote = _abs(remote)
         self.ensure_dir(posixpath.dirname(remote))
-        with open(local, "rb") as f:
-            self.ftp.storbinary(f"STOR {remote}", f)
+        part = remote + ".part"
+        self.ftp.storbinary(f"STOR {part}", f, callback=on_bytes and (lambda block: on_bytes(len(block))))
+        if replace:
+            try:
+                self.ftp.delete(remote)
+            except ftplib.error_perm as e:
+                if not str(e).startswith("550"):   # 550: there was none (or it is open: then the rename is refused)
+                    raise
+        self.ftp.rename(part, remote)
         if mtime is not None and self.has_mfmt:
             try:
                 self.ftp.voidcmd(f"MFMT {_fact_from_mtime(mtime)} {remote}")
             except ftplib.error_perm as e:
                 self.has_mfmt = False
                 self.note(f"MFMT failed ({e}): comparing mtimes as for a server without MFMT")
+
+    def read_text(self, remote):
+        """The text of a small remote file, or None if the server refuses it (the code for a missing file varies)."""
+        blocks = []
+        try:
+            self.ftp.retrbinary(f"RETR {_abs(remote)}", blocks.append)
+        except ftplib.error_perm:
+            return None
+        return b"".join(blocks).decode("utf-8", errors="replace")
+
+    def write_text(self, remote, text):
+        """Write a small remote file, as put does."""
+        self._store(io.BytesIO(text.encode("utf-8")), remote)
 
     def get(self, remote, local):
         remote = _abs(remote)
@@ -199,6 +240,7 @@ def _unchanged(conn, remote, size, mtime):
 
 
 PUSHED_NAME = ".pushed.json"
+CARD_ID = "/ff7-recomp-nx/card-id.txt"   # on the card: which card this is, and that nobody else wrote to it since
 
 
 def sha256_file(path):
@@ -210,13 +252,13 @@ def sha256_file(path):
 
 
 class Pushed:
-    """<out>/.pushed.json: {"<host>:<port>": {"<remote path>": "<sha256>"}}, what was last pushed to each console
-    (and to each folder sdcopy.install_to copied to: "folder:<path>").
+    """<out>/.pushed.json: {"card:<id>": {"<remote path>": "<sha256>"}}, what was last pushed to each card, over FTP or
+    into a folder (open_pushed; up to 0.2.2 the key was the way to the card: "<host>:<port>" or "folder:<path>").
     A file is skipped only when the card holds a file of the same size and its sha256 is the one recorded here.
-    An entry is written (atomically) after that file's upload succeeded; a corrupt file counts as empty."""
+    An entry is written (atomically) after that file's upload succeeded, and the one it replaces is dropped before the
+    upload; a corrupt file counts as empty."""
 
     def __init__(self, out, key, log=print):
-        """key: what was pushed to: "<host>:<port>" for a console (push), "folder:<path>" for a folder (sdcopy)."""
         self.path = os.path.join(out, PUSHED_NAME)
         self.key = key
         self._all = {}
@@ -231,9 +273,22 @@ class Pushed:
             pass
         except (OSError, ValueError) as e:
             log(f"push: {PUSHED_NAME} is unreadable ({e}): treated as empty, every file is uploaded")
-        if not isinstance(self._all.get(self.key), dict):
-            self._all[self.key] = {}
-        self.entries = self._all[self.key]
+        self.use(key)
+
+    def knows(self, key):
+        return isinstance(self._all.get(key), dict)
+
+    def use(self, key, entries=None):
+        """From now on the entries are key's: those given, else the ones it has."""
+        self.key = key
+        if entries is not None or not self.knows(key):
+            self._all[key] = entries or {}
+        self.entries = self._all[key]
+
+    def drop(self, key):
+        """Forget key; returns its entries ({} for none)."""
+        entries = self._all.pop(key, None)
+        return entries if isinstance(entries, dict) else {}
 
     def sha(self, path):
         st = os.stat(path)
@@ -247,10 +302,50 @@ class Pushed:
 
     def record(self, rpath, lpath):
         self.entries[rpath] = self.sha(lpath)
+        self.save()
+
+    def forget(self, rpath):
+        """Before rpath is replaced: if the push breaks off after that and before record(), the old entry would say the
+        card has the old file, and a build that has it again would skip it."""
+        if self.entries.pop(rpath, None) is not None:
+            self.save()
+
+    def save(self):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self._all, f, indent=1, sort_keys=True)
         os.replace(tmp, self.path)
+
+
+def open_pushed(conn, out, address_key, log=print):
+    """The Pushed for the card behind conn, known by the id in its CARD_ID file: the same card at a new address, or in
+    the PC's reader after Wi-Fi, is sent nothing again. An id that this out folder does not know was written by another
+    one (or another PC), whose files are now on the card: nothing recorded here holds, and the card gets a new id, so
+    that the other one sees the same. A card without an id keeps the entries recorded under address_key ("<host>:<port>"
+    or "folder:<path>", as up to 0.2.2), moved to a new id.
+    Each write comes before what relies on it, so that a break makes the next push send too much, never too little."""
+    pushed = Pushed(out, address_key, log=log)
+    old = pushed.drop(address_key)
+    ident = (conn.read_text(CARD_ID) or "").strip()
+    has_id = re.fullmatch("[0-9a-f]{32}", ident) is not None
+    if has_id and pushed.knows("card:" + ident):
+        pushed.use("card:" + ident)
+        if old:
+            pushed.save()
+        return pushed
+    if has_id:
+        log("push: this card was last written from another computer or build folder: every file is sent")
+        if old:
+            # on disk too, before the card's id goes: a break between its delete and rename leaves a card without an
+            # id, and that card must not get these entries
+            old = {}
+            pushed.save()
+    ident = uuid.uuid4().hex
+    # first on the card, and only then the entries: a break between the two leaves an id that nobody knows
+    conn.write_text(CARD_ID, ident + "\n")
+    pushed.use("card:" + ident, old)
+    pushed.save()
+    return pushed
 
 
 @dataclass
@@ -263,10 +358,11 @@ class SyncReport:
         return SyncReport(self.uploaded + other.uploaded, self.skipped + other.skipped, self.kept + other.kept)
 
 
-def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None):
+def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, on_bytes=None):
     """Upload the files under localdir that are new or changed. With seed_only, a file already on the card is kept
     (said per file); with force, every file is uploaded. With pushed (a Pushed), a file is skipped only when its size on
     the card is equal and its sha256 is what was last pushed; otherwise (no pushed) size and mtime decide.
+    on_bytes(n) is called for each block sent, and with the size of a file that is skipped or kept.
     Returns a SyncReport."""
     if not os.path.isdir(localdir):
         raise FtpToolError(f"{localdir}: not a folder")
@@ -298,6 +394,8 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None):
                 if on_card:
                     rep.kept += 1
                     print(f"kept {rpath} (seed-only: already on the card)")
+                    if on_bytes:
+                        on_bytes(st.st_size)
                     continue
             if conn.has_mlsd:
                 entry = (listing or {}).get(name)
@@ -310,8 +408,13 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None):
                 same = _unchanged(conn, remote, st.st_size, st.st_mtime)
             if not force and same:
                 rep.skipped += 1
+                if on_bytes:
+                    on_bytes(st.st_size)
                 continue
-            conn.put(lpath, rpath, mtime=st.st_mtime)
+            if pushed is not None:
+                pushed.forget(rpath)
+            # a seed file the card seems not to have: nothing to delete, and never the player's own by mistake
+            conn.put(lpath, rpath, mtime=st.st_mtime, on_bytes=on_bytes, replace=force or not seed_only)
             if pushed is not None:
                 pushed.record(rpath, lpath)
             rep.uploaded += 1
@@ -326,16 +429,33 @@ def mv(conn, src, dst):
     print(f"mv {_abs(src)} -> {_abs(dst)}")
 
 
-def push_out(conn, out, pushed, reseed=False):
+class _Progress:
+    """Calls on_progress(done, total) in bytes, over out/sd/ and out/sd-seed/: (0, total) at once, then per block."""
+
+    def __init__(self, out, on_progress):
+        self.on_progress, self.done = on_progress, 0
+        self.total = sum(os.stat(os.path.join(dirpath, name)).st_size
+                         for folder in ("sd", "sd-seed")
+                         for dirpath, _, filenames in os.walk(os.path.join(out, folder)) for name in filenames)
+        self.add(0)
+
+    def add(self, n):
+        self.done = min(self.done + n, self.total)
+        self.on_progress(self.done, self.total)
+
+
+def push_out(conn, out, pushed, reseed=False, on_progress=None):
     """The push's rules, for any conn (a console's Conn, or sdcopy's folder): out/sd/ to the SD card's root, then
     out/sd-seed/ seed-only (written only where absent on the card; reseed overwrites them); a file is skipped when
-    pushed (a Pushed) says the card has it. Returns the two SyncReports summed."""
+    pushed (a Pushed) says the card has it. on_progress(done, total): bytes, where a skipped or kept file counts as
+    done. Returns the two SyncReports summed."""
     sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")
-    rep = sync(conn, sd, "/", pushed=pushed)
+    on_bytes = _Progress(out, on_progress).add if on_progress else None
+    rep = sync(conn, sd, "/", pushed=pushed, on_bytes=on_bytes)
     if os.path.isdir(seed):
         if reseed:
             print("push: --reseed: the card's seed files are overwritten")
-        rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed, pushed=pushed)
+        rep = rep + sync(conn, seed, "/", seed_only=not reseed, force=reseed, pushed=pushed, on_bytes=on_bytes)
     else:
         print(f"push: no {seed} folder: no seed files pushed")
     return rep
@@ -348,9 +468,21 @@ def check_staged(out):
         raise FtpToolError(f"nothing staged: {sd} is not a folder (run stage first)")
 
 
-def push(out, host, port=DEFAULT_PORT, reseed=False):
-    """out/sd/ and out/sd-seed/ to the console's SD card root over FTP (push_out). Returns the SyncReport."""
+def _reason(e):
+    """What the player is told of an error of the connection (as ff7nx_build tells one that comes later)."""
+    if isinstance(e, EOFError):
+        return "the FTP server closed the connection"
+    return str(getattr(e, "strerror", None) or e)
+
+
+def push(out, host, port=DEFAULT_PORT, reseed=False, on_progress=None):
+    """out/sd/ and out/sd-seed/ to the console's SD card root over FTP (push_out). Returns the SyncReport.
+    ConnectFailed when the console can't be reached or refuses the login; a later failure keeps its own type."""
     check_staged(out)
-    pushed = Pushed(out, f"{host}:{port}", log=print)
-    with connect(host, port) as conn:
-        return push_out(conn, out, pushed, reseed=reseed)
+    try:
+        conn = connect(host, port)
+    except ftplib.all_errors as e:
+        raise ConnectFailed(_reason(e)) from e
+    with conn:
+        pushed = open_pushed(conn, out, f"{host}:{port}", log=print)
+        return push_out(conn, out, pushed, reseed=reseed, on_progress=on_progress)
