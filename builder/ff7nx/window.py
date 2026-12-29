@@ -85,13 +85,14 @@ class MainWindow(QWidget):
         self._prep = None       # while Build gets ready: its token
         self._run = self._runner = None     # the last run
         self._question = None   # the open one
-        self._dialog = None     # the open folder dialog; True while it is about to open
+        self._dialog = None     # the open folder dialog; a token while it is about to open
+        self._searching = False   # Steam is being looked through
         self._release = None
         self._stopping = self._closing = self._leaving = False
         self._size = None       # the size the window gave itself last
         self._post = jobs.Post()
-        self._game_checks = jobs.Checks(self._post, self._game_told)
-        self._target_checks = jobs.Checks(self._post, self._target_told)
+        self._game_checks = jobs.Checks(self._post, self._game_told, jobs.DRIVE_SILENT)
+        self._target_checks = jobs.Checks(self._post, self._target_told, jobs.CARD_SILENT)
         self._ticks = QTimer(self, interval=TICK, timeout=self._tick)
         self._looks = QTimer(self, interval=LOOK_AGAIN, timeout=self._look_for_card)
         self._ending = QTimer(self, interval=50, timeout=self._wait_for_end)
@@ -122,9 +123,9 @@ class MainWindow(QWidget):
         f, t = self.form, self.target
         f.game.textChanged.connect(self._game_changed)
         for field, radio in ((t.sd, t.to_sd), (t.ftp, t.to_ftp)):
-            field.textChanged.connect(self._target_changed)
+            field.textChanged.connect(lambda: self._target_changed(anew=True))
             field.textEdited.connect(lambda _, radio=radio: radio.setChecked(True))   # who types there means it
-        t.to_sd.toggled.connect(self._target_changed)
+        t.to_sd.toggled.connect(lambda: self._target_changed(anew=False))
         for radio in f.consoles.values():
             radio.toggled.connect(self._console_changed)
         f.game_browse.clicked.connect(self._browse_game)
@@ -147,19 +148,25 @@ class MainWindow(QWidget):
             languages=tuple(key for key, tick in f.languages.items() if tick.isChecked()))
 
     def _fill(self, saved):
-        """Last time's answers, then the look into Steam."""
-        saved, was = saved or {}, ""   # was: the game's field as it is left here; "" also when the player was faster
-        if self.answers() == form.Answers():   # else the player was faster
-            a = form.first_answers(saved, [])
-            if a.console:
-                self.form.consoles[a.console].setChecked(True)
-            self.target.sd.setText(a.sd)
-            self.target.ftp.setText(a.ftp)
-            (self.target.to_sd if a.target == "sd" else self.target.to_ftp).setChecked(True)
-            for key in a.languages:
-                self.form.languages[key].setChecked(True)
+        """Last time's answers, then the look into Steam. The player may have been faster: what is touched stays."""
+        saved, now = saved or {}, self.answers()
+        a, was = form.first_answers(saved, []), ""   # was: the game's field as it is left here; "" also when touched
+        if a.console and not now.console:
+            self.form.consoles[a.console].setChecked(True)
+        if a.target == "ftp" and not now.sd:   # who has typed a card's folder means the card
+            self.target.to_ftp.setChecked(True)
+        for field, text in ((self.target.sd, a.sd), (self.target.ftp, a.ftp)):
+            if not field.text():
+                field.setText(text)
+        for key in a.languages:
+            self.form.languages[key].setChecked(True)
+        if not now.ff7:
             self.form.game.setText(a.ff7)
             was = self.form.game.text()
+        self._search_steam(saved, was)
+
+    def _search_steam(self, saved, was):
+        self._searching = True
 
         def look():
             copies = self._find_copies()
@@ -168,7 +175,7 @@ class MainWindow(QWidget):
         jobs.off_thread(self._post, look, lambda found: self._steam_searched(was, *(found or ([], was))))
 
     def _steam_searched(self, was, copies, path):
-        self._copies = copies
+        self._searching, self._copies = False, copies
         log.info("Steam has %s", [(c.path, c.reason or "usable") for c in copies] or "no copy")
         if self.form.game.text() == was != path:   # else the player has chosen one meanwhile
             self.form.game.setText(path)
@@ -180,27 +187,38 @@ class MainWindow(QWidget):
         known = self._copies is not None or self.form.game.text().strip()
         self.form.game_note.say(CHECKING if known else LOOKING)
         if known:
-            self._check_game(TYPING)
+            self._check_game(TYPING, anew=True)
         else:   # nothing to say before Steam's copies are known
             self._game_checks.drop()
         self._refresh()
 
-    def _check_game(self, wait=0):
+    def _check_game(self, wait=0, anew=False):
+        """What was said of the game stands until the answer is there. anew: the player's question (jobs.Checks)."""
         path, copies = self.form.game.text(), self._copies or []
-        self._game_checks.ask(lambda: form.check_game(path, copies), wait)
+        self._game_checks.ask(path, lambda: form.check_game(path, copies), wait, anew)
+
+    def _come_back_to_game(self):
+        """The player may have put right what was wrong with the game, here or in Steam. A usable one isn't read again
+        each time: that is the whole exe."""
+        if self._game is None or self._game.ok:
+            return
+        if self.form.game.text().strip() or any(c.install for c in self._copies or []):
+            self._check_game()
+        elif not self._searching:
+            self._search_steam({}, self.form.game.text())
 
     def _game_told(self, field):
         self._game = field
         self.form.game_note.say(field.text)
         self._refresh()
 
-    def _target_changed(self):
+    def _target_changed(self, anew):
         self._target = None
         self.target.note.say(CHECKING if self.target.to_sd.isChecked() else "")
-        self._check_target(TYPING if self.target.sd.hasFocus() else 0)
+        self._check_target(TYPING if self.target.sd.hasFocus() else 0, anew)
         self._refresh()
 
-    def _check_target(self, wait=0):
+    def _check_target(self, wait=0, anew=False):
         """What was said of the target stands until the answer is there."""
         a = self.answers()
         if a.target == "ftp":   # its form only: said while typing
@@ -208,7 +226,7 @@ class MainWindow(QWidget):
             self._target_told(form.check_target(a, ""))
         else:
             out, _ = settings.folders(self._dd, a.console or consoles.DEFAULT)
-            self._target_checks.ask(lambda: form.check_target(a, out), wait)
+            self._target_checks.ask(a.sd, lambda: form.check_target(a, out), wait, anew)
 
     def _target_told(self, field):
         self._target = field
@@ -233,7 +251,7 @@ class MainWindow(QWidget):
         self.form.build.setEnabled(idle and form.ready(self.answers(), self._game or no, self._target or no))
         self.end.retry.setEnabled(idle and (self._target or no).ok)
         self.end.back.setEnabled(idle)
-        QTimer.singleShot(0, self, self._fit)   # the notes may have grown
+        self._post.later(0, self._fit)   # the notes may have grown
 
     # ---- choosing a folder ----
     def _browse_game(self):
@@ -247,16 +265,15 @@ class MainWindow(QWidget):
     def _browse(self, title, field, places, anywhere=""):
         if self._dialog:
             return
-        self._dialog = True
-        typed, opened = field.text(), []
+        typed, about_to = field.text(), object()
+        self._dialog = about_to
 
         def show(folder):   # once, by whichever comes first: the answer or the end of the patience
-            if not opened and self._post.is_open:
-                opened.append(True)
+            if self._dialog is about_to:
                 self._choose(title, field, folder or anywhere)
 
         jobs.off_thread(self._post, lambda: jobs.first_folder(typed, places()), show)
-        QTimer.singleShot(DIALOG_WAIT, self, lambda: show(""))
+        self._post.later(DIALOG_WAIT, lambda: show(""))
 
     def _choose(self, title, field, start):
         dialog = self._dialog = QFileDialog(self, title)
@@ -270,7 +287,10 @@ class MainWindow(QWidget):
         def chosen(path):
             if field is self.target.sd:
                 self.target.to_sd.setChecked(True)
+            was = field.text()
             field.setText(QDir.toNativeSeparators(path))
+            if field.text() == was:   # it says nothing then, but the folder may be another one than before
+                field.textChanged.emit(was)
 
         def finished(_):
             self._dialog = None
@@ -292,16 +312,23 @@ class MainWindow(QWidget):
     def _prepare(self, a, send_only):
         if self._prep:
             return
+        if not isinstance(self._dialog, QFileDialog):
+            self._dialog = None   # one that is about to open would open over the build
         prep = self._prep = object()
         self._say_busy("" if send_only else SPACE)
+        silent = jobs.CARD_SILENT if send_only and a.target == "sd" else jobs.DRIVE_SILENT
         jobs.off_thread(self._post, lambda: jobs.get_ready(self._dd, a, send_only),
-                        lambda got: self._ready(prep, a, send_only, *(got or (NOT_FORESEEN, "", []))))
+                        lambda got: self._ready(prep, a, send_only, *(got or (NOT_FORESEEN, "", []))),
+                        lambda: self._ready(prep, a, send_only, silent, "", []))
 
     def _ready(self, prep, a, send_only, trouble, short, argv):
         if prep is not self._prep:
             return
+        self._prep = object()   # what comes after the end of the patience is dropped
         if trouble:
             self._idle()
+            self._check_target()   # their notes say which drive it is
+            self._check_game()
             self._ask(NO_FOLDER_TITLE, trouble, None, "OK")
         elif short:
             self._say_busy("")
@@ -318,11 +345,13 @@ class MainWindow(QWidget):
         prep = self._prep
         self._say_busy(CONNECTING)
         address = settings.clean_address(a.ftp)
-        jobs.off_thread(self._post, lambda: jobs.answers(address), lambda there: self._connected(prep, a, argv, there))
+        jobs.off_thread(self._post, lambda: jobs.answers(address), lambda there: self._connected(prep, a, argv, there),
+                        lambda: self._connected(prep, a, argv, False))
 
     def _connected(self, prep, a, argv, there):
         if prep is not self._prep:
             return
+        self._prep = object()
         if there:
             self._start(a, False, argv)
             return
@@ -354,7 +383,7 @@ class MainWindow(QWidget):
         page.cancel.setText(pages.CANCEL)
         page.cancel.setEnabled(True)
         self._show(page)
-        page.show_details.setFocus()   # not Cancel: a Return held down on Build would press it
+        page.setFocus()   # no button has it: not Cancel, which a second Return would press, and no ring on another
         self.form.busy.say("")
         self._runner = self._make_runner(argv, lambda event: self._post(self._event, run, event), run.lines.append,
                                          lambda end: self._post(self._ended, run, end))
@@ -367,8 +396,11 @@ class MainWindow(QWidget):
 
     def _event(self, run, event):
         if run is self._run:
+            sent = run.bar.step == "send"
             run.bar.feed(event)
             self.building.show_bar(run.bar)
+            if not sent and run.bar.step == "send" and self._question and self._question.text() == CLOSE_TITLE:
+                self._ask_to_close()   # anew: it costs more now, and a system's own question can't change its text
 
     def _tick(self):
         """The log's lines in one go: thousands a second would keep the window from anything else."""
@@ -402,6 +434,7 @@ class MainWindow(QWidget):
 
     def _back(self):
         self._move_target(self.form)
+        self._check_game()   # a build may have ended because of it
         self._show(self.form)
         self.form.build.setFocus()
 
@@ -445,7 +478,10 @@ class MainWindow(QWidget):
         if self._stopping:
             self._stop_and_close()
         else:
-            self._ask(CLOSE_TITLE, PARTLY if self._run.bar.step == "send" else KEPT, "Yes", "No", self._stop_and_close)
+            self._ask_to_close()
+
+    def _ask_to_close(self):
+        self._ask(CLOSE_TITLE, PARTLY if self._run.bar.step == "send" else KEPT, "Yes", "No", self._stop_and_close)
 
     def _stop_and_close(self):
         self._closing = True
@@ -536,8 +572,11 @@ class MainWindow(QWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and self.target.isVisible():
-            self._check_target()   # the card may have been put in or taken out
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            if self.target.isVisible():
+                self._check_target()   # the card may have been put in or taken out
+            if self.form.isVisible():
+                self._come_back_to_game()
         elif event.type() == QEvent.Type.FontChange:
             self.form.align()
             self._set_minimum()

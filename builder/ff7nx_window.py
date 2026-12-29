@@ -23,6 +23,7 @@ from ff7nx.version import BUILDER_VERSION  # noqa: E402
 
 NO_QT = "The builder's window can't open: PySide6 (Qt) is missing ({why})."
 ALREADY_OPEN = "The builder is already open."
+LOCK_SECONDS = 5   # a lock file without an owner that is older was left by a crash
 SELF_TEST_SECONDS = 20
 log = logging.getLogger("ff7nx.window")
 
@@ -50,9 +51,15 @@ def _catch(window):
     """An exception in a slot goes to window.log, and doesn't leave the window waiting for what will never come."""
     from PySide6.QtCore import QTimer
 
+    def recover(message):
+        try:   # PySide tells nobody of an error in a singleShot call. This one's must not come back here for ever
+            window.recover(message)
+        except Exception:
+            log.critical("the window could not recover", exc_info=True)
+
     def unforeseen(kind, error, trace):
         log.critical("not foreseen", exc_info=(kind, error, trace))
-        QTimer.singleShot(0, window, lambda: window.recover(f"{kind.__name__}: {error}"))
+        QTimer.singleShot(0, window, lambda: recover(f"{kind.__name__}: {error}"))
 
     sys.excepthook = unforeseen
     threading.excepthook = lambda a: log.critical("not foreseen", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
@@ -70,8 +77,32 @@ def _check_update():
     return updates.check(BUILDER_VERSION, log=log.info)
 
 
+def _lock(path):
+    """The QLockFile of the only window, or None when there is one already. A folder that takes no file has no lock, and
+    the window opens all the same."""
+    from PySide6.QtCore import QLockFile
+
+    lock = QLockFile(path)
+    lock.setStaleLockTime(0)   # it is held as long as the window is open; one that a dead program left doesn't count
+
+    def held():
+        return not lock.tryLock(0) and lock.error() == QLockFile.LockError.LockFailedError
+
+    if not held():
+        return lock
+    if not lock.getLockInfo()[0]:   # no process id: a crash between making the file and writing it. Qt keeps such a one
+        try:
+            if abs(time.time() - os.path.getmtime(path)) > LOCK_SECONDS:
+                os.remove(path)   # Windows refuses while a program holds it
+        except OSError:
+            pass
+        if not held():
+            return lock
+    return None
+
+
 def _open():
-    from PySide6.QtCore import QLockFile, Qt
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from ff7nx import window
@@ -82,9 +113,8 @@ def _open():
         os.makedirs(dd, exist_ok=True)
     except OSError:
         pass   # Build says so
-    lock = QLockFile(os.path.join(dd, "window.lock"))
-    lock.setStaleLockTime(0)   # it is held as long as the window is open; one that a dead program left doesn't count
-    if not lock.tryLock(0) and lock.error() == QLockFile.LockError.LockFailedError:
+    lock = _lock(os.path.join(dd, "window.lock"))
+    if not lock:
         QMessageBox(QMessageBox.Icon.Information, window.TITLE, ALREADY_OPEN).exec()
         return 1
     handler = _start_log(dd)

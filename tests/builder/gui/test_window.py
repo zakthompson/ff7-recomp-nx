@@ -1,4 +1,5 @@
 """builder/ff7nx/window.py and ff7nx_window.py: the page, a run and its end, driven as a player would."""
+import dataclasses
 import json
 import logging
 import os
@@ -79,6 +80,28 @@ def test_a_game_chosen_before_anything_is_known_stays(opened, place):
     assert w.game.text() == own
 
 
+@pytest.mark.parametrize("touched", ["game", "switch2", "sd", "toFtp", "de"])
+def test_last_times_answers_fill_what_the_player_has_not_touched(opened, place, monkeypatch, touched):
+    """A click before last.json is read: the other answers come all the same, and so into the next last.json."""
+    place.filled(ftp="192.0.2.20:5000", languages="en,fr", target="sd" if touched == "toFtp" else "ftp")
+    go, real = threading.Event(), settings.load
+    monkeypatch.setattr(settings, "load", lambda dd: go.wait(20) and real(dd))
+    w = opened()
+    a = form.Answers(ff7=place.game, console="switch1", target="ftp", sd=place.card, ftp="192.0.2.20:5000",
+                     languages=("en", "fr"))
+    if touched in ("game", "sd"):
+        w.activate()
+        QTest.keyClicks(getattr(w, touched), "x")
+        a = dataclasses.replace(a, **({"ff7": "x"} if touched == "game" else {"sd": "x", "target": "sd"}))
+    else:
+        getattr(w, touched).click()
+        a = dataclasses.replace(a, console="switch2" if touched == "switch2" else "switch1",
+                                languages=("en", "fr", "de") if touched == "de" else ("en", "fr"))
+    go.set()
+    w.until(lambda: w.win._copies is not None)
+    assert w.win.answers() == a
+
+
 def test_build_turns_on_when_all_is_valid(opened, place):
     w = opened()
     w.until(lambda: w.says("gameNote") == form.FOUND)
@@ -102,6 +125,52 @@ def test_a_game_that_is_none(win, place):
     win.game.setText(place.card)
     assert not win.build.isEnabled() and win.says("gameNote") == "Checking…"
     win.until(lambda: win.says("gameNote").startswith("No ff7_en game file was found"))
+    assert not win.build.isEnabled()
+
+
+def test_a_game_put_right_is_seen_on_coming_back(win, place):
+    cfg = os.path.join(place.game, "ff7", "workingdir", "ff7input.cfg")
+    os.rename(cfg, cfg + "-gone")
+    win.game.setText(place.game + os.sep)
+    win.until(lambda: "ff7input.cfg" in win.says("gameNote"))
+    assert not win.build.isEnabled()
+    os.rename(cfg + "-gone", cfg)
+    win.activate()
+    win.ready()
+    assert win.says("gameNote") == form.FOUND
+
+
+def test_a_usable_game_is_not_read_again_on_coming_back(win, monkeypatch):
+    """The whole exe is read each time."""
+    seen = []
+    monkeypatch.setattr(form, "check_game", lambda path, copies: seen.append(path) or form.Field(True))
+    win.activate()
+    win.settle()
+    assert seen == []
+
+
+def test_steam_has_repaired_the_game(opened, place):
+    """An empty field, since Steam's copy could not be used: what it says is to repair that one and come back."""
+    copies = [steam.Copy(place.game, None, "the reason")]
+    w = opened(find=lambda: list(copies))
+    w.until(lambda: w.says("gameNote") == "the reason")
+    copies[:] = [place.copy()]
+    w.activate()
+    w.until(lambda: w.says("gameNote") == form.FOUND)
+    assert w.game.text() == place.game
+    w.game.clear()   # the player's own wish, while Steam has a usable one
+    w.until(lambda: w.says("gameNote").startswith("Choose the folder"))
+    w.activate()
+    w.settle()
+    assert w.game.text() == ""
+
+
+def test_back_checks_the_game_again(win, place):
+    win.begin()
+    os.rename(place.game, place.game + "-moved")
+    win.finish("game", "The game is gone.")
+    win.back.click()
+    win.until(lambda: win.says("gameNote") != form.FOUND)
     assert not win.build.isEnabled()
 
 
@@ -165,6 +234,116 @@ def test_slow_check_of_an_old_path_is_dropped(win, place, monkeypatch):
     win.ready()
     assert seen == ["old", place.game]   # and the newest only
     assert said == [form.FOUND]
+
+
+DEAD_DRIVE = "This drive doesn't answer. Choose another folder, or connect it again."
+DEAD_CARD = "The SD card doesn't answer. Take it out and put it back in, or choose another one."
+
+
+@pytest.fixture
+def hangs(win, monkeypatch):
+    """hangs(name) -> (the paths form's check was asked for, an event): a check of the path "dead" waits for it."""
+    monkeypatch.setattr(jobs, "GIVE_UP", 300)
+    events_ = []
+
+    def hang(name):
+        go, seen, real = threading.Event(), [], getattr(form, name)
+        events_.append(go)
+
+        def check(a, more):
+            path = a if name == "check_game" else a.sd
+            seen.append(path)
+            if path == "dead":
+                go.wait(20)
+                return form.Field(True, "the late answer")
+            return real(a, more)
+
+        monkeypatch.setattr(form, name, check)
+        return seen, go
+
+    yield hang
+    for go in events_:
+        go.set()
+
+
+def test_a_drive_that_never_answers(win, place, hangs):
+    seen, go = hangs("check_game")
+    win.game.setText("dead")
+    win.until(lambda: win.says("gameNote") == DEAD_DRIVE)
+    assert not win.build.isEnabled()
+    win.game.setText(place.game)   # while the first check hangs still
+    win.ready()
+    go.set()
+    win.settle()
+    assert win.says("gameNote") == form.FOUND and win.build.isEnabled() and seen == ["dead", place.game]
+
+
+def test_a_path_typed_while_a_check_hangs(win, place, hangs):
+    seen, go = hangs("check_game")
+    win.game.setText("dead")
+    win.until(lambda: seen)
+    said = []
+    real = win.gameNote.say
+    win.gameNote.say = lambda text: (said.append(text), real(text))
+    win.game.setText(place.game)
+    win.ready()
+    assert seen == ["dead", place.game] and set(said) == {"Checking…", form.FOUND}
+
+
+def test_a_dead_card_is_not_asked_again_by_itself(win, place, hangs):
+    seen, go = hangs("check_target")
+    win.win._looks.setInterval(20)
+    win.sd.setText("dead")
+    win.until(lambda: win.says("targetNote") == DEAD_CARD)
+    win.activate()
+    win.switch2.click()
+    win.settle(0.4)
+    assert seen == ["dead"] and win.says("targetNote") == DEAD_CARD and not win.build.isEnabled()
+    win.sd.setText(place.card)
+    win.ready()
+    win.sd.setText("dead")   # the player asks
+    win.until(lambda: seen.count("dead") == 2)
+    win.until(lambda: win.says("targetNote") == DEAD_CARD)
+    go.set()   # the card is back: it is asked again by itself
+    win.until(lambda: win.says("targetNote") == "the late answer")
+    assert seen.count("dead") == 3 and win.build.isEnabled()
+
+
+@pytest.mark.parametrize("send_only", [False, True])
+def test_getting_ready_never_ends(win, monkeypatch, send_only):
+    go, real = threading.Event(), jobs.get_ready
+    win.begin().step("send")
+    win.finish("card_gone")
+    if not send_only:
+        win.back.click()
+    pressed = win.retry if send_only else win.build
+    win.until(pressed.isEnabled)
+    monkeypatch.setattr(jobs, "GIVE_UP", 300)
+    monkeypatch.setattr(jobs, "get_ready", lambda *a: go.wait(20) and real(*a))
+    asked = []
+    monkeypatch.setattr(form, "check_game", lambda *a: asked.append("game") or form.Field(True))
+    monkeypatch.setattr(form, "check_target", lambda *a: asked.append("sd") or form.Field(True))
+    pressed.click()
+    win.until(lambda: win.question)
+    assert win.question.text() == "The build can't start"
+    assert win.question.informativeText() == (DEAD_CARD if send_only else DEAD_DRIVE)
+    win.answer("OK")
+    win.until(pressed.isEnabled)
+    win.until(lambda: "sd" in asked and (send_only or "game" in asked))   # the notes say which one is dead
+    go.set()   # late: it starts nothing
+    win.settle()
+    assert len(win.runners) == 1 and win.says("busy") == ""
+
+
+def test_a_question_has_no_end_of_patience(win, monkeypatch):
+    monkeypatch.setattr(jobs, "GIVE_UP", 300)
+    monkeypatch.setattr(form, "check_space", lambda *a: "too little")
+    win.build.click()
+    win.until(lambda: win.question)
+    win.settle(0.4)
+    assert win.question.text() == "There may not be enough space"
+    win.answer("Build anyway")
+    assert len(win.runners) == 1
 
 
 def test_quick_typing_is_checked_once(win, monkeypatch):
@@ -324,6 +503,42 @@ def test_browse_starts_in_steams_library(win, place):
     assert win.game.text() == ""
 
 
+def test_the_same_folder_chosen_again_is_checked(win, place):
+    cfg = os.path.join(place.game, "ff7", "workingdir", "ff7input.cfg")
+    os.rename(cfg, cfg + "-gone")
+    win.gameBrowse.click()
+    dialog(win).fileSelected.emit(place.game)
+    dialog(win).reject()
+    win.until(lambda: "ff7input.cfg" in win.says("gameNote"))
+    os.rename(cfg + "-gone", cfg)
+    win.gameBrowse.click()
+    dialog(win).fileSelected.emit(place.game)
+    dialog(win).reject()
+    win.until(lambda: win.says("gameNote") == form.FOUND)
+    shutil.rmtree(place.card)
+    win.sdBrowse.click()
+    dialog(win).fileSelected.emit(place.card)
+    dialog(win).reject()
+    win.until(lambda: win.says("targetNote") == GONE)
+
+
+def test_no_folder_dialog_over_a_build(win, monkeypatch):
+    """Browse, then Build before the dialog is there."""
+    go = threading.Event()
+    monkeypatch.setattr(window, "DIALOG_WAIT", 50)
+    monkeypatch.setattr(jobs, "first_folder", lambda *a: go.wait(20) and "")
+    win.gameBrowse.click()
+    win.begin()
+    win.settle(0.15)
+    go.set()
+    win.settle()
+    assert not win.win.findChildren(QFileDialog)
+    win.finish("ok", code=0)
+    win.back.click()
+    win.gameBrowse.click()   # it works again
+    dialog(win).reject()
+
+
 def test_browse_on_a_drive_that_hangs(win, monkeypatch):
     go = threading.Event()
     monkeypatch.setattr(window, "DIALOG_WAIT", 50)
@@ -425,6 +640,21 @@ def test_try_again_when_the_card_is_back(win, place, monkeypatch):
     win.until(win.retry.isEnabled)
 
 
+def test_a_runner_that_ends_as_it_starts(win):
+    """The system gives it no thread: its end comes from within start(), on the window's own thread."""
+    make = win.win._make_runner
+
+    def refused(argv, *calls):
+        r = make(argv, *calls)
+        r.start = lambda: r.on_end({"event": "end", "code": None, "kind": "blocked", "message": "no thread"})
+        return r
+
+    win.win._make_runner = refused
+    win.build.click()
+    win.until(lambda: win.page == "end")
+    assert "no thread" in win.says("endText")
+
+
 def test_open_the_logs_folder(win, place):
     win.begin()
     win.finish("unknown")
@@ -523,6 +753,24 @@ def test_console_does_not_answer(opened, place, monkeypatch, platform):
     assert len(w.runners) == 1
 
 
+def test_a_console_that_answers_too_late(opened, place, monkeypatch):
+    """A name that is looked up for minutes: connect()'s timeout doesn't cover it."""
+    go = threading.Event()
+    place.filled(target="ftp")
+    w = opened()
+    w.ready()
+    monkeypatch.setattr(jobs, "GIVE_UP", 300)
+    monkeypatch.setattr(jobs, "answers", lambda address: go.wait(20))
+    w.build.click()
+    w.until(lambda: w.question)
+    assert w.question.text() == "The console doesn't answer"
+    go.set()
+    w.settle()
+    assert w.question and not w.runners
+    w.answer("Build anyway")
+    assert len(w.runners) == 1
+
+
 def test_console_answers(opened, place, monkeypatch):
     closed = []
 
@@ -613,6 +861,24 @@ def test_close_during_a_build_asks(win):
     win.settle(0.1)
     assert win.win.isVisible()
     assert not win.win.close() and not win.question   # it is closing already
+    r.end("stopped")
+    win.until(lambda: not win.win.isVisible())
+
+
+def test_the_close_question_follows_the_build(win):
+    """Opened while building, answered while the files are being sent."""
+    r = win.begin()
+    win.win.close()
+    assert "is kept" in win.question.informativeText()
+    r.step("send", 1)
+    win.until(lambda: "incomplete" in win.question.informativeText())
+    assert win.question.text() == "Stop the build and close?"
+    box = win.question
+    r.step("send", 2)
+    win.settle()
+    assert win.question is box   # asked anew once, not with each event
+    win.answer("Yes")
+    assert r.stops == 1
     r.end("stopped")
     win.until(lambda: not win.win.isVisible())
 
@@ -717,6 +983,28 @@ def test_an_error_nobody_foresaw(win, monkeypatch):
     win.ready()
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+def test_an_error_in_a_delayed_call(win, monkeypatch, recovers):
+    """PySide tells no hook of an exception in a QTimer.singleShot call, and loses the queued call after it."""
+    def broken(*a):
+        raise RuntimeError("odd")
+
+    ff7nx_window._catch(win.win)
+    logged, came, recovered = [], [], []
+    monkeypatch.setattr(ff7nx_window.log, "critical", lambda *a, **kw: logged.append(sys.exc_info()[1]))
+    monkeypatch.setattr(win.win, "recover", recovered.append if recovers else broken)
+    win.settle()
+    monkeypatch.setattr(win.win, "_fit", broken)
+    win.win._refresh()
+    win.win._post(came.append, 1)
+    win.until(lambda: came and logged and (recovered or len(logged) > 1))
+    win.win._post(came.append, 2)
+    win.until(lambda: came == [1, 2])
+    win.settle()
+    assert [str(e) for e in logged] == ["odd"] * (1 if recovers else 2)   # recover() isn't tried for its own error
+    assert recovered == (["RuntimeError: odd"] if recovers else [])
+
+
 # ---- keyboard, sizes, screen readers -------------------------------------------------------------------------------
 def focus_order(w):
     w.activate()
@@ -732,7 +1020,12 @@ def test_tab_order(win):
     assert focus_order(win) == ["game", "gameBrowse", "switch1", "toSd", "sd", "sdBrowse", "ftp", "fr", "de", "es",
                                 "build", "projectPage", "licences"]   # the arrow keys move between radio buttons
     win.begin()
-    assert QApplication.focusWidget() is win.showDetails
+    assert QApplication.focusWidget() is win.win.building   # it shows no ring; and never Cancel, which Return presses
+    seen = []
+    for _ in range(2):
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+        seen.append(QApplication.focusWidget().objectName())
+    assert seen == ["showDetails", "cancel"]
 
 
 def test_return_presses_build(win):
@@ -760,8 +1053,8 @@ def test_return_on_the_end_page(win):
     QTest.keyClick(win.ftp, Qt.Key.Key_Return)
     win.until(lambda: len(win.runners) == 2)
     win.settle()
-    QTest.keyClick(win.showDetails, Qt.Key.Key_Return)   # Return held down must not stop the run
-    assert win.runner.stops == 0
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Return)   # a second Return must not stop the run
+    assert win.runner.stops == 0 and not win.details.isVisible()
     win.finish("ok")
     assert win.back.isDefault() and QApplication.focusWidget() is win.back
 
@@ -873,6 +1166,23 @@ def test_second_window(program, monkeypatch):
         lock.unlock()
     assert said == ["The builder is already open."]
     assert not os.path.exists(os.path.join(program, "window.log"))   # the first one's is left alone
+
+
+@pytest.mark.parametrize("left", [b"", b"no lock"])
+def test_a_broken_lock_file(program, app, monkeypatch, left):
+    """A crash between making window.lock and writing it: nobody holds it, and it would block every later start."""
+    said = []
+    monkeypatch.setattr("PySide6.QtWidgets.QMessageBox.exec", lambda self: said.append(self.text()))
+    monkeypatch.setattr(QApplication, "exec", staticmethod(lambda: 0))
+    os.makedirs(program)
+    lock = os.path.join(program, "window.lock")
+    with open(lock, "wb") as f:
+        f.write(left)
+    assert ff7nx_window.main([]) == 1 and said   # just made: its owner may be about to write it
+    old = time.time() - 60
+    os.utime(lock, (old, old))
+    assert ff7nx_window.main([]) == 0 and len(said) == 1
+    assert not os.path.exists(lock)
 
 
 def test_self_test(tmp_path, monkeypatch):

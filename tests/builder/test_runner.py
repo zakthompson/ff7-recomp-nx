@@ -277,6 +277,24 @@ def test_a_program_that_cannot_be_started(builds, tmp_path):
     assert end["kind"] == "blocked" and "null" in end["message"]
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_system_that_gives_no_thread(builds, monkeypatch, stopped):
+    """An ending like that of a program that can't be started, told by start() itself."""
+    b = builds("echo", "x")
+
+    def refuse(self):
+        if stopped:
+            b.runner.stop()
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refuse)
+    b.runner.start()
+    assert not b.runner.running and b.runner.wait(0)
+    assert b.got == [("end", STOPPED if stopped else {"event": "end", "code": None, "kind": "blocked",
+                                                      "message": "can't start new thread"})]
+    assert b.at_end == (False, [])
+
+
 # a window: it starts the build and does nothing more
 WINDOW = f"""import sys, time
 sys.path.insert(0, {os.path.join(ROOT, 'builder')!r})

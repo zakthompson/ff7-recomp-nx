@@ -2,7 +2,7 @@
 
 The child's stdout and stderr are one stream: its event lines (events.py) go to on_event, all others, without the
 newline, to on_line. on_end gets the end event, exactly once, after the process has ended and the last line is read: the
-builder's own, or one made here when it ended without one. All three are called from one thread, the reader's.
+builder's own, or one made here when it ended without one. All three are called from one thread, the reader's (but see start()).
 
 No part of a build may stay behind, whichever way it ends:
 - stop() asks as Ctrl-C does (POSIX: SIGINT to the build's process group; Windows, where there is no such signal without
@@ -185,12 +185,16 @@ class Runner:
         return self._running
 
     def start(self) -> None:
-        """Returns at once. A program that can't be started is an ending like any other: on_end says why."""
+        """Returns at once. A program that can't be started is an ending like any other: on_end says why (before this
+        returns, and from this thread, when there is no thread for the build)."""
         with self._lock:
             if self._started:
                 raise RuntimeError("a Runner runs one build")
             self._started = self._running = True
-        threading.Thread(target=self._run, name="builder", daemon=True).start()
+        try:
+            threading.Thread(target=self._run, name="builder", daemon=True).start()
+        except RuntimeError as e:   # the system gives no more threads
+            self._over(self._ending(None, "blocked", str(e)))
 
     def stop(self) -> None:
         """Stops the build. Returns at once, on_end follows; does nothing when there is no build to stop."""
@@ -228,6 +232,9 @@ class Runner:
         except Exception as e:   # not foreseen
             self._kill()
             end = self._ending(None, "unknown", str(e) or type(e).__name__)
+        self._over(end)
+
+    def _over(self, end):
         with self._lock:
             self._running = False
         self._call(self.on_end, end)

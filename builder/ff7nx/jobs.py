@@ -1,10 +1,11 @@
 """What the window (window.py) does off its own thread, and how the answers come back: whatever reads a disk or the
-network, since a pulled card, a sleeping drive or a console that is off can hold a call for seconds. The threads are
-daemons that nobody waits for, so that a call that never returns doesn't hold the window's end either.
+network, since a pulled card, a sleeping drive or a console that is off can hold a call for seconds, or for good. The
+threads are daemons that nobody waits for: a call that never returns is given up, and doesn't hold the window's end.
 """
 import dataclasses
 import logging
 import os
+import sys
 import threading
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -12,7 +13,10 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from . import check, form, ftp, settings, steam
 
 CONNECT_SECONDS = 5
+GIVE_UP = 15_000   # ms that an answer may take: a sleeping drive needs some ten seconds
 NO_CHECK = "This folder can't be checked. Choose another one."
+DRIVE_SILENT = "This drive doesn't answer. Choose another folder, or connect it again."
+CARD_SILENT = "The SD card doesn't answer. Take it out and put it back in, or choose another one."
 NO_FOLDER = "The builder can't make its folder {path} ({why}). Make sure that the disk isn't full or write-protected."
 
 log = logging.getLogger("ff7nx.window")
@@ -26,6 +30,7 @@ class Post(QObject):
         super().__init__()
         self._open, self._lock = True, threading.Lock()
         self._calls.connect(self._call, Qt.ConnectionType.QueuedConnection)
+        self._timers = QObject(self)   # singleShot's context. Not self: PySide never makes the call for a callable one
 
     def __call__(self, what, *args):
         with self._lock:   # so that no thread is in Qt once close() is back
@@ -36,6 +41,18 @@ class Post(QObject):
         if self._open:
             call[0](*call[1])
 
+    def later(self, ms, what):
+        """what() in ms, from the window's thread. An error in a QTimer.singleShot call reaches no hook, and PySide
+        loses the queued call that comes after it: so it is caught here and handed to the hook."""
+        def call():
+            if self._open:
+                try:
+                    what()
+                except Exception:
+                    sys.excepthook(*sys.exc_info())
+
+        QTimer.singleShot(ms, self._timers, call)
+
     @property
     def is_open(self) -> bool:
         return self._open
@@ -45,54 +62,95 @@ class Post(QObject):
             self._open = False
 
 
-def off_thread(post, work, then):
-    """then(work()) with work on a thread of its own; None when it failed in a way nobody foresaw (the log says how)."""
+def off_thread(post, work, then, late=None):
+    """then(work()) with work on a thread of its own; None when it failed in a way nobody foresaw (the log says how).
+    late() comes when the answer isn't there after GIVE_UP; the answer may still follow, for then to know it by."""
+    answered = []
+
     def run():
         try:
             answer = work()
         except Exception:
             log.exception("a job of the window failed")
             answer = None
-        post(then, answer)
+        post(came, answer)
 
-    threading.Thread(target=run, name="window's job", daemon=True).start()
+    def came(answer):
+        answered.append(True)
+        then(answer)
+
+    if late:
+        post.later(GIVE_UP, lambda: answered or late())
+    try:
+        threading.Thread(target=run, name="window's job", daemon=True).start()
+    except RuntimeError:   # the system gives no more threads
+        log.exception("a job of the window could not start")
+        post(came, None)
+
+
+@dataclasses.dataclass(eq=False)
+class Question:
+    about: str     # the path
+    work: object
+    anew: bool     # the player asks, not the window by itself
 
 
 class Checks:
     """The checks of one field: one at a time, off the window's thread. Only the answer to the newest question is told;
-    a question that comes while a check runs waits for its end, and takes the place of one that waits already."""
+    a question that comes while a check runs waits for its end, and takes the place of one that waits already.
 
-    def __init__(self, post, told):
-        self._post, self._told = post, told
-        self._asked, self._work, self._running = 0, None, False
+    A check that takes longer than GIVE_UP is given up: silent is told in place of its answer, and the next one may run.
+    Its thread can't be ended, so the window doesn't ask about the same path again by itself until that is back: a drive
+    that is gone for good would collect a thread every few seconds."""
+
+    def __init__(self, post, told, silent):
+        self._post, self._told, self._silent = post, told, form.Field(False, silent)
+        self._newest = self._next = self._running = None
+        self._hanging = []   # those given up whose threads aren't back
         self._typing = QTimer(singleShot=True, timeout=self._go)
 
-    def ask(self, work, wait=0):
-        """wait: ms in which a newer question may still come."""
-        self._asked, self._work = self._asked + 1, work
+    def ask(self, about, work, wait=0, anew=False):
+        """wait: ms in which a newer question may still come. anew: also when an earlier check of it hangs."""
+        waiting = self._next
+        anew = anew or (waiting is not None and waiting.about == about and waiting.anew)
+        self._newest = self._next = Question(about, work, anew)
         self._typing.start(wait)
 
     def drop(self):
-        self._asked, self._work = self._asked + 1, None
+        self._newest = self._next = None
         self._typing.stop()
 
     @property
     def busy(self) -> bool:
-        return self._running or self._work is not None
+        return self._running is not None or self._next is not None
 
     def _go(self):
-        if self._running or self._work is None:
+        if self._running or self._next is None or not self._post.is_open:
             return
-        work, self._work, self._running = self._work, None, True
-        asked = self._asked
-        off_thread(self._post, work, lambda answer: self._came(asked, answer))
+        asked, self._next = self._next, None
+        if not asked.anew and any(q.about == asked.about for q in self._hanging):
+            self._told(self._silent)
+            return
+        self._running = asked
+        off_thread(self._post, asked.work, lambda answer: self._came(asked, answer), lambda: self._give_up(asked))
 
     def _came(self, asked, answer):
-        self._running = False
+        if asked in self._hanging:
+            self._hanging.remove(asked)
+        else:
+            self._over(asked, answer or form.Field(False, NO_CHECK))
+
+    def _give_up(self, asked):
+        log.warning("no answer about %s", asked.about)
+        self._hanging.append(asked)
+        self._over(asked, self._silent)
+
+    def _over(self, asked, answer):
+        self._running = None
         if not self._typing.isActive():
             self._go()
-        if asked == self._asked:
-            self._told(answer or form.Field(False, NO_CHECK))
+        if asked is self._newest:
+            self._told(answer)
 
 
 # ---- the work ----
