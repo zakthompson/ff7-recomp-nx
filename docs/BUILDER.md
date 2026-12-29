@@ -95,7 +95,9 @@ ff7nx-builder --self-test --console switch1
     failure text (for `blocked`, only what to do about it). K is `ok`, `stopped`, `game`, `package`, `blocked`,
     `disk_full`, `card_full`, `card_gone`, `card_refused`, `unreachable`, `disconnected` or `unknown`.
 
-  Keep the builder's stdin open: its end stops the build, as Ctrl-C does. The wording of the other lines may change.
+  Keep the builder's stdin open: its end stops the build, as Ctrl-C does. On macOS and Linux a builder that was started
+  in a session of its own, and that is still there 15 seconds later, ends itself and all it started by force. The wording
+  of the other lines may change.
 
 Exit codes: 0 done; 1 a build step failed (or a self-test check did); 2 the FF7 folder was refused; 3 the kit or the
 compiler was refused; 64 a usage error; 130 the build was stopped with Ctrl-C ("Stopped."). Every step logs a

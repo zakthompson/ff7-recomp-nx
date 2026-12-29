@@ -8,7 +8,7 @@ K (KINDS, kind()) is why it ended, and message the log's failure text; for "bloc
 
 The program that reads them also holds the builder's stdin open: its end means stop, as Ctrl-C does
 (stop_at_end_of_input), so that a window that dies leaves no build behind. A stdout that can't be written means the same
-(reader_gone).
+(reader_gone). On macOS and Linux a builder that the window started and that hangs then ends itself by force (_watch).
 """
 import errno
 import ftplib
@@ -27,6 +27,10 @@ PREFIX = "@ff7nx "
 KINDS = ("ok", "stopped", "game", "package", "blocked", "disk_full", "card_full", "card_gone", "card_refused",
          "unreachable", "disconnected", "unknown")
 INTERVAL = 0.2   # between two progress lines of a step: five a second
+# Seconds that a builder without its window gets for a clean stop. One takes well under a second, but it may have to
+# wait for a disk that sleeps (some 10 s to spin up) or a slow card. Longer helps nobody: what the force leaves behind
+# (a .part, an x.o.tmp) the next build replaces, and until then a hung builder keeps the computer awake
+HUNG = 15.0
 
 # what a system says when the card went during the copy, and when it doesn't let the builder write there
 CARD_ERRORS = {errno.ENOSPC: "card_full", errno.ENOENT: "card_gone", errno.EIO: "card_gone", errno.ENXIO: "card_gone",
@@ -130,7 +134,9 @@ class Events:
 
 def reader_gone():
     """stdout or stderr can't be written: whoever read them is gone, so the build stops as with Ctrl-C. What is still
-    said goes nowhere, so that the way out (and Python's own flush at the exit) doesn't fail again at each line."""
+    said goes nowhere, so that the way out (and Python's own flush at the exit) doesn't fail again at each line. It is
+    the only stop: the end of stdin, which a window that dies brings too, would break into the end of the compilers."""
+    no_more_stops()
     null = os.open(os.devnull, os.O_WRONLY)
     for fd in (1, 2):
         os.dup2(null, fd)
@@ -158,6 +164,11 @@ def no_more_stops():
 
 
 def _watch(fd):
+    """Waits for the end of stdin, then stops the builder. On macOS and Linux one that is still there HUNG seconds later
+    hangs, and nobody is left to end it: it kills its process group, itself and all it started. What the window started
+    to keep the computer awake ends by itself then (runner._Awake). Only when it leads its session, as the window starts
+    it: on a command line its group may be the shell's, or hold the command line's other programs.
+    A builder that is stopped as a whole (SIGSTOP) can do nothing of this before it goes on."""
     try:
         while os.read(fd, 4096):   # not sys.stdin: its lock, held here, would break Python's exit
             pass
@@ -167,3 +178,6 @@ def _watch(fd):
         signal.raise_signal(signal.SIGINT)
     else:                 # a signal from outside wakes a main thread that waits for the compilers
         os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(HUNG)
+        if os.getsid(0) == os.getpid():   # so its group is its own, too
+            os.killpg(os.getpid(), signal.SIGKILL)

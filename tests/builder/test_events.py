@@ -447,8 +447,8 @@ def test_every_child_gets_an_empty_stdin():
             tree = ast.parse(f.read())
         for n in ast.walk(tree):
             if isinstance(n, ast.Call) and ast.unparse(n.func) in (
-                    "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
-                    "subprocess.check_output", "os.system", "os.popen"):
+                    "subprocess.run", "subprocess.Popen", "subprocess.Popen.__init__", "subprocess.call",
+                    "subprocess.check_call", "subprocess.check_output", "os.system", "os.popen"):
                 stdin = next((ast.unparse(k.value) for k in n.keywords if k.arg == "stdin"), None)
                 starts.append((f"{os.path.basename(path)}:{n.lineno}", stdin))
     assert len(starts) >= 8, starts
@@ -643,7 +643,7 @@ class Program:
         with open(self.err, "wb") as err:
             self.p = subprocess.Popen([sys.executable, "-c", DRIVER, *map(str, argv), "--progress"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                      env={**os.environ, **env})
+                                      env={**os.environ, **env}, start_new_session=True)   # as the window does it
         self.lines = []
 
     def __enter__(self):
@@ -766,6 +766,55 @@ def test_a_reader_that_is_gone_stops_the_compilers(steam_install, llvm_dir, tmp_
     assert all(_ended(pid) for pid in running) and tmp_objects(out) == []
     assert len([c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]) < 60
     assert b.err.read_text() == ""
+
+
+@posix
+def test_a_stop_by_a_reader_that_is_gone_is_the_only_one(tmp_path):
+    """A window that dies takes the output and the input with it: the second must not break into the first one's end."""
+    code = f"""if True:
+        import os, signal, sys, time
+        sys.path.insert(0, {os.path.join(ROOT, 'builder')!r})
+        from ff7nx import events
+        events.stop_at_end_of_input()
+        try:
+            events.reader_gone()
+        except KeyboardInterrupt:
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(0.2)
+            except KeyboardInterrupt:
+                os._exit(9)
+            os._exit(5)
+    """
+    p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         start_new_session=True)
+    try:
+        assert p.wait(20) == 5
+    finally:
+        p.kill()
+        p.wait()
+        p.stdin.close()
+
+
+def test_a_stop_while_a_lift_script_starts(tmp_path, monkeypatch):
+    """It comes when the script runs already, but Popen hasn't returned yet."""
+    script, started, real = tmp_path / "gen_extents.py", [], subprocess.Popen._execute_child
+    script.write_text("import time\ntime.sleep(60)\n")
+
+    def execute(self, *a, **kw):
+        real(self, *a, **kw)
+        started.append(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "_execute_child", execute)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            lift._run([sys.executable], str(script), [], dict(os.environ), lambda m: None, "a script")
+        assert len(started) == 1 and _ended(started[0].pid, 5)
+    finally:
+        for p in started:
+            p.kill()
+            p.wait()
 
 
 def test_events_carry_any_path(kit_dir, llvm_dir, tmp_path):

@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from . import frozen
-from .compile import _kill_tree
+from .compile import kill_tree
 from .kitformat import LIFT, KitError
 from .toolchain import ToolchainError
 from .util import TAIL
@@ -84,11 +84,18 @@ def _run(python_cmd, script, args, env, log, what, on_line=None):
         log(f"lift: {what}")
         label = name
     cmd = [*python_cmd, script, *args]
+    # made before it starts anything: a stop may come when the script runs already, but Popen() hasn't returned it yet
+    p = subprocess.Popen.__new__(subprocess.Popen)
     try:
-        p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, errors="replace")
+        subprocess.Popen.__init__(p, cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, errors="replace")
     except OSError as e:
         raise LiftError(f"{label} could not be started: {e.strerror}") from None
+    except KeyboardInterrupt:
+        if getattr(p, "pid", None):
+            kill_tree(p)
+            p.wait()
+        raise
     last = collections.deque(maxlen=TAIL)
     with p:
         try:
@@ -98,7 +105,7 @@ def _run(python_cmd, script, args, env, log, what, on_line=None):
                 if on_line:
                     on_line(line)
         except BaseException:   # a stop (--progress) that reached the builder alone; a terminal's goes to both
-            _kill_tree(p)
+            kill_tree(p)
             raise
     if p.returncode != 0:
         raise LiftError(f"{label} failed (exit {p.returncode}); its output is above. The unfinished lift is removed "

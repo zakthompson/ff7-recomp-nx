@@ -298,26 +298,26 @@ def test_kill_tree_on_windows_runs_taskkill(monkeypatch):
     monkeypatch.setenv("SystemRoot", r"C:\Windows")
     monkeypatch.setattr(cmod, "WINDOWS", True)
     p = P()
-    cmod._kill_tree(p)
+    cmod.kill_tree(p)
     assert len(calls) == 1 and calls[0][1:] == ["/F", "/T", "/PID", "4242"], calls
     assert calls[0][0].endswith("taskkill.exe") and p.killed == 1
 
     def missing(cmd, **kw):
         raise FileNotFoundError(2, "No such file")
     monkeypatch.setattr(cmod.subprocess, "run", missing)
-    cmod._kill_tree(p)
+    cmod.kill_tree(p)
     assert p.killed == 2
     monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("t", 1)))
-    cmod._kill_tree(p)
+    cmod.kill_tree(p)
     assert p.killed == 3
     p.ended = True   # already ended: no taskkill (nothing left to walk), the kill is a no-op
     monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: pytest.fail("taskkill for an ended compiler"))
-    cmod._kill_tree(p)
+    cmod.kill_tree(p)
     p.ended = False
 
     monkeypatch.setattr(cmod, "WINDOWS", False)
     monkeypatch.setattr(cmod.subprocess, "run", lambda *a, **k: pytest.fail("taskkill outside Windows"))
-    cmod._kill_tree(p)
+    cmod.kill_tree(p)
     assert p.killed == 5
 
 

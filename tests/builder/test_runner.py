@@ -31,10 +31,12 @@ for stream in (sys.stdout, sys.stderr):
 out = events.Events(sys.stdout)
 if how in ("stubborn", "late"):
     signal.signal(signal.SIGINT, signal.SIG_IGN)   # the sleeper ignores it too: it is inherited
-if how == "polite":
+if how == "hung":
+    events.HUNG = float(more[0])
+if how in ("polite", "hung"):
     events.stop_at_end_of_input()
 sleeper = None
-if how in ("stubborn", "polite", "dies"):
+if how in ("stubborn", "polite", "dies", "hung"):
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL)
 with open(ids, "a") as f:
     f.write(f"{{os.getpid()}}\\n" + (f"{{sleeper.pid}}\\n" if sleeper else ""))
@@ -48,6 +50,13 @@ if how == "polite":
         print("stopped as asked", flush=True)
         out.end(130, "stopped", "Stopped.")
         sys.exit(130)
+if how == "hung":
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        try:
+            time.sleep(60)
+        except KeyboardInterrupt:   # asked to stop, and it doesn't
+            open(ids + ".asked", "w").close()
 if how == "stubborn":
     time.sleep(60)
 if how == "late":
@@ -118,6 +127,13 @@ class Build:
         self.runner.start()
         assert self.runner.wait(20), self.got
         return self
+
+
+def until(what, seconds=20):
+    end = time.monotonic() + seconds
+    while not what() and time.monotonic() < end:
+        time.sleep(0.05)
+    return what()
 
 
 def end_process(pid):
@@ -307,6 +323,40 @@ def test_a_system_that_gives_no_thread(builds, monkeypatch, stopped):
     assert b.at_end == (False, [])
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("refused", ["the tree", "the guard"])
+def test_a_builder_that_cannot_be_watched_is_ended(refused, stopped, builds, monkeypatch):
+    """It has started, but the system has no more handles or threads for what would end it: it must not run on."""
+    b, started, real, start = builds("stubborn"), [], subprocess.Popen, threading.Thread.start
+
+    def popen(*a, **kw):
+        started.append(real(*a, **kw))
+        return started[-1]
+
+    def refuse(*a):
+        if stopped:
+            b.runner.stop()
+        raise OSError(12, "no more of them")
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    if refused == "the tree":
+        monkeypatch.setattr(runner._Tree, "__init__", refuse)
+    else:
+        monkeypatch.setattr(threading.Thread, "start",
+                            lambda self: refuse() if self.name == "builder's end" else start(self))
+    try:
+        b.run()
+        assert started and all(p.returncode is not None for p in started)   # caffeinate too; and waited for
+        (end,) = b.of("end")
+        assert end == STOPPED if stopped else (end["kind"], end["message"]) == ("unknown", "[Errno 12] no more of them")
+        assert all(p.stdin.closed for p in started)
+        assert b.runner._tree is None and not (b.runner._force and b.runner._force.is_alive())
+    finally:
+        for p in started:
+            p.kill()
+            p.wait()
+
+
 # a window: it starts the build and does nothing more
 WINDOW = f"""import sys, time
 sys.path.insert(0, {os.path.join(ROOT, 'builder')!r})
@@ -333,6 +383,60 @@ def test_a_dead_window_stops_the_build(builds, tmp_path):
         window.stdout.close()
     t0 = time.monotonic()
     assert all(_ended(p, 10) for p in running + awake) and time.monotonic() - t0 < 10
+
+
+@posix
+def test_a_hung_builder_does_not_outlive_its_window(builds, tmp_path):
+    """It is asked, and it doesn't stop: after a while it ends itself, with its compilers and what keeps the Mac awake.
+    The group that gets the signal is the builder's own, looked at before the window goes."""
+    b = builds("hung", "1.5")   # never started here: the window's process runs its command
+    window = subprocess.Popen([sys.executable, "-c", WINDOW, *b.runner.cmd], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE)
+    try:
+        assert window.stdout.readline().strip() == b"up"
+        running = b.pids()
+        assert len(running) == 2 and running[0] not in (os.getpgrp(), os.getsid(0))
+        assert [os.getpgid(p) for p in running] == [os.getsid(p) for p in running] == [running[0]] * 2
+        awake = caffeinates(running[0])
+        assert len(awake) == (sys.platform == "darwin")
+    finally:
+        window.kill()
+        window.wait()
+        window.stdout.close()
+    assert until(lambda: os.path.exists(f"{b.ids}.asked"))
+    assert not any(_ended(p, 0) for p in running)   # it gets the time for a clean stop
+    assert all(_ended(p, 10) for p in running + awake)
+
+
+# a command line: a shell that leads a session, and the builder that it runs in its own group, or as a job with one
+SHELL = """import subprocess, sys, time
+job, *cmd = sys.argv[1:]
+p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0 if job == "job" else None)
+p.stdout.readline()
+time.sleep(0.3)
+p.stdin.close()
+p.wait()
+"""
+
+
+@posix
+@pytest.mark.parametrize("job", ["job", "no job"])
+def test_a_command_lines_builder_never_kills_its_group(job, builds):
+    """Its group may be the shell's, or hold the other programs of its command line."""
+    b = builds("hung", "0.3")
+    shell = subprocess.Popen([sys.executable, "-c", SHELL, job, *b.runner.cmd], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, start_new_session=True)
+    try:
+        assert os.getsid(shell.pid) == shell.pid != os.getsid(0)
+        assert until(lambda: os.path.exists(f"{b.ids}.asked"))
+        running = b.pids()
+        assert {os.getsid(p) for p in running} == {shell.pid}
+        assert {os.getpgid(p) for p in running} == {running[0] if job == "job" else shell.pid}
+        time.sleep(1.5)
+        assert not any(_ended(p, 0) for p in [*running, shell.pid])
+    finally:
+        shell.kill()
+        shell.wait()
 
 
 # ---- the computer stays awake ----

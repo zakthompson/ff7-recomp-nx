@@ -11,7 +11,9 @@ No part of a build may stay behind, whichever way it ends:
   Windows the job object, which hold the builder and everything it started.
 - When the builder has ended, the same is done to what it may have left.
 - When the window dies, the system closes its end of the builder's stdin, which stops the builder (events.py). On
-  Windows it closes the job too, and with that ends what is in it.
+  Windows it closes the job too, and with that ends what is in it. Elsewhere a builder that hangs ends itself and all it
+  started some seconds later (events.HUNG). Only one that can't run at all, because it was stopped as a whole (SIGSTOP)
+  or waits in the system for a drive that doesn't answer, stays until it goes on.
 """
 import contextlib
 import ctypes
@@ -93,9 +95,11 @@ class _Job:
     """The builder and all it started, on Windows: a job object. Closing its last handle ends what is in it, and the
     system does that for a window that dies. The window itself may be in a job already: jobs nest since Windows 8.
 
-    The builder is put in after its start, not started suspended: Python keeps no handle to resume it with. The gap is
-    harmless, because only what the builder starts inside it would be left out, and its first program (the compiler's
-    version check) comes after it has loaded Python and checked the game and the kit, which takes far longer.
+    The builder is put in after its start, not started suspended: Python keeps no handle to resume it with. Only what it
+    starts inside the gap is left out. A package's builder starts its first program (the compiler's version check) after
+    it has loaded Python and checked the game and the kit, which takes far longer. From source in a venv, python.exe is a
+    launcher that starts the real Python at once, perhaps inside the gap: that one ends with its launcher all the same,
+    but a compiler that it runs then only ends with its one file.
 
     Should Windows refuse the job, the builder alone is ended by force; a compiler then ends with its one file."""
     POPEN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}   # what it starts shares its hidden console
@@ -263,33 +267,49 @@ class Runner:
             return self._ending(None, "package", e.strerror)
         except (OSError, ValueError) as e:   # ValueError: an argument no program can get (a NUL)
             return self._ending(None, "blocked", getattr(e, "strerror", None) or str(e))
-        tree = _Tree(p)
-        with self._lock:
-            self._tree = tree
-            if self._stopping:
-                self._ask()
-        awake = _Awake(p.pid, self._env)   # before the guard: until that has waited for it, the id is the builder's
-        guard = threading.Thread(target=self._guard, args=(p, tree), name="builder's end", daemon=True)
-        guard.start()
+        tree = awake = None
+        try:
+            tree = _Tree(p)
+            with self._lock:
+                self._tree = tree
+                if self._stopping:
+                    self._ask()
+            awake = _Awake(p.pid, self._env)   # before the guard: until that has waited for it, the id is the builder's
+            guard = threading.Thread(target=self._guard, args=(p, tree), name="builder's end", daemon=True)
+            guard.start()
+        except BaseException:   # the system has no more threads or handles: no builder without what ends it
+            p.kill()
+            self._guard(p, tree)
+            self._close(p, tree, awake)
+            raise
         try:
             end, why, last = self._read(p.stdout)
             guard.join()
         finally:
-            if self._force:
-                self._force.cancel()
-            tree.close()
-            for f in (p.stdin, p.stdout):
-                with contextlib.suppress(OSError):
-                    f.close()
-            awake.end()
+            self._close(p, tree, awake)
         return end or self._ending(p.returncode, "unknown", why, last=last)   # last: for the window's log
+
+    def _close(self, p, tree, awake):
+        """Once the builder has ended. tree and awake: None when there was none yet."""
+        if self._force:
+            self._force.cancel()
+        if tree:
+            tree.close()
+        for f in (p.stdin, p.stdout):
+            with contextlib.suppress(OSError):
+                f.close()
+        if awake:
+            awake.end()
 
     def _guard(self, p, tree):
         """Waits for the builder's end, then ends what it left: a compiler that still runs, and that could hold the
-        output open, so that _read would never come back."""
+        output open, so that _read would never come back. tree: None when there was none yet."""
         p.wait()
-        with self._lock:   # from here on the id may be another process's: no more signals
-            tree.kill()
+        # The system may give the builder's id away now, but not while a process of its group is left (POSIX). With none
+        # left this one signal, at once after the end, finds nobody; a later one might find another program's group
+        with self._lock:
+            if tree:
+                tree.kill()
             self._tree = None
 
     def _read(self, stream):

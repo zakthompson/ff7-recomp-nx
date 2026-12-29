@@ -30,7 +30,7 @@ class CompilerBlocked(Blocked, CompileError):
     """The system refused to run the compiler, or killed it."""
 
 
-def _kill_tree(p):
+def kill_tree(p):
     """Stop a running compiler and whatever it started. On Windows that is taskkill /T first (by parent process: a
     launcher in front of clang, such as pip's t64.exe, would leave its child running when killed alone), then p
     itself. Elsewhere p alone: it stays in the builder's process group, so a terminal's Ctrl-C (and a closed window's
@@ -112,7 +112,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
                 if late:
                     killed.add(p)
             if late:   # outside the lock: taskkill may take a while, and the other workers need the lock
-                _kill_tree(p)
+                kill_tree(p)
             try:
                 output = p.communicate()[0]
             finally:
@@ -163,7 +163,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
             # a compiler the system had killed before the stop (Gatekeeper): its hint is not lost with the error
             system = next((f for f in failures if f[1] == -SIGKILL and not f[3]), None)
         for p in victims:   # outside the lock (taskkill takes a while on Windows; the workers take the lock to end)
-            _kill_tree(p)
+            kill_tree(p)
         if system:
             log("compile: before the stop, " + _failed(*system[:3]))
         raise

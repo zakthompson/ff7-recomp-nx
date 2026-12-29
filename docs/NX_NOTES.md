@@ -1783,8 +1783,10 @@ change must not lose:
   The end event is always last, whichever way the builder ends.
 - **Stopping** (`ff7nx/runner.py`, `events.py`): the builder's stdin stays open, and its end stops the build, so a window
   that dies takes the build with it. Stop sends SIGINT to the build's process group (Windows has none without a console:
-  stdin is closed), and after 5 s the group, or on Windows the job object, is killed. The builder's own children get no
-  part of that pipe: on Windows one started while it is being read can hang.
+  stdin is closed), and after 5 s the group, or on Windows the job object, is killed. Without a window a builder that
+  hangs kills its own group after 15 s (`events.HUNG`), but only when it leads its session: a command line's group is
+  not the builder's to kill. The builder's own children get no part of that pipe: on Windows one started while it is
+  being read can hang.
 - **The window has no console on Windows,** so its `--self-test FILE` writes its PASS and FAIL lines to a file;
   `tools/release/window_check.sh` gives it a time limit, since a message box would wait for a click.
 
