@@ -2,11 +2,12 @@
 builder's event lines (events.py). Plain Python with no Qt, so that it is tested without one.
 
 The bar has a fixed share for each step and never goes back. The time left is for the running step only, since nothing
-in a build tells how fast the card or the Wi-Fi will be, and only once this run has done enough of the step to judge its
-speed. It is the longest of three answers: at the step's average speed, and at those of the last minute and of the last
-20 seconds, which soon show the real speed where the average still holds files that an earlier run had sent. All are
-measured up to the newest count, so that a standstill does not stretch them. An event that makes no sense here changes
-nothing: the window must not fail over a line it did not expect.
+in a build tells how fast the card or the Wi-Fi will be, and only once this run has done enough of the step to judge
+its speed. Until a build has shown its first one, its translate and build steps say there how long a first build takes
+(Bar.time_text). The time left is the longest of three answers: at the step's average speed, and at those of the last
+minute and of the last 20 seconds, which soon show the real speed where the average still holds files that an earlier
+run had sent. All are measured up to the newest count, so that a standstill does not stretch them. An event that makes
+no sense here changes nothing: the window must not fail over a line it did not expect.
 """
 import collections
 import math
@@ -24,6 +25,7 @@ SETTLE = 5
 SHORT, RECENT = 20, 60   # the recent speeds: of the last 20 seconds, and of the last minute
 GAP = 30   # seconds without a count: a standstill. Nothing is said, and what was before is not counted again
 SENDING = {"sd": "Copying to the SD card", "ftp": "Sending over Wi-Fi"}
+FIRST_BUILD = "The first build takes about 20 minutes, or longer on a slower PC. Later ones take a few minutes."
 
 
 def _count(value):
@@ -45,6 +47,7 @@ class Bar:
         # start: it may fail before it can say so
         self.step = "send" if send_only else ""
         self.fraction = 0.0   # 0 to 1
+        self._estimated = False   # time_text has said a time: FIRST_BUILD doesn't come back
         self._forget()
 
     def _forget(self):
@@ -112,6 +115,16 @@ class Bar:
             if last - then >= max(age, 2 * pause):
                 return then, count
         return self._base
+
+    @property
+    def time_text(self) -> str:
+        """What the window says where the time left stands: time_left, or FIRST_BUILD while a build that is translating
+        or compiling has not had one to show."""
+        left = self.time_left
+        self._estimated = self._estimated or bool(left)
+        if self._estimated or self.send_only or (self.step or STEPS[0]) not in ("translate", "build"):
+            return left
+        return FIRST_BUILD
 
     @property
     def time_left(self) -> str:

@@ -130,7 +130,8 @@ class Studio:
         bar.feed({"event": "step", "step": step})
         bar.feed({"event": "progress", "step": step, "done": part, "total": 100})
         win.building.show_bar(bar)
-        win.building.time_left.say(left)
+        if left:   # an estimate takes the bar's own words' place
+            win.building.time_left.say(left)
         return win
 
     def end(self, name, a, kind, message="", step="build", target=form.Field(True)):
@@ -155,6 +156,8 @@ def pictures(s):
         s.shoot(f"game-{name}", s.window(FILLED, form.Field(False, why)))
     s.shoot("game-steams-is-unusable", s.window(form.Answers(), form.Field(False, form.NOT_USABLE.replace(
         "{path}", GAME).replace("{why}", check.FILES_MISSING)), no_card))
+    s.shoot("game-steams-is-incomplete", s.window(
+        form.Answers(), form.Field(False, form.INCOMPLETE.replace("{path}", GAME)), no_card))
     s.shoot("game-not-chosen", s.window(form.Answers(), form.Field(False, form.NOT_CHOSEN.replace("{path}", GAME)),
                                         no_card))
     s.shoot("card-gone", s.window(FILLED, target=form.Field(False, form.CARD_GONE)))
@@ -180,7 +183,7 @@ def pictures(s):
         window.NO_FOLDER_TITLE, jobs.NO_FOLDER.replace("{path}", LONG).replace("{why}", "Permission denied"), None,
         "OK"))
     s.question("cannot-start-silent-drive", win, lambda: win._ask(
-        window.NO_FOLDER_TITLE, jobs.DRIVE_SILENT, None, "OK"))
+        window.NO_FOLDER_TITLE, jobs.READY_SILENT_SD, None, "OK"))
     s.shoot("building-start", s.run(FILLED, "translate", 0))
     win = s.run(dataclasses.replace(FILLED, console="switch2"), "build", 51, "About 10 minutes left in this step")
     s.shoot("building", win)
@@ -223,6 +226,7 @@ def pictures(s):
     big.setPointSizeF(font.pointSizeF() * 2)
     s.app.setFont(big)
     s.shoot("large-text", s.window(FILLED, form.Field(False, check.OLD_EDITION)))
+    s.shoot("large-text-building-start", s.run(FILLED, "translate", 0))
     s.shoot("large-text-building", s.run(FILLED, "build", 51, "About 10 minutes left in this step"))
     s.app.setFont(font)
 

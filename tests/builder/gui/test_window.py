@@ -313,11 +313,12 @@ def test_a_dead_card_is_not_asked_again_by_itself(win, place, hangs):
 NOT_READY_SD = ("The drive with the game, or the SD card, doesn't answer. Connect it again, or choose another "
                 "folder.")
 NOT_READY_FTP = "The drive with the game doesn't answer. Connect it again, or choose another folder."
+NOT_READY_PC = "This computer's drive doesn't answer. Try again in a moment."
 
 
 @pytest.mark.parametrize("target, send_only, said", [
     ("sd", False, NOT_READY_SD), ("ftp", False, NOT_READY_FTP),
-    ("sd", True, DEAD_CARD), ("ftp", True, NOT_READY_FTP),   # sending again reads nothing of the game
+    ("sd", True, DEAD_CARD), ("ftp", True, NOT_READY_PC),   # sending again reads nothing of the game
 ], ids=["build-sd", "build-wifi", "send-sd", "send-wifi"])
 def test_getting_ready_never_ends(win, monkeypatch, target, send_only, said):
     go, real = threading.Event(), jobs.get_ready
@@ -1144,6 +1145,50 @@ def test_long_paths_do_not_widen_the_window(win, place):
     win.until(lambda: win.says("gameNote").startswith("The game isn't") and win.says("targetNote") == GONE)
     win.gameNote.say(f"{path} could not be read.")
     assert page.minimumSizeHint().width() == before
+
+
+FIRST_BUILD = "The first build takes about 20 minutes, or longer on a slower PC. Later ones take a few minutes."
+
+
+def test_how_long_a_first_build_takes(win, monkeypatch):
+    r = win.begin()
+    assert win.says("timeLeft") == FIRST_BUILD
+    r.step("build", 10)
+    win.until(lambda: win.says("stepTitle").startswith("Step 2"))
+    assert win.says("timeLeft") == FIRST_BUILD
+    estimate = "About 10 minutes left in this step"
+    said = [estimate]
+    monkeypatch.setattr(type(win.win._run.bar), "time_left", property(lambda bar: said[0]))
+    win.until(lambda: win.says("timeLeft") == estimate)
+    said[0] = ""   # a stall
+    win.until(lambda: win.says("timeLeft") == "")
+    win.settle()
+    assert win.says("timeLeft") == ""
+
+
+@pytest.mark.parametrize("size", [1, 2], ids=["plain", "large text"])
+def test_how_long_a_first_build_takes_wraps(opened, place, app, size):
+    font = app.font()
+    big = app.font()
+    big.setPointSizeF(font.pointSizeF() * size)
+    app.setFont(big)
+    try:
+        place.filled()
+        w = opened()
+        w.begin()
+        w.win.resize(w.win.minimumSize())
+        w.settle()
+        page = w.win.building
+        with_it = page.body.minimumSizeHint().width()
+        label = w.timeLeft
+        assert w.says("timeLeft") == FIRST_BUILD and label.height() >= label.heightForWidth(label.width())
+        assert label.fontMetrics().horizontalAdvance(FIRST_BUILD) > label.width()   # so it is on more lines than one
+        assert page.horizontalScrollBar().maximum() == 0
+        label.say("")
+        w.settle()
+        assert page.body.minimumSizeHint().width() == with_it
+    finally:
+        app.setFont(font)
 
 
 def test_very_large_text(opened, place, app):

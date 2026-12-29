@@ -337,3 +337,37 @@ def test_a_resumed_send_is_soon_right(skip):
             assert text and truth / 2 <= seconds_said(text) <= 2 * truth + 60, (t, truth, text)
         if skip <= 5 and text:   # over before the speeds are judged: never wrong
             assert truth / 2 <= seconds_said(text) <= 2 * truth + 60, (t, truth, text)
+
+
+# ---- what stands where the time left is said ----------------------------------------------------------------------
+FIRST_BUILD = ("The first build takes about 20 minutes, or longer on a slower PC. Later ones take a few minutes.")
+
+
+def test_how_long_a_first_build_takes_is_said_until_there_is_an_estimate():
+    b, clock = bar()
+    assert b.time_text == FIRST_BUILD   # the check, before the first step
+    b.feed(step("translate"))
+    assert b.time_text == FIRST_BUILD
+    b.feed(step("build"))
+    creep(b, clock, "build", 0, 2, 10)
+    assert (b.time_left, b.time_text) == ("", FIRST_BUILD)
+    creep(b, clock, "build", 2, 20, 90)
+    assert b.time_left and b.time_text == b.time_left
+    clock.now += 60   # a standstill: nothing is said, and the sentence doesn't come back
+    assert (b.time_left, b.time_text) == ("", "")
+    b.feed(step("translate"))
+    assert b.time_text == ""
+
+
+@pytest.mark.parametrize("name", ["prepare", "send"])
+def test_how_long_a_first_build_takes_is_not_said_after_the_build(name):
+    b, _ = bar()
+    b.feed(step(name))
+    assert b.time_text == ""
+
+
+def test_how_long_a_first_build_takes_is_not_said_when_only_sending():
+    b, _ = bar(send_only=True)
+    assert b.time_text == ""
+    b.feed(step("send"))
+    assert b.time_text == ""

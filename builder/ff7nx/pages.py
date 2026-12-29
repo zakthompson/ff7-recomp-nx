@@ -260,7 +260,7 @@ class BuildPage(Page):
         self.title.say(bar.title)
         self.bar.setValue(int(bar.fraction * BAR))
         self.percent.setText(f"{int(bar.fraction * 100)}%")   # cut: 100% is said when all is done
-        self.time_left.say(bar.time_left)
+        self.time_left.say(bar.time_text)
 
 
 class EndPage(Page):

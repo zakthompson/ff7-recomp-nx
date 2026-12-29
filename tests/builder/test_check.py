@@ -122,7 +122,8 @@ def test_find_path(tmp_path):
     write(str(tmp_path / "Game" / "Data" / "A.bin"))
     root = str(tmp_path)
     assert os.path.samefile(check.find_path(root, ("game", "data"), True), tmp_path / "Game" / "Data")
-    assert os.path.samefile(check.find_path(root, ("game", "data", "a.BIN"), False), tmp_path / "Game" / "Data" / "A.bin")
+    found = check.find_path(root, ("game", "data", "a.BIN"), False)
+    assert os.path.samefile(found, tmp_path / "Game" / "Data" / "A.bin")
     assert check.find_path(root, ("game", "data"), False) is None
     assert check.find_path(root, ("game", "data", "a.bin"), True) is None
     assert check.find_path(root, ("game", "none"), True) is None
@@ -145,8 +146,8 @@ SHORT = {
     "other": ("This isn't the current Steam release of the game. Other releases, such as GOG's, don't work yet."),
     "no data": MISSING,
     "incomplete": MISSING,
-    "no pad": ("The game's file ff7input.cfg is missing. In Steam, open the game's Properties > Installed Files, choose "
-               "\"Verify integrity of game files\", then start the game once and come back here."),
+    "no pad": ("The game's file ff7input.cfg is missing. In Steam, open the game's Properties > Installed Files, "
+               "choose \"Verify integrity of game files\", then start the game once and come back here."),
 }
 
 

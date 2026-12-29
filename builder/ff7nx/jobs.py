@@ -23,6 +23,8 @@ CARD_SILENT = "The SD card doesn't answer. Take it out and put it back in, or ch
 READY_SILENT_SD = ("The drive with the game, or the SD card, doesn't answer. Connect it again, or choose another "
                    "folder.")
 READY_SILENT_FTP = "The drive with the game doesn't answer. Connect it again, or choose another folder."
+# sending again over Wi-Fi reads neither the game nor a card: only the builder's own folder
+SEND_SILENT_FTP = "This computer's drive doesn't answer. Try again in a moment."
 NO_FOLDER = "The builder can't make its folder {path} ({why}). Make sure that the disk isn't full or write-protected."
 
 log = logging.getLogger("ff7nx.window")

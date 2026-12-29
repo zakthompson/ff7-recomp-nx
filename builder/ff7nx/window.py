@@ -321,10 +321,10 @@ class MainWindow(QWidget):
             self._dialog = None   # one that is about to open would open over the build
         prep = self._prep = object()
         self._say_busy("" if send_only else SPACE)
-        if a.target == "ftp":
-            silent = jobs.READY_SILENT_FTP
-        else:   # sending again reads nothing of the game
-            silent = jobs.CARD_SILENT if send_only else jobs.READY_SILENT_SD
+        if send_only:   # which reads nothing of the game
+            silent = jobs.SEND_SILENT_FTP if a.target == "ftp" else jobs.CARD_SILENT
+        else:
+            silent = jobs.READY_SILENT_FTP if a.target == "ftp" else jobs.READY_SILENT_SD
         jobs.off_thread(self._post, lambda: jobs.get_ready(self._dd, a, send_only),
                         lambda got: self._ready(prep, a, send_only, *(got or (NOT_FORESEEN, "", []))),
                         lambda: self._ready(prep, a, send_only, silent, "", []), jobs.READY_GIVE_UP)
