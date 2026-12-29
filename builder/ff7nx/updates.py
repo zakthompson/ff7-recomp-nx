@@ -33,10 +33,15 @@ class _Refused(OSError):
 
 
 class _GitHubOnly(urllib.request.HTTPRedirectHandler):
+    def allows(self, url):
+        to = urllib.parse.urlsplit(url)
+        return to.scheme == "https" and to.netloc in ("github.com", "api.github.com")
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        to = urllib.parse.urlsplit(newurl)
-        if to.scheme != "https" or to.netloc not in ("github.com", "api.github.com"):
-            fp.close()
+        # urllib would read the whole body of a redirect it follows, outside the size and time limits; closed, it reads
+        # as empty
+        fp.close()
+        if not self.allows(newurl):
             raise _Refused("GitHub's answer sent the check to another address")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -79,8 +84,9 @@ def check(current: str, fetch=None, log=print) -> Release | None:
     """The latest release if it is newer than current (ff7nx.version.BUILDER_VERSION), else None. Never raises. A
     development build (any version that is neither a release nor a candidate) asks nothing and logs nothing.
 
-    Blocks while it asks, normally for up to about TIMEOUT seconds and longer on a bad line: call it on a thread of its
-    own."""
+    Blocks while it asks, so call it on a thread of its own that nothing waits for. TOTAL covers reading the body only:
+    the name lookup, connecting, the headers and redirects are limited by TIMEOUT for each wait, not in all, and can
+    take longer on a bad line."""
     mine = _version(current)
     if mine is None:
         return None
@@ -99,8 +105,9 @@ def check(current: str, fetch=None, log=print) -> Release | None:
             release, why = None, f"GitHub's answer could not be read ({e})"
         if release:
             return release
-    # one short line, whatever the reason quotes
-    line = " ".join("".join(c if c.isprintable() else " " for c in why).split())[:200]
+    # one short line, whatever the reason quotes, in ASCII: a console that can't print a character would lose the line
+    line = " ".join("".join(c if c.isprintable() else " " for c in why).split())
+    line = line.encode("ascii", "backslashreplace").decode()[:200]
     try:
         log(f"update check: {line}")
     except Exception:

@@ -1,6 +1,7 @@
 """The window's update check (ff7nx/updates.py): which answers make a banner, what one log line says about the others,
 and what goes out. No test reaches the network: fetch is replaced, or is pointed at a server on 127.0.0.1."""
 import http.server
+import io
 import json
 import ssl
 import sys
@@ -88,7 +89,7 @@ def test_a_failure_is_one_line_and_no_banner(body, says):
     assert got is None
     (line,) = lines
     assert line.startswith("update check: ") and says in line
-    assert line.isprintable() and len(line) < 300
+    assert line.isascii() and line.isprintable() and len(line) < 300
 
 
 @pytest.mark.parametrize("url", [
@@ -123,6 +124,16 @@ def test_a_log_that_fails_does_not_get_out():
         raise OSError("disk full")
 
     assert updates.check("0.3.0", fetch=lambda *a: b"nonsense", log=log) is None
+
+
+def test_the_line_survives_a_console_that_is_not_utf_8():
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+    def fetch(*a):
+        raise OSError("接続できません")
+
+    assert updates.check("0.3.0", fetch=fetch, log=lambda line: print(line, file=console, flush=True)) is None
+    assert b"update check: GitHub could not be reached (\\u63a5" in console.buffer.getvalue()
 
 
 def test_the_default_fetch_is_the_modules_own(monkeypatch):
@@ -253,18 +264,46 @@ def test_an_answer_that_trickles_past_15_seconds(server):
         get(server, clock=lambda: next(times))
 
 
-@pytest.mark.parametrize("to", ["/other", "http://github.com/x", "https://example.org/x",
-                                "https://github.com.example.org/x", "https://github.com:444/x",
-                                "https://someone@github.com/x", "ftp://github.com/x"])
-def test_a_redirect_elsewhere_is_not_followed(server, to):
-    server.reply = lambda h: server.plain(h, status=302, headers=[("Location", to)])
-    with pytest.raises(OSError):
+REFUSED = "sent the check to another address"
+
+
+def test_a_redirect_elsewhere_is_not_followed(server):
+    server.reply = lambda h: server.plain(h, status=302, headers=[("Location", "/other")])
+    with pytest.raises(OSError, match=REFUSED):
         get(server)
     assert len(server.requests) == 1
+
+
+# asked of the handler itself: no request can leave this computer, however broken its check is
+@pytest.mark.parametrize("to", ["http://github.com/x", "https://example.org/x", "https://github.com.example.org/x",
+                                "https://github.com:444/x", "https://someone@github.com/x", "ftp://github.com/x"])
+def test_a_redirect_to_an_outside_address_is_refused(to):
+    request = urllib.request.Request("https://api.github.com/a", headers=updates.HEADERS)
+    with pytest.raises(OSError, match=REFUSED):
+        updates._GitHubOnly().redirect_request(request, io.BytesIO(), 302, "Found", {}, to)
+
+
+def test_the_body_of_a_followed_redirect_is_not_read(server, monkeypatch):
+    """urllib would read it whole, outside the size and time limits. Here it never ends: reading it times out."""
+    monkeypatch.setattr(updates._GitHubOnly, "allows", lambda self, url: True)   # this server stands for GitHub
+
+    def reply(h):
+        if h.path == "/next":
+            return server.plain(h)
+        h.send_response(302)
+        h.send_header("Location", "/next")
+        h.send_header("Content-Length", str(50 * updates.LIMIT))
+        h.end_headers()
+        h.wfile.write(b"x" * 1000)
+        server.release.wait(30)
+
+    server.reply = reply
+    assert get(server, timeout=1) == b"{}"
+    assert [path for path, _ in server.requests] == ["/latest", "/next"]
 
 
 @pytest.mark.parametrize("to", ["https://github.com/x", "https://api.github.com/repositories/1/releases/latest"])
 def test_a_redirect_within_github_is_followed_with_the_same_headers(to):
     request = urllib.request.Request("https://api.github.com/a", headers=updates.HEADERS)
-    new = updates._GitHubOnly().redirect_request(request, None, 301, "Moved", {}, to)
+    new = updates._GitHubOnly().redirect_request(request, io.BytesIO(), 301, "Moved", {}, to)
     assert new.full_url == to and new.header_items() == request.header_items()
