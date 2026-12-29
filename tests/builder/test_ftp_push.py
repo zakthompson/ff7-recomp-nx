@@ -2,6 +2,7 @@
 off leaves no half file and is repaired by the next one; a card is known by its id, not by the console's address."""
 import contextlib
 import ftplib
+import hashlib
 import json
 import logging
 import os
@@ -40,8 +41,8 @@ class Data(DTPHandler):
 
 
 class Handler(FTPHandler):
-    """The console's ftpd: no MFMT (its files' mtimes are the upload times), and a rename onto an existing file is
-    refused, as the console's file system does."""
+    """The console's ftpd: no MFMT (its files' mtimes are the upload times), a missing file is 450 to RETR and 550 to
+    the rest, and a rename onto an existing file is refused, as the console's file system does."""
     proto_cmds = {k: v for k, v in FTPHandler.proto_cmds.items() if k != "MFMT"}
     dtp_handler = Data
     console = None
@@ -58,6 +59,11 @@ class Handler(FTPHandler):
         if how == "refuse":
             return self.respond("550 refused by the test")
         super().process_command(cmd, *args, **kw)
+
+    def ftp_RETR(self, path):
+        if not os.path.lexists(path):
+            return self.respond("450 No such file or directory")
+        return super().ftp_RETR(path)
 
     def ftp_RNTO(self, path):
         if os.path.lexists(path):
@@ -298,6 +304,51 @@ def test_a_break_between_delete_and_rename_is_repaired(console, card, tmp_path):
     assert files_of(root)[TOML] == b"ours"
 
 
+def test_only_a_file_that_is_there_is_deleted(console, card, tmp_path):
+    """Each command costs the console some 27 ms, and a first push has 2,000 files."""
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1", "ff7-recomp-nx/b.bin": b"1"}, {TOML: b"ours"})
+    assert console.push(out).uploaded == 3
+    assert not [c for c in console.log if c[0] == "DELE"]
+    fill(out / "sd", {"app/a.bin": b"2", "app/new.bin": b"2"})
+    assert console.push(out).uploaded == 2
+    assert [c for c in console.log if c[0] == "DELE"] == [("DELE", "/app/a.bin")]
+    (card[1] / TOML).unlink()
+    assert console.push(out, reseed=True).uploaded == 1
+    assert len([c for c in console.log if c[0] == "DELE"]) == 1
+
+
+def test_a_file_that_only_looked_absent(console, card, tmp_path):
+    """The folder's listing is refused for a moment: the rename onto the file that is there is refused, the push fails,
+    and the next one replaces the file."""
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1"})
+    console.push(out)
+    fill(out / "sd", {"app/a.bin": b"2"})
+    fault = {"MLSD": "refuse", "CWD": "refuse"}
+    console.fault = lambda cmd, path: fault.pop(cmd, None) if path == "/app" else None
+    with pytest.raises(ftplib.error_perm):
+        console.push(out)
+    assert not fault and files_of(card[1])["app/a.bin"] == b"1"
+    console.fault = None
+    assert console.push(out).uploaded == 1
+    assert files_of(card[1])["app/a.bin"] == b"2"
+
+
+@pytest.mark.parametrize("way", ["ftp", "folder"])
+def test_a_name_in_another_case_is_the_same_file(tmp_path, monkeypatch, way):
+    """The card's file system ignores the case, a listing doesn't: a file that is there as A.BIN is replaced, not taken
+    for absent (the rename would be refused each time), and the player's ffnx.toml is kept."""
+    b = Breaks(tmp_path, monkeypatch, way)
+    new_out(b.out, {"app/a.bin": b"2"}, {TOML: b"ours"})
+    fill(b.card, {"app/A.BIN": b"1", TOML.lower(): b"theirs"})
+    said = []
+    put = (ftp.Conn if way == "ftp" else sdcopy.FolderConn).put
+    monkeypatch.setattr(ftp.Conn if way == "ftp" else sdcopy.FolderConn, "put",
+                        lambda self, local, remote, **kw: (said.append((remote, kw["replace"])),
+                                                           put(self, local, remote, **kw)))
+    rep = b.go()
+    assert (rep.uploaded, rep.kept) == (1, 1) and said == [("/app/a.bin", True)]
+
+
 def test_an_open_file_is_left_as_it_is(console, card, tmp_path):
     """The console refuses to delete an open file: the push fails, and the file is whole."""
     root = card[1]
@@ -328,17 +379,18 @@ def test_player_settings_survive_a_folder_the_console_does_not_show(console, car
     root = card[1]
     out = new_out(tmp_path / "out", {"ff7-recomp-nx/a.bin": b"1"}, {BOOSTERS: b"ours"})
     fill(root, {BOOSTERS: b"theirs"})
-    listed = []
+    refused = []
 
     def fault(cmd, path):
-        if path == "/ff7-recomp-nx" and cmd == "MLSD":
-            listed.append(cmd)
-        return "refuse" if path == "/ff7-recomp-nx" and len(listed) == 2 and cmd in ("MLSD", "CWD") else None
+        # from the last file of sd/ on: the seed files' own look at the folder
+        if path == "/ff7-recomp-nx" and cmd in ("MLSD", "CWD") and ("STOR", "/ff7-recomp-nx/a.bin.part") in console.log:
+            refused.append(cmd)
+            return "refuse"
 
     console.fault = fault
     with pytest.raises(ftplib.error_perm):
         console.push(out)
-    assert len(listed) == 2
+    assert refused == ["MLSD", "CWD"]
     console.fault = None
     assert files_of(root)[BOOSTERS] == b"theirs"
     assert console.push(out).kept == 1
@@ -383,10 +435,12 @@ def test_a_card_without_id_keeps_todays_entries(console, card, tmp_path, on_card
     out = new_out(tmp_path / "out", {"app/a.bin": b"1"})
     fill(card[1], {"app/a.bin": b"1", **({} if on_card is None else {ID[1:]: on_card})})
     entries = {"/app/a.bin": ftp.sha256_file(str(out / "sd" / "app" / "a.bin"))}
-    (out / ".pushed.json").write_text(json.dumps({f"127.0.0.1:{console.port}": entries, "192.0.2.20:5000": {}}))
+    (out / ".pushed.json").write_text(json.dumps({f"127.0.0.1:{console.port}": entries,
+                                                    "192.0.2.20:5000": {"/app/a.bin": "0" * 64}}))
     rep = console.push(out)
     assert (rep.uploaded, rep.skipped) == (0, 1)
-    assert pushed(out) == {"card:" + card_id(card[1]): entries, "192.0.2.20:5000": {}}
+    # another address's entries go: later they would look like what 0.2.2 wrote since
+    assert pushed(out) == {"card:" + card_id(card[1]): entries}
     assert console.push(out).uploaded == 0
 
 
@@ -422,11 +476,16 @@ def test_read_and_write_text(card, tmp_path):
 
 class FolderFTP:
     """ftplib.FTP over a folder, without sockets (a real server for each point below would use up the PC's ports): what
-    Conn calls, answered as the console does. Each call that changes or reads the card is one step; the connection goes
-    at step break_at: "before" it is done, "half" way through (a STOR's file is cut), or "after", before the PC hears
-    of it."""
+    Conn calls, answered as sys-ftpd on a Switch 1 does. Each call that changes or reads the card is one step; the
+    connection goes at step break_at: "before" it is done, "half" way through (a STOR's file is cut), or "after",
+    before the PC hears of it."""
     root = None
     steps, break_at, how, gone = [], None, "before", False
+    has = ("MDTM", "MLST Type*;Size*;Modify*;Perm*;UNIX.mode*;", "PASV", "SIZE", "TVFS", "UTF8")
+    codes = {"RETR": 450, "RNFR": 450}   # what a missing file or folder gets, by command. Any other: other_code
+    other_code = 550
+    types = True            # whether MLSD says what is a file (the fact is optional)
+    unreadable = ()         # paths whose RETR is refused although they are there
 
     def __init__(self):
         type(self).gone = False
@@ -451,21 +510,27 @@ class FolderFTP:
                 cls.gone = True
                 raise EOFError
 
-    def missing(self, p):
-        if not os.path.lexists(p):
-            raise ftplib.error_perm("550 No such file or directory.")
+    def missing(self, cmd, p):
+        code = self.codes.get(cmd, self.other_code)
+        if not os.path.lexists(self.path(p)) or (cmd == "RETR" and p in self.unreadable):
+            raise (ftplib.error_temp if code < 500 else ftplib.error_perm)(f"{code} No such file or directory")
 
     def connect(self, host, port, timeout): pass
     def login(self, user, password): pass
     def set_pasv(self, on): pass
-    def voidcmd(self, cmd): assert cmd == "TYPE I"
-    def sendcmd(self, cmd): return "211-Extensions:\n MLST type*;size*;modify*;\n SIZE\n MDTM\n211 End"
+    def voidcmd(self, cmd): return "213 20260101000000" if cmd.startswith("MDTM ") else "200 ok"
+    def sendcmd(self, cmd): return "\n".join(["211-Extensions:", *(" " + f for f in self.has), "211 End"])
     def quit(self): pass
     def close(self): pass
 
     def cwd(self, p):
         with self.step("CWD", p):
-            self.missing(self.path(p))
+            self.missing("CWD", p)
+
+    def size(self, p):
+        with self.step("SIZE", p):
+            self.missing("SIZE", p)
+            return os.path.getsize(self.path(p))
 
     def mkd(self, p):
         with self.step("MKD", p):
@@ -473,9 +538,11 @@ class FolderFTP:
 
     def mlsd(self, p):
         with self.step("MLSD", p):
-            self.missing(self.path(p))
-            return [(e.name, {"type": "dir" if e.is_dir() else "file", "size": str(e.stat().st_size),
-                              "modify": "20260101000000"}) for e in os.scandir(self.path(p))]
+            self.missing("MLSD", p)
+            here = (p, {"type": "cdir", "modify": "20260101000000"})   # the folder itself, under its full path
+            facts = [here] + [(e.name, {"type": "dir" if e.is_dir() else "file", "size": str(e.stat().st_size),
+                                        "modify": "20260101000000"}) for e in os.scandir(self.path(p))]
+            return facts if self.types else [(n, {k: v for k, v in f.items() if k != "type"}) for n, f in facts]
 
     def storbinary(self, cmd, f, callback=None):
         with self.step(*cmd.split(" ")) as here:
@@ -487,19 +554,20 @@ class FolderFTP:
 
     def retrbinary(self, cmd, callback):
         with self.step(*cmd.split(" ")):
-            self.missing(self.path(cmd.split(" ")[1]))
+            self.missing(*cmd.split(" "))
             with open(self.path(cmd.split(" ")[1]), "rb") as f:
                 callback(f.read())
 
     def delete(self, p):
         with self.step("DELE", p):
-            self.missing(self.path(p))
+            self.missing("DELE", p)
             os.remove(self.path(p))
 
     def rename(self, a, b):
         with self.step("RNTO", b):
+            self.missing("RNFR", a)
             if os.path.lexists(self.path(b)):
-                raise ftplib.error_perm("550 File exists.")
+                raise ftplib.error_perm("550 failed to rename file/directory")
             os.rename(self.path(a), self.path(b))
 
 
@@ -517,11 +585,20 @@ class Breaks:
         self.ftp = type("FTP", (FolderFTP,), {"root": str(self.card), "steps": []})
         monkeypatch.setattr(ftplib, "FTP", self.ftp)
 
-    def go(self, out=None):
+    def go(self, out=None, way=None):
         out = str(out or self.out)
-        if self.way == "folder":
+        if (way or self.way) == "folder":
             return sdcopy.install_to(out, str(self.card), False, lambda m: None)
         return ftp.push(out, "192.0.2.20", 5000)
+
+    def by_0_2_2(self, *ways, out=None):
+        """0.2.2's entries for V1, under the addresses of ways."""
+        out = out or self.out
+        address = {"folder": "folder:" + sdcopy._key(str(self.card)), "ftp": "192.0.2.20:5000"}
+        now = pushed(out) if (out / ".pushed.json").exists() else {}
+        for way in ways:
+            now[address[way]] = {"/" + n: hashlib.sha256(data).hexdigest() for n, data in V1.items()}
+        (out / ".pushed.json").write_text(json.dumps(now))
 
     def start(self, kind):
         """Before the push that breaks: the card holds the player's FFNx.toml and no boosters.txt."""
@@ -530,44 +607,50 @@ class Breaks:
         self.card.mkdir()
         fill(self.card, {TOML: b"theirs"})
         new_out(self.out, V1, SEED)
-        address = "folder:" + sdcopy._key(str(self.card)) if self.way == "folder" else "192.0.2.20:5000"
-        by_0_2_2 = json.dumps({address: {"/" + n: ftp.sha256_file(str(self.out / "sd" / n)) for n in V1}})
         if kind == "update":         # this PC's card, and a new build
             self.go()
             (self.card / BOOSTERS).unlink()
             fill(self.out / "sd", V2)
-        elif kind == "no id":        # written by 0.2.2, and a new build
+        elif kind == "no id":        # written by 0.2.2, both ways, and a new build
             fill(self.card, V1)
-            (self.out / ".pushed.json").write_text(by_0_2_2)
+            self.by_0_2_2("ftp", "folder")
             fill(self.out / "sd", V2)
-        elif kind == "another pc":   # what 0.2.2 recorded here is not what another PC put there since
+        elif kind == "another pc":   # what 0.2.2 recorded here, both ways, is not what another PC put there since
             self.go(new_out(self.other, V2))
-            (self.out / ".pushed.json").write_text(by_0_2_2)
+            self.by_0_2_2("ftp", "folder")
+        elif kind == "back to 0.2.2":   # it put its older build on a card with an id, and recorded that its own way
+            fill(self.out / "sd", V2)
+            self.go()
+            (self.card / BOOSTERS).unlink()
+            fill(self.card, V1)
+            self.by_0_2_2(self.way)
 
-    def check(self, build):
-        """After the break: whole files only, the player's own untouched. The next push of build, unbroken, puts all of
-        it on the card, and the one after has nothing to send."""
+    def check(self, build, way):
+        """After the break: whole files only, the player's own untouched. The next push of build, unbroken and by way,
+        puts all of it on the card, and the one after has nothing to send."""
         now = files_of(self.card)
         for name in V1:
             assert now.get(name) in (None, V1[name], V2[name])
         assert now[TOML] == b"theirs" and now.get(BOOSTERS) in (None, b"ours")
         assert now.get(ID[1:]) is None or re.fullmatch(b"[0-9a-f]{32}\n", now[ID[1:]])
         fill(self.out / "sd", build)
-        self.go()
+        self.go(way=way)
         now = files_of(self.card)
         ident = now.pop(ID[1:]).decode().strip()
         assert now == {**build, TOML: b"theirs", BOOSTERS: b"ours"}
         assert set(pushed(self.out)["card:" + ident]) >= {"/" + n for n in V1}
+        assert self.go(way=way).uploaded == 0
         assert self.go().uploaded == 0
 
 
-KINDS = ["empty", "update", "no id", "another pc"]
+KINDS = ["empty", "update", "no id", "another pc", "back to 0.2.2"]
 
 
 @pytest.mark.parametrize("build", [V1, V2], ids=["older build next", "same build next"])
+@pytest.mark.parametrize("then", ["ftp", "folder"])
 @pytest.mark.parametrize("how", ["before", "half", "after"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_lost_connection_at_any_step(tmp_path, monkeypatch, kind, how, build):
+def test_a_lost_connection_at_any_step(tmp_path, monkeypatch, kind, how, then, build):
     b = Breaks(tmp_path, monkeypatch, "ftp")
     n = 0
     while True:
@@ -580,16 +663,17 @@ def test_a_lost_connection_at_any_step(tmp_path, monkeypatch, kind, how, build):
             break
         assert b.ftp.gone
         assert not [s for s in steps if s[1].startswith("/" + TOML)], steps
-        b.check(build)
+        b.check(build, then)
         n += 1
     assert n > 15, steps
 
 
 @pytest.mark.parametrize("build", [V1, V2], ids=["older build next", "same build next"])
 @pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
+@pytest.mark.parametrize("then", ["ftp", "folder"])
 @pytest.mark.parametrize("way", ["ftp", "folder"])
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_failure_at_any_rename_on_the_pc(tmp_path, monkeypatch, kind, way, after, build):
+def test_a_failure_at_any_rename_on_the_pc(tmp_path, monkeypatch, kind, way, then, after, build):
     """os.replace fails before or after its work: .pushed.json's own writes, and with a folder the card's files."""
     real = os.replace
     b = Breaks(tmp_path, monkeypatch, way)
@@ -612,9 +696,135 @@ def test_a_failure_at_any_rename_on_the_pc(tmp_path, monkeypatch, kind, way, aft
         monkeypatch.setattr(os, "replace", real)
         if len(seen) <= n:
             break
-        b.check(build)
+        b.check(build, then)
         n += 1
     assert n > 3, seen
+
+
+def test_a_break_of_another_pc_at_the_id(tmp_path, monkeypatch):
+    """Another PC's push went while it replaced the card's id: the card has none, only its .part. A PC with 0.2.2's
+    entries doesn't take the card for the one 0.2.2 wrote."""
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.start("empty")
+    b.go(new_out(b.other, V2))
+    b.ftp.steps, b.ftp.break_at = [], None
+    third = new_out(tmp_path / "third", V2)
+    real = b.ftp.rename
+    monkeypatch.setattr(b.ftp, "rename", lambda *a: (_ for _ in ()).throw(EOFError()))
+    with pytest.raises(EOFError):
+        b.go(third)
+    monkeypatch.setattr(b.ftp, "rename", real)
+    assert ID[1:] not in files_of(b.card) and ID[1:] + ".part" in files_of(b.card)
+    b.by_0_2_2("ftp")
+    assert b.go().uploaded == 3
+    assert {n: files_of(b.card)[n] for n in V1} == V1
+
+
+# ---- what servers answer
+
+@pytest.mark.parametrize("has", [FolderFTP.has, ("SIZE", "MDTM"), ()], ids=["MLSD", "SIZE", "neither"])
+@pytest.mark.parametrize("codes", [(FolderFTP.codes, 550), ({}, 450), ({}, 550)], ids=["ftpd", "450", "550"])
+@pytest.mark.parametrize("folder", [False, True], ids=["empty card", "folder there"])
+def test_a_missing_file_by_any_code(tmp_path, monkeypatch, has, codes, folder):
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.ftp.has, (b.ftp.codes, b.ftp.other_code) = has, codes
+    b.card.mkdir()
+    if folder:
+        (b.card / "ff7-recomp-nx").mkdir()
+    new_out(b.out, V1)
+    assert b.go().uploaded == 2
+    ident = card_id(b.card)
+    assert b.go().uploaded == (0 if has else 2)
+    fill(b.out / "sd", V2)
+    assert b.go().uploaded == 2
+    assert files_of(b.card) == {**V2, ID[1:]: ident.encode() + b"\n"}
+    b.ftp.steps = []
+    shutil.rmtree(b.card)
+    b.card.mkdir()
+    assert b.go().uploaded == 2
+    # a server that can't tell whether a file is there: each is deleted first
+    assert len([s for s in b.ftp.steps if s[0] == "DELE"]) == (0 if has else 3)
+
+
+@pytest.mark.parametrize("code", [450, 550])
+@pytest.mark.parametrize("has", [FolderFTP.has, ("SIZE", "MDTM")], ids=["MLSD", "SIZE"])
+def test_an_id_that_cannot_be_read_is_unknown(tmp_path, monkeypatch, has, code):
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.ftp.has, b.ftp.codes = has, {"RETR": code}
+    b.start("another pc")
+    was = card_id(b.card)
+    b.ftp.unreadable = (ID,)
+    assert b.go().uploaded == 3
+    b.ftp.unreadable = ()
+    assert card_id(b.card) != was
+    assert {n: files_of(b.card)[n] for n in V1} == V1
+    assert b.go().uploaded == 0
+
+
+def test_a_listing_without_types(tmp_path, monkeypatch):
+    """Nothing can be skipped, as before; but what is listed is there, so the rename onto it isn't refused."""
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.ftp.types = False
+    new_out(b.out, V1)
+    b.card.mkdir()
+    for _ in range(2):
+        assert b.go().uploaded == 2
+    assert len(pushed(b.out)) == 1
+
+
+def test_an_id_that_cannot_be_read_in_a_folder_is_unknown(tmp_path, monkeypatch):
+    b = Breaks(tmp_path, monkeypatch, "folder")
+    b.start("another pc")
+
+    def read(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(sdcopy, "open", lambda p, mode: read() if str(p).endswith("card-id.txt") else open(p, mode),
+                        raising=False)
+    assert b.go().uploaded == 3
+    assert {n: files_of(b.card)[n] for n in V1} == V1
+
+
+def test_after_0_2_2_only_what_it_changed_is_sent(tmp_path, monkeypatch):
+    """0.2.2 put another build on a card with an id, over the other way than the next push goes: the files it changed
+    are sent, those both versions recorded alike are not, and its entries are used up."""
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.start("back to 0.2.2")
+    same = {"app/a.bin": V1["app/a.bin"], "ff7-recomp-nx/b.bin": V2["ff7-recomp-nx/b.bin"]}
+    fill(b.card, same)
+    now = pushed(b.out)
+    now["192.0.2.20:5000"]["/ff7-recomp-nx/b.bin"] = hashlib.sha256(V2["ff7-recomp-nx/b.bin"]).hexdigest()
+    (b.out / ".pushed.json").write_text(json.dumps(now))
+    rep = b.go(way="folder")
+    assert (rep.uploaded, rep.skipped, rep.kept) == (2, 1, 1)   # a.bin and boosters.txt
+    assert {n: files_of(b.card)[n] for n in V2} == V2
+    assert list(pushed(b.out)) == ["card:" + card_id(b.card)]
+
+
+@pytest.mark.parametrize("between", ["a card with an id", "a card without one", "another pc's card"])
+def test_after_0_2_2_on_one_of_two_cards(tmp_path, monkeypatch, between):
+    """0.2.2 wrote to the first card; the next push goes to the second. Then the first is still not taken for what it
+    was before 0.2.2."""
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    first, second = tmp_path / "first", tmp_path / "second"
+
+    def swap(old, new):
+        b.card.rename(old)
+        new.rename(b.card)
+
+    b.start("empty")
+    second.mkdir()
+    fill(b.out / "sd", V2)
+    b.go()
+    swap(first, second)
+    if between != "a card without one":
+        b.go(b.out if between == "a card with an id" else new_out(b.other, V1))
+    fill(first, V1)
+    b.by_0_2_2("folder")
+    b.go()
+    swap(second, first)
+    assert b.go().uploaded == 2
+    assert {n: files_of(b.card)[n] for n in V2} == V2
 
 
 # ---- progress, and a console that doesn't answer

@@ -33,6 +33,21 @@ class ConnectFailed(FtpToolError):
     """push() could not connect or log in, so nothing was sent; its text is the reason, its __cause__ the error."""
 
 
+class Unreadable(FtpToolError):
+    """A file that is there, but can't be read."""
+
+
+# a command refused on a connection that goes on; ftplib has 4xx and 5xx apart, but servers differ on which they use
+REFUSED = (ftplib.error_temp, ftplib.error_perm)
+
+
+def _none_there(e):
+    """Whether a refusal says that the file or folder isn't there (or can't be used just now: it looks the same). For
+    a missing file the console's ftpd answers 450 to RETR and 550 to the rest; not 421 or 425, which are about the
+    connection."""
+    return str(e)[:3] in ("450", "550")
+
+
 def _mtime_from_fact(s):
     """'YYYYMMDDHHMMSS[.sss]' (UTC, RFC 3659) -> epoch seconds."""
     s = s.strip()[:14]
@@ -104,13 +119,23 @@ class Conn:
                 mtime = _mtime_from_fact(facts["modify"]) if "modify" in facts else None
                 out[name] = (t, size, mtime)
             return out
-        except ftplib.error_perm:
-            # servers differ on a missing folder (550, 501): it is missing if we can't enter it
-            try:
-                self.ftp.cwd(rdir)
-            except ftplib.error_perm:
+        except REFUSED as e:
+            if isinstance(e, ftplib.error_temp) and not _none_there(e):
+                raise
+            # servers differ on a missing folder (450, 550, 501): it is missing if we can't enter it
+            if not self._enter(rdir):
                 return None
             raise
+
+    def _enter(self, rdir):
+        """Whether the folder is there (CWD)."""
+        try:
+            self.ftp.cwd(rdir)
+        except REFUSED as e:
+            if isinstance(e, ftplib.error_temp) and not _none_there(e):
+                raise
+            return False
+        return True
 
     def stat(self, rpath):
         """(size, mtime or None) of a remote file via SIZE/MDTM, or None if missing."""
@@ -118,8 +143,8 @@ class Conn:
             return None
         try:
             size = self.ftp.size(rpath)
-        except ftplib.error_perm as e:
-            if str(e).startswith("550"):
+        except REFUSED as e:
+            if _none_there(e):
                 return None
             raise
         mtime = None
@@ -135,9 +160,7 @@ class Conn:
         parent = posixpath.dirname(rdir)
         if parent != rdir:
             self.ensure_dir(parent)
-        try:
-            self.ftp.cwd(rdir)
-        except ftplib.error_perm:
+        if not self._enter(rdir):
             self.ftp.mkd(rdir)
         self._dirs.add(rdir)
 
@@ -146,8 +169,9 @@ class Conn:
         file under the real name (a partial seed file would be kept as the player's). The file it replaces is deleted
         just before the rename, because the console's file system refuses to rename onto an existing one: a break
         between the two leaves no file, and the next push sends it. A .part that a break left is overwritten then.
-        replace=False: the card is thought to have no such file, so none is deleted (if it has one after all, the
-        console refuses the rename). on_bytes(n) is called for each block sent."""
+        replace=False: the card is thought to have no such file, so none is deleted (a command costs the console some
+        27 ms, for 2,000 files; if there is one after all, the rename is refused). on_bytes(n) is called for each block
+        sent."""
         with open(local, "rb") as f:
             self._store(f, remote, mtime, on_bytes, replace)
 
@@ -159,29 +183,35 @@ class Conn:
         if replace:
             try:
                 self.ftp.delete(remote)
-            except ftplib.error_perm as e:
-                if not str(e).startswith("550"):   # 550: there was none (or it is open: then the rename is refused)
+            except REFUSED as e:
+                if not _none_there(e):   # none there (or it is open: then the rename is refused)
                     raise
         self.ftp.rename(part, remote)
         if mtime is not None and self.has_mfmt:
             try:
                 self.ftp.voidcmd(f"MFMT {_fact_from_mtime(mtime)} {remote}")
-            except ftplib.error_perm as e:
+            except REFUSED as e:
                 self.has_mfmt = False
                 self.note(f"MFMT failed ({e}): comparing mtimes as for a server without MFMT")
 
     def read_text(self, remote):
-        """The text of a small remote file, or None if the server refuses it (the code for a missing file varies)."""
+        """The text of a small remote file, or None if there is none; Unreadable if it is there, but refused."""
+        remote = _abs(remote)
+        can_tell = _can_tell(self)
+        if can_tell and not self.exists(remote):
+            return None
         blocks = []
         try:
-            self.ftp.retrbinary(f"RETR {_abs(remote)}", blocks.append)
-        except ftplib.error_perm:
-            return None
+            self.ftp.retrbinary(f"RETR {remote}", blocks.append)
+        except REFUSED as e:
+            if not can_tell and _none_there(e):
+                return None
+            raise Unreadable(f"{remote}: {e}") from e
         return b"".join(blocks).decode("utf-8", errors="replace")
 
-    def write_text(self, remote, text):
+    def write_text(self, remote, text, replace=True):
         """Write a small remote file, as put does."""
-        self._store(io.BytesIO(text.encode("utf-8")), remote)
+        self._store(io.BytesIO(text.encode("utf-8")), remote, replace=replace)
 
     def get(self, remote, local):
         remote = _abs(remote)
@@ -203,11 +233,11 @@ class Conn:
         self.ensure_dir(posixpath.dirname(dst))
         self.ftp.rename(src, dst)
 
-    def exists(self, rpath, listing=None):
-        """Whether a remote file is on the card: from the folder's MLSD listing when given, else SIZE."""
-        if listing is not None:
-            e = listing.get(posixpath.basename(rpath))
-            return bool(e and e[0] == "file")
+    def exists(self, rpath):
+        """Whether a remote file is on the card: from its folder's MLSD listing, or SIZE without MLSD. False when the
+        server has neither."""
+        if self.has_mlsd:
+            return posixpath.basename(rpath) in (self.list_dir(posixpath.dirname(rpath)) or {})
         return self.stat(rpath) is not None
 
 
@@ -223,6 +253,11 @@ def parse_target(s):
 
 def connect(host, port=DEFAULT_PORT, user="anonymous", password="", timeout=30.0):
     return Conn(host, port, user, password, timeout)
+
+
+def _can_tell(conn):
+    """Whether the server can say that a file is not there."""
+    return conn.has_mlsd or conn.has_size
 
 
 def _unchanged(conn, remote, size, mtime):
@@ -285,10 +320,16 @@ class Pushed:
             self._all[key] = entries or {}
         self.entries = self._all[key]
 
-    def drop(self, key):
-        """Forget key; returns its entries ({} for none)."""
-        entries = self._all.pop(key, None)
-        return entries if isinstance(entries, dict) else {}
+    def drop_addresses(self):
+        """Forget the entries under every address; returns whether there were any. Once a card has an id, only 0.2.2
+        (which knows no ids) makes such entries, and it doesn't say on which card: so of every card's entries, only
+        those stay that these have too, with the same hash."""
+        gone = [self._all.pop(key) for key in list(self._all) if not key.startswith("card:")]
+        gone = [entries for entries in gone if entries and isinstance(entries, dict)]
+        for card in filter(lambda entries: isinstance(entries, dict), self._all.values()):
+            for rpath in [p for p, sha in card.items() if any(entries.get(p) != sha for entries in gone)]:
+                del card[rpath]
+        return bool(gone)
 
     def sha(self, path):
         st = os.stat(path)
@@ -319,30 +360,40 @@ class Pushed:
 
 def open_pushed(conn, out, address_key, log=print):
     """The Pushed for the card behind conn, known by the id in its CARD_ID file: the same card at a new address, or in
-    the PC's reader after Wi-Fi, is sent nothing again. An id that this out folder does not know was written by another
-    one (or another PC), whose files are now on the card: nothing recorded here holds, and the card gets a new id, so
-    that the other one sees the same. A card without an id keeps the entries recorded under address_key ("<host>:<port>"
-    or "folder:<path>", as up to 0.2.2), moved to a new id.
+    the PC's reader after Wi-Fi, is sent nothing again.
+    - An id this out folder knows: its entries, less those that 0.2.2 may have made untrue (drop_addresses).
+    - An id it doesn't know, one that can't be read, or only the .part of one (a push broke off while it replaced the
+      id): another PC or build folder wrote to the card. Nothing recorded here holds, and the card gets a new id, so
+      that the other one sees the same.
+    - No id: the entries under address_key ("<host>:<port>" or "folder:<path>", as up to 0.2.2), moved to a new id.
+    None of the three leaves entries under any address: they may be of this card too, reached another way, and older.
     Each write comes before what relies on it, so that a break makes the next push send too much, never too little."""
     pushed = Pushed(out, address_key, log=log)
-    old = pushed.drop(address_key)
-    ident = (conn.read_text(CARD_ID) or "").strip()
-    has_id = re.fullmatch("[0-9a-f]{32}", ident) is not None
-    if has_id and pushed.knows("card:" + ident):
+    there = True
+    try:
+        text = conn.read_text(CARD_ID)
+        there = text is not None or not _can_tell(conn)
+        ident = (text or "").strip()
+        unknown = re.fullmatch("[0-9a-f]{32}", ident) is not None or conn.exists(CARD_ID + ".part")
+    except Unreadable:
+        ident, unknown = "", True
+    old = pushed.entries
+    dropped = pushed.drop_addresses()
+    if pushed.knows("card:" + ident):
         pushed.use("card:" + ident)
-        if old:
+        if dropped:
             pushed.save()
         return pushed
-    if has_id:
-        log("push: this card was last written from another computer or build folder: every file is sent")
-        if old:
-            # on disk too, before the card's id goes: a break between its delete and rename leaves a card without an
-            # id, and that card must not get these entries
-            old = {}
+    if unknown:
+        log("push: the card may hold files of another computer or build folder: every file is sent")
+        # the addresses' entries go on disk too, before the card's id does: a break between its delete and rename leaves
+        # a card without an id, which must not get them, whichever way the next push goes
+        old = {}
+        if dropped:
             pushed.save()
     ident = uuid.uuid4().hex
     # first on the card, and only then the entries: a break between the two leaves an id that nobody knows
-    conn.write_text(CARD_ID, ident + "\n")
+    conn.write_text(CARD_ID, ident + "\n", replace=there)
     pushed.use("card:" + ident, old)
     pushed.save()
     return pushed
@@ -367,7 +418,7 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
     if not os.path.isdir(localdir):
         raise FtpToolError(f"{localdir}: not a folder")
     remotedir = _abs(remotedir)
-    if seed_only and not (conn.has_mlsd or conn.has_size):
+    if seed_only and not _can_tell(conn):
         raise FtpToolError("the server has neither MLSD nor SIZE, so seed-only files can't be told from absent ones: "
                            "refusing to overwrite the card's copies (use --reseed to overwrite them)")
     if not (conn.has_mlsd or conn.has_mdtm):
@@ -382,16 +433,13 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
         rel = os.path.relpath(dirpath, localdir)
         rdir = remotedir if rel == "." else posixpath.join(remotedir, *rel.split(os.sep))
         listing = conn.list_dir(rdir) if conn.has_mlsd else None
+        names = {n.casefold() for n in listing or {}}   # the card's file system ignores the case
         for name in sorted(filenames):
             lpath = os.path.join(dirpath, name)
             st = os.stat(lpath)
             rpath = posixpath.join(rdir, name)
             if seed_only and not force:
-                if conn.has_mlsd:
-                    on_card = conn.exists(rpath, listing or {})
-                else:
-                    on_card = conn.exists(rpath)
-                if on_card:
+                if name.casefold() in names if conn.has_mlsd else conn.exists(rpath):
                     rep.kept += 1
                     print(f"kept {rpath} (seed-only: already on the card)")
                     if on_bytes:
@@ -413,8 +461,9 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
                 continue
             if pushed is not None:
                 pushed.forget(rpath)
-            # a seed file the card seems not to have: nothing to delete, and never the player's own by mistake
-            conn.put(lpath, rpath, mtime=st.st_mtime, on_bytes=on_bytes, replace=force or not seed_only)
+            # nothing to delete if the card has none; and never a seed file, which would be the player's own by mistake
+            there = name.casefold() in names if conn.has_mlsd else remote is not None or not conn.has_size
+            conn.put(lpath, rpath, mtime=st.st_mtime, on_bytes=on_bytes, replace=there and (force or not seed_only))
             if pushed is not None:
                 pushed.record(rpath, lpath)
             rep.uploaded += 1

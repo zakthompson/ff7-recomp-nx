@@ -65,10 +65,7 @@ class FolderConn:
         st = os.stat(p)
         return (st.st_size, int(st.st_mtime))
 
-    def exists(self, rpath, listing=None):
-        if listing is not None:
-            e = listing.get(rpath.rsplit("/", 1)[-1])
-            return bool(e and e[0] == "file")
+    def exists(self, rpath):
         return self.stat(rpath) is not None
 
     def put(self, local, remote, mtime=None, on_bytes=None, replace=True):
@@ -82,16 +79,18 @@ class FolderConn:
             raise
 
     def read_text(self, remote):
-        """The text of a small file, or None if it is not there."""
+        """The text of a small file, or None if there is none; ftp.Unreadable if it is there, but can't be read."""
         try:
             with open(self._local(remote), "rb") as f:
                 return f.read().decode("utf-8", errors="replace")
         except FileNotFoundError:
             return None
+        except OSError as e:
+            raise ftp.Unreadable(str(e)) from e
 
-    def write_text(self, remote, text):
+    def write_text(self, remote, text, replace=True):
         """Write a small file, as put does."""
-        self._store(io.BytesIO(text.encode("utf-8")), remote)
+        self._store(io.BytesIO(text.encode("utf-8")), remote, replace=replace)
 
     def _store(self, f, remote, mtime=None, on_bytes=None, replace=True):
         dst = self._local(remote)
