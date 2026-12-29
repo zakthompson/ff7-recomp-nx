@@ -77,7 +77,8 @@ def _exe(name):
 
 
 def package_dir(tc: Toolchain) -> str:
-    """The folder a player unzipped: the app folder when the LLVM is its llvm/, else the LLVM folder itself."""
+    """The folder that the tool belongs to: the package's own (files/, on macOS Contents/Resources in the app; from
+    source the repo) when the LLVM is its llvm/, else the LLVM folder itself."""
     app = os.path.abspath(app_dir())
     return app if os.path.abspath(tc.llvm_dir).startswith(app + os.sep) else tc.llvm_dir
 

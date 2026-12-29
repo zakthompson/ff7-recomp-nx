@@ -52,16 +52,37 @@ def builder_cmd() -> list:
     return [os.path.join(folder, "ff7nx-builder.exe" if sys.platform == "win32" else "ff7nx-builder")]
 
 
+START_ENVIRONMENT = "/proc/self/environ"   # Linux: this process's environment as it was when it started
+QT_PATHS = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH")   # what PyInstaller's pyi_rth_pyside6.py sets
+
+
 def system_env(env) -> dict:
-    """env for a program that is not this app. Frozen on Linux, PyInstaller puts the app's libraries first in
-    LD_LIBRARY_PATH and keeps what was there in LD_LIBRARY_PATH_ORIG (unset when nothing was): a system program that
-    loads the app's libraries may not start."""
+    """env, this process's environment, for a program that is not this app. Frozen on Linux, PyInstaller changes it:
+    - LD_LIBRARY_PATH has the app's libraries first, and what was there is in LD_LIBRARY_PATH_ORIG (unset when nothing
+      was): a system program that loads the app's libraries may not start;
+    - QT_PATHS name the app's folders alone: the desktop's Qt programs, a file manager or a browser's helper, would load
+      the app's older plugins. What the player had set (some systems need it) is kept nowhere but by the system.
+    Elsewhere env comes back as it is: the window starts no other program there itself, it asks Qt to open things."""
     env = dict(env)
     if is_frozen() and sys.platform.startswith("linux"):
         env.pop("LD_LIBRARY_PATH", None)
         if "LD_LIBRARY_PATH_ORIG" in env:
             env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
+        for name in QT_PATHS:
+            env.pop(name, None)
+        env.update(_at_start(QT_PATHS))
     return env
+
+
+def _at_start(names) -> dict:
+    """Those of names that this process's environment had when it started, {} when that can't be read."""
+    try:
+        with open(START_ENVIRONMENT, "rb") as f:
+            pairs = [entry.partition(b"=") for entry in f.read().split(b"\0")]
+    except OSError:
+        return {}
+    found = {os.fsdecode(name): os.fsdecode(value) for name, equals, value in pairs if equals}
+    return {name: found[name] for name in names if name in found}
 
 
 def selftest_data() -> str:

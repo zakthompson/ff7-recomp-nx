@@ -1286,7 +1286,7 @@ def test_a_broken_lock_file(program, app, monkeypatch, left):
 def test_self_test(tmp_path, monkeypatch):
     file = tmp_path / "result.txt"
     assert ff7nx_window.main(["--self-test", str(file)]) == 0
-    assert file.read_text(encoding="utf-8") == "PASS the window opens\n"
+    assert file.read_text(encoding="utf-8") == "PASS the window opens (offscreen)\n"   # Qt's name for the platform
 
     def fails():
         raise RuntimeError("because\nof this")
@@ -1390,7 +1390,7 @@ def test_the_program_without_any_stream(tmp_path):
             "sys.exit(ff7nx_window.main(['--self-test', sys.argv[1]]))")
     r = child(code, tmp_path, str(file))
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
-    assert file.read_text(encoding="utf-8") == "PASS the window opens\n"
+    assert file.read_text(encoding="utf-8") == "PASS the window opens (offscreen)\n"
 
 
 def test_without_qt(tmp_path):

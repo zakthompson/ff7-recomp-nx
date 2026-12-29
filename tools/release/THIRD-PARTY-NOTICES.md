@@ -91,8 +91,8 @@ licence text is.
 
 - Licence: LGPL-3.0-only (Qt is offered under other licences too; this is the one used here)
 - Version: 6.8.3, unmodified, from the `PySide6-Essentials` 6.8.3 wheel: Qt Core, Qt GUI and Qt Widgets, on macOS and
-  Linux Qt D-Bus, on Linux also Qt OpenGL and Qt Wayland's client libraries, and the plugins for the system's windows and
-  look. `tools/release/qt_parts.py` is the list
+  Linux Qt D-Bus, on Linux also Qt OpenGL and Qt Wayland's client libraries, and the plugins for the system's windows
+  and look and, on Linux, for dead keys and input methods. `tools/release/qt_parts.py` is the list
 - Source: <https://download.qt.io/archive/qt/6.8/6.8.3/submodules/> (qtbase, and qtwayland for Linux), and the release's
   source archive
 - Text: package `licenses/qt/LGPL-3.0-only.txt`, and `licenses/qt/GPL-3.0-only.txt`, which it refers to
@@ -125,8 +125,8 @@ in order to debug your changes to these libraries, by any means that takes.
 ### certifi
 
 - Licence: MPL-2.0
-- Version: 2026.11.20, unmodified: Mozilla's list of certificate authorities, for the app's connections to GitHub and
-  Steam
+- Version: 2026.11.20, unmodified: Mozilla's list of certificate authorities, for the app's connection to GitHub (the
+  update check)
 - Source: <https://github.com/certifi/python-certifi/tree/2026.11.20>; the list itself is a text file in the package,
   `certifi/cacert.pem`
 - Text: package `licenses/certifi/LICENSE`

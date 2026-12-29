@@ -488,6 +488,25 @@ def test_the_environment_other_programs_get(monkeypatch):
     assert frozen.system_env(env) == env
 
 
+def test_other_programs_dont_get_the_packages_qt(tmp_path, monkeypatch):
+    """PyInstaller's start of the window (pyi_rth_pyside6.py) writes the package's folders over what the player had set:
+    a Qt program that the window opens would load the package's plugins. The system still knows what was there."""
+    env = {"A": "1", "QT_PLUGIN_PATH": "/app/files/PySide6/Qt/plugins", "QML2_IMPORT_PATH": "/app/files/PySide6/Qt/qml"}
+    start = tmp_path / "environ"
+    monkeypatch.setattr(frozen, "START_ENVIRONMENT", str(start))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert frozen.system_env(env) == env
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert frozen.system_env(env) == {"A": "1"}   # it can't be read
+    start.write_bytes(b"A=2\0XQT_PLUGIN_PATH=/x\0QT_PLUGIN_PATH=/mine=1:/caf\xc3\xa9\0NAME\0")
+    assert frozen.system_env(env) == {"A": "1", "QT_PLUGIN_PATH": "/mine=1:/caf\u00e9"}
+    assert len(env) == 3   # the caller's is left alone
+    for platform in ("darwin", "win32"):
+        monkeypatch.setattr(sys, "platform", platform)
+        assert frozen.system_env(env) == env
+
+
 def test_the_frozen_builder_is_told_that_it_is_its_own_program(builds, monkeypatch):
     cmd = [sys.executable, "-c", "import os; print(os.environ.get('PYINSTALLER_RESET_ENVIRONMENT'))"]
     monkeypatch.delenv("PYINSTALLER_RESET_ENVIRONMENT", raising=False)

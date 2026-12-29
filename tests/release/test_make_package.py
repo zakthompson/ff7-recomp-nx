@@ -71,6 +71,7 @@ class Parts:
             self.window, self.builder = (os.path.join(contents, "MacOS", n) for n in ("ff7-recomp-nx", "ff7nx-builder"))
             self.bundle, resources = os.path.join(contents, "Frameworks"), os.path.join(contents, "Resources")
             self.plist()
+            write(os.path.join(contents, "_CodeSignature", "CodeResources"), b"PyInstaller's seal")
         else:
             self.dist = str(t / "dist")
             self.window = os.path.join(self.dist, "ff7-recomp-nx", "ff7-recomp-nx" + exe)
@@ -86,6 +87,8 @@ class Parts:
             os.symlink("../Resources/certifi", os.path.join(self.bundle, "certifi"))
         write(os.path.join(self.bundle, "capstone", "lib", mp.CAPSTONE_LIB[os_name]), b"\x7fELF capstone")
         write(os.path.join(self.bundle, "PySide6", "plugins", "platforms", mp.PLATFORM_PLUGIN[os_name]), b"qpa")
+        if os_name == "linux-x64":
+            write(os.path.join(self.bundle, "libxcb-cursor.so.0"), b"\x7fELF cursor")
         self.llvm = str(t / "llvm")
         bin_ = os.path.join(self.llvm, "bin")
         if links:   # as fetch_llvm.py unpacks macOS's and Linux's: clang and ld.lld are symlinks
@@ -126,8 +129,13 @@ class Parts:
 
     def make(self, env=ENV, **kw):
         if self.os_name == "macos-arm64":
-            return mp.zip_app(self.assemble(env, **kw), kw.get("version", self.version), self.out, env=env)
+            return mp.zip_app(self.sign(self.assemble(env, **kw)), kw.get("version", self.version), self.out, env=env)
         return mp.make_package(self.os_name, *self._args(kw), self.out, root=self.root, env=env)
+
+    @staticmethod
+    def sign(app):
+        write(os.path.join(app, "Contents", "_CodeSignature", "CodeResources"), b"seal")
+        return app
 
     def nothing_written(self):
         return not any(os.path.exists(d) and os.listdir(d) for d in (self.out, str(self.tmp / "signed")))
@@ -285,12 +293,52 @@ def test_the_app_is_assembled_whole(tmp_path):
 def test_what_signing_adds_is_packed(tmp_path):
     """The seal, and the ticket that `stapler staple` puts into the app."""
     p = mac(tmp_path)
-    app = p.assemble()
-    write(os.path.join(app, "Contents", "_CodeSignature", "CodeResources"), b"seal")
+    app = p.sign(p.assemble())
     write(os.path.join(app, "Contents", "CodeResources"), b"ticket")
     with zipfile.ZipFile(mp.zip_app(app, V, p.out, env=ENV)) as z:
         assert z.read("ff7-recomp-nx.app/Contents/_CodeSignature/CodeResources") == b"seal"
         assert z.read("ff7-recomp-nx.app/Contents/CodeResources") == b"ticket"
+
+
+def test_an_app_that_was_not_signed_is_not_packed(tmp_path):
+    """PyInstaller's seal, which doesn't cover the whole app, must not pass for the one that is missing. What the
+    libraries in it have of their own stays."""
+    p = mac(tmp_path)
+    write(os.path.join(p.bundle, "QtCore.framework", "Versions", "A", "_CodeSignature", "CodeResources"), b"Qt's")
+    app = p.assemble()
+    contents = os.path.join(app, "Contents")
+    assert not os.path.exists(os.path.join(contents, "_CodeSignature"))
+    assert os.path.exists(os.path.join(contents, "Frameworks", "QtCore.framework", "Versions", "A", "_CodeSignature",
+                                       "CodeResources"))
+    with pytest.raises(mp.PackageError, match="is not signed"):
+        mp.zip_app(app, V, p.out, env=ENV)
+    assert not os.path.exists(p.out)
+    mp.zip_app(p.sign(app), V, p.out, env=ENV)
+
+
+def test_zip_app_refuses_names_that_differ_only_in_case(tmp_path, monkeypatch):
+    """A disk that tells them apart can hold both; most Macs' can't, nor can the one these tests may run on."""
+    p = mac(tmp_path)
+    app = p.sign(p.assemble())
+    walk = mp._walk
+
+    def with_a_second(base, arc_base, os_name, entries):
+        walk(base, arc_base, os_name, entries)
+        entries.append((f"{arc_base}/Contents/Resources/license", os.path.join(app, "Contents", "Info.plist"), "file"))
+
+    monkeypatch.setattr(mp, "_walk", with_a_second)
+    with pytest.raises(mp.PackageError, match="LICENSE comes twice"):
+        mp.zip_app(app, V, p.out, env=ENV)
+
+
+def test_linux_brings_the_library_that_qt_needs_for_x11(tmp_path):
+    """Ubuntu's desktop doesn't have it: without it no window opens there. PyInstaller takes it from the machine that
+    freezes, and says nothing when that has none."""
+    p = Parts(tmp_path)
+    os.remove(os.path.join(p.bundle, "libxcb-cursor.so.0"))
+    with pytest.raises(mp.PackageError, match=r"missing libxcb-cursor\.so\.0"):
+        p.make()
+    assert p.nothing_written()
 
 
 @pytest.mark.parametrize("gone,why", [
@@ -302,7 +350,7 @@ def test_what_signing_adds_is_packed(tmp_path):
     ("Frameworks/capstone", "libcapstone.dylib"), ("Frameworks/PySide6", "libqcocoa.dylib")])
 def test_an_app_that_is_not_whole_is_not_packed(gone, why, tmp_path):
     p = mac(tmp_path)
-    app = p.assemble()
+    app = p.sign(p.assemble())
     path = os.path.join(app, "Contents", *gone.split("/"))
     (shutil.rmtree if os.path.isdir(path) else os.remove)(path)
     with pytest.raises(mp.PackageError) as e:
@@ -314,7 +362,7 @@ def test_an_app_that_is_not_whole_is_not_packed(gone, why, tmp_path):
 def test_zip_app_refuses_what_was_changed_after(tmp_path):
     """The app is signed, and more, between the two steps: every refusal holds for the second as well."""
     p = mac(tmp_path)
-    app = p.assemble()
+    app = p.sign(p.assemble())
     with pytest.raises(mp.PackageError, match=rf"VERSION is {re.escape(V)}, not 0\.2\.0|is not kit-switch1-0\.2\.0"):
         mp.zip_app(app, "0.2.0", p.out, env=ENV)
     with pytest.raises(mp.PackageError, match="not a version"):
@@ -614,7 +662,7 @@ def test_an_app_with_a_link_out_of_it_is_refused(tmp_path):
     with pytest.raises(mp.PackageError, match=r"Frameworks/extra links to "):
         p.make()
     os.remove(os.path.join(p.bundle, "extra"))
-    app = p.assemble()
+    app = p.sign(p.assemble())
     write(tmp_path / "signed" / "neighbour")
     os.symlink("../../../neighbour", os.path.join(app, "Contents", "Frameworks", "extra"))
     with pytest.raises(mp.PackageError, match=r"Frameworks/extra links to "):
@@ -640,13 +688,14 @@ def test_cli_macos(tmp_path, capsys):
     out = str(tmp_path / "signed")
     rest = ["--dist", p.dist, "--llvm", p.llvm, "--kit", p.kits[0], "--kit", p.kits[1], "--version", V, "--out", out]
     assert mp.main(["--os", "macos-arm64", "--assemble"] + rest) == 0 and mp.main(["--assemble"] + rest) == 0
-    app = os.path.join(out, "ff7-recomp-nx.app")
+    app = p.sign(os.path.join(out, "ff7-recomp-nx.app"))
     assert mp.main(["--zip-app", app, "--version", V, "--out", p.out]) == 0
     assert os.listdir(p.out) == [f"ff7-recomp-nx-{V}-macos-arm64.zip"]
     capsys.readouterr()
     for argv, why in ((["--os", "macos-arm64"] + rest, "two steps"),
                       (["--os", "linux-x64", "--assemble"] + rest, "--assemble is macOS's"),
-                      (["--zip-app", app, "--out", p.out], "required: --version"), (["--zip-app", app] + rest, "takes only"),
+                      (["--zip-app", app, "--out", p.out], "required: --version"),
+                      (["--zip-app", app] + rest, "takes only"),
                       (["--assemble", "--version", V, "--out", out], "required: --dist"), (rest, "--os is required")):
         assert mp.main(argv) == 64, argv
         assert why in capsys.readouterr().err, argv

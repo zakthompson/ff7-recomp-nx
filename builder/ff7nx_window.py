@@ -3,9 +3,10 @@
 
 usage: ff7nx_window.py                    open the window
        ff7nx_window.py --self-test FILE   check that the window works on this computer, without showing one: a line
-                                          PASS <name> or FAIL <name>: <why> for each check in FILE. In a package it also
-                                          checks the package's parts, and that a safe connection to GitHub, which the
-                                          update check needs, can be made; from source it doesn't use the network
+                                          PASS <name> or FAIL <name>: <why> for each check in FILE, the first with Qt's
+                                          name for the platform it ran on, as in (xcb). In a package it also checks
+                                          the package's parts, and that a safe connection to GitHub, which the update
+                                          check needs, can be made; from source it doesn't use the network
 Exit codes: 0; 1 a failed check, no Qt, or a window that is open already; 64 usage.
 
 A program with a window may have no console: it never reads stdin or writes to stdout, and stderr is used only where
@@ -195,6 +196,7 @@ def _window_opens():
         raise errors[0]
     if not drawn:
         raise RuntimeError("nothing was drawn")
+    return app.platformName()   # a log shows whether it was the system's own or "offscreen"
 
 
 def _same_version():
@@ -230,7 +232,7 @@ def _https_works():
         pass
 
 
-# (name, check): a check returns when all is well, else it raises with the reason
+# (name, check): a check returns when all is well, with a word for the log or None, else it raises with the reason
 SELF_TESTS = [("the window opens", _window_opens)]
 PACKAGE_TESTS = [("the builder has the window's version", _same_version),
                  ("LLVM and both kits are there", _parts_there),
@@ -243,8 +245,8 @@ def self_test(path) -> int:
         with open(path, "w", encoding="utf-8", errors="backslashreplace") as f:
             for name, test in SELF_TESTS + (PACKAGE_TESTS if frozen.is_frozen() else []):
                 try:
-                    test()
-                    line = f"PASS {name}"
+                    word = test()
+                    line = f"PASS {name}" + (f" ({word})" if word else "")
                 except Exception as e:
                     line, code = f"FAIL {name}: {' '.join(str(e).split()) or type(e).__name__}", 1
                 print(line, file=f, flush=True)

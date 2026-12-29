@@ -7,9 +7,10 @@ own icon (a PNG, which QtGui reads itself) and never uses Qt's network or its tr
 
 - Libraries: LIBRARIES, whatever else is linked by a plugin that stays out.
 - Plugins: the system's own platform and "offscreen" (a window without a screen: the self-test's way out), the system's
-  look, and on Linux what X11 and Wayland windows and the desktop's theme need. Two of Wayland's kinds of plugin aren't
-  for windows or can't work here: those for a Wayland server ("-server", they need QtQuick), and the window frame
-  "adwaita", which needs QtSvg; Qt would choose it on GNOME for its name alone, and the window would have no frame.
+  look, and on Linux what X11 and Wayland windows, the desktop's theme, dead keys (compose) and input methods (ibus)
+  need. Two of Wayland's kinds of plugin aren't for windows or can't work here: those for a Wayland server ("-server",
+  they need QtQuick), and the window frame "adwaita", which needs QtSvg; Qt would choose it on GNOME for its name alone,
+  and the window would have no frame.
 - opengl32sw.dll (20 MB, Windows): OpenGL without a graphics card, and nothing here draws with OpenGL.
 - Linux's system libraries: GTK (the theme's) is the player's own, with its settings and icons. It loads the player's
   glib, fontconfig, X11 and so on, and an older copy of one of those in the package would take its place and break it. A
@@ -27,6 +28,7 @@ BINDINGS = {"Core", "Gui", "Widgets"}   # Python's side of them
 PLUGINS = {"darwin": {"platforms": {"qcocoa", "qoffscreen"}, "styles": None},
            "win32": {"platforms": {"qwindows", "qoffscreen"}, "styles": None},
            "linux": {"platforms": {"qxcb", "qoffscreen", "qwayland-egl", "qwayland-generic"}, "platformthemes": None,
+                     "platforminputcontexts": {"composeplatforminputcontextplugin", "ibusplatforminputcontextplugin"},
                      "styles": None, "xcbglintegrations": None, "wayland-decoration-client": {"bradient"},
                      "wayland-graphics-integration-client": None, "wayland-shell-integration": None}}
 LINUX_BROUGHT = re.compile(r"lib(xcb-|xkbcommon)")

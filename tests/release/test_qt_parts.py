@@ -53,6 +53,7 @@ PACKED = {
         "libQt6Core.so.6", QT + "lib/libicudata.so.73", QT + "lib/libicui18n.so.73", "libicuuc.so.73",
         *(f"{QT}plugins/platforms/lib{p}.so" for p in ("qxcb", "qoffscreen", "qwayland-egl", "qwayland-generic")),
         *(f"{QT}plugins/platformthemes/lib{p}.so" for p in ("qgtk3", "qxdgdesktopportal")),
+        *(f"{QT}plugins/platforminputcontexts/lib{p}platforminputcontextplugin.so" for p in ("compose", "ibus")),
         *(f"{QT}plugins/xcbglintegrations/libqxcb-{p}-integration.so" for p in ("egl", "glx")),
         QT + "plugins/wayland-decoration-client/libbradient.so",
         *(f"{QT}plugins/wayland-graphics-integration-client/lib{p}.so" for p in GRAPHICS),
@@ -114,10 +115,12 @@ def test_windows_names_as_pyinstaller_gives_them():
 
 
 def test_no_plugin_is_packed_without_what_it_links():
-    """On Linux and Windows no wheel is installed here: what the packed plugins link of Qt, as objdump -p says."""
+    """On Linux and Windows no wheel is installed here: what the packed plugins link of Qt, as objdump -p says
+    (docs/RELEASING.md, "With a new Qt version", has the commands)."""
     links = {"qxcb": "XcbQpa Gui Core", "qwayland-egl": "WaylandEglClientHwIntegration WaylandClient OpenGL Gui Core",
              "bradient": "WaylandClient Gui Core", "wl-shell-plugin": "WlShellIntegration WaylandClient Gui Core",
-             "qgtk3": "Gui DBus Core", "vulkan-server": "OpenGL WaylandClient Gui Core"}
+             "qgtk3": "Gui DBus Core", "vulkan-server": "OpenGL WaylandClient Gui Core",
+             "composeplatforminputcontextplugin": "Gui Core", "ibusplatforminputcontextplugin": "Gui DBus Core"}
     for plugin, modules in links.items():
         assert any(n.endswith(f"/lib{plugin}.so") for n in PACKED["linux"]), plugin
         for m in modules.split():

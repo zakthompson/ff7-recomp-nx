@@ -19,12 +19,13 @@ README.md and files/. files/ holds the builder's program, what both programs loa
 THIRD-PARTY-NOTICES.md and licenses/ (this folder's notices, and the licence texts of the programs' parts:
 tools/release/licenses/package/). The zip of macOS holds ff7-recomp-nx.app alone, with llvm/, kit/ and the texts, the
 readme too, in its Contents/Resources. An app is signed as a whole, so macOS takes two steps: --assemble puts the app
-together (--dist is only read), then it is signed, then --zip-app packs it. PyInstaller's own signature doesn't cover
-what --assemble adds: an app that isn't signed again after it is called damaged on another Mac.
+together (--dist is only read), then it is signed, then --zip-app packs it. --assemble leaves out the app's seal that
+PyInstaller made (Contents/_CodeSignature): it doesn't cover what is added, and macOS would call the app damaged.
 
 It is refused, and nothing written, when:
   - a part is missing: those above, or in what PyInstaller made capstone's native library (the lift cannot run without
-    it), Qt's plugin for the system (no window without it) or certifi's certificates (no update check, no Steam);
+    it), Qt's plugin for the system (no window without it), on Linux the library this one needs for X11 that Ubuntu's
+    desktop lacks (libxcb-cursor), or certifi's certificates (no update check);
   - two files would get the same name (the case of letters doesn't count: it doesn't on Windows and macOS);
   - --kit is not given exactly twice, once per console (the line names the kit that is missing, given more than once, or
     not one of the two), or a kit's VERSION is not V, or its CONSOLE file (none: switch2) is not its name's;
@@ -37,8 +38,9 @@ It is refused, and nothing written, when:
     ($RUNNER_ENVIRONMENT github-hosted) the home folder is the runner's (/home/runner, /Users/runner,
     C:\\Users\\runneradmin): not personal, and what LLVM's and Python's own release builds hold too, so it is not
     looked for there (logged);
-  - a symlink points outside its folder (outside the app), or at nothing.
---zip-app asks all of this again of the app it is given: it was in other hands since --assemble.
+  - a symlink points outside its folder (outside the app), or at nothing;
+  - the app that --zip-app is given has no seal: the signing between the two steps was forgotten.
+--zip-app also asks all the rest again of the app it is given: it was in other hands since --assemble.
 
 Symlinks (LLVM's bin/clang and bin/ld.lld on macOS and Linux: lld picks its flavour from its name, so ld.lld must stay
 ld.lld; those that PyInstaller and Qt's frameworks have in an app) are stored as symlinks for macOS and Linux: Archive
@@ -73,7 +75,9 @@ APP = "ff7-recomp-nx.app"
 CAPSTONE_LIB = {"windows-x64": "capstone.dll", "macos-arm64": "libcapstone.dylib", "linux-x64": "libcapstone.so"}
 # Qt's plugin for the system's windows, without which none opens
 PLATFORM_PLUGIN = {"windows-x64": "qwindows.dll", "macos-arm64": "libqcocoa.dylib", "linux-x64": "libqxcb.so"}
+XCB_CURSOR = "libxcb-cursor.so.0"   # libqxcb.so's; PyInstaller takes it from the machine that freezes, if it is there
 CERTIFICATES = "cacert.pem"   # certifi's
+SEAL = f"{APP}/Contents/_CodeSignature/"   # the whole app's signature; the libraries in it have their own
 PACKAGE_NAME = "ff7-recomp-nx-{version}-{os}"
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
 NOTICES = os.path.join("tools", "release", "THIRD-PARTY-NOTICES.md")
@@ -351,6 +355,7 @@ def parts(os_name, dist, llvm, kits, version, root=ROOT):
     entries = [(at.top + "/", dist, "dir")]
     if mac:
         _walk(dist, at.top, os_name, entries)
+        entries = [e for e in entries if not e[0].startswith(SEAL)]
     else:
         for program, own in ((window, {FILES}), (builder, set())):
             folder = os.path.dirname(program)
@@ -407,6 +412,8 @@ def lacks(entries, os_name, version):
             out.append(f"missing {what}: {arc}")
     for name, what in ((CAPSTONE_LIB[os_name], 'capstone\'s native library (the spec\'s collect_all("capstone"))'),
                        (PLATFORM_PLUGIN[os_name], "Qt's plugin for the system (tools/release/qt_parts.py)"),
+                       *([(XCB_CURSOR, "which Qt needs for X11 windows (Ubuntu: libxcb-cursor0, installed before "
+                                       "PyInstaller runs)")] if os_name == "linux-x64" else []),
                        (CERTIFICATES, "certifi's certificates")):
         if name not in names:
             out.append(f"missing {name}, {what}: PyInstaller did not bundle it")
@@ -590,7 +597,10 @@ def zip_app(app, version, out, *, env=None):
         raise PackageError(f"missing --zip-app's app: {app}")
     entries = [(APP + "/", app, "dir")]
     _walk(app, APP, MACOS, entries)
-    entries = _in_order(entries, Places(MACOS, version))
+    entries = _in_order(_one_of_each(entries), Places(MACOS, version))
+    if not any(e[0] == SEAL + "CodeResources" for e in entries):
+        raise PackageError(f"{app} is not signed as a whole ({SEAL}CodeResources is missing): sign it after --assemble "
+                           "(codesign), then --zip-app")
     _checked(entries, MACOS, version, env)
     return _zip(entries, MACOS, version, out)
 

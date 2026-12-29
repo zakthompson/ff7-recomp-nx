@@ -117,7 +117,22 @@ With `<V>` the version and `<N>` the candidate's number:
    Each checksum line must say OK; the sums are those Qt publishes beside each archive (`.sha256`).
    Take the pins from the tag's `tools/setup.sh` and `tools/fetch_deps.sh` if they changed. With a new Qt version, also
    change `tools/release/qt-sources.sha256`, run `tools/release/qt_licenses.py` on the unpacked qtbase and qtwayland,
-   and read what changed. This repository's own patches to the kit's are in the tag's `patches/`.
+   and read what changed. The list of what is packed (`tools/release/qt_parts.py`) and the table of what the plugins
+   link (`test_no_plugin_is_packed_without_what_it_links` in `tests/release/test_qt_parts.py`) were made by hand from
+   the wheels. Make them again from the new Linux wheel (any system will do):
+
+   ```
+   python -m pip download --no-deps --only-binary=:all: --python-version 3.12 --platform manylinux_2_28_x86_64 \
+     -d build/qt-linux PySide6-Essentials==<version>
+   unzip -q build/qt-linux/*.whl -d build/qt-linux/x
+   for f in build/qt-linux/x/PySide6/Qt/plugins/*/*.so; do echo "$f"; objdump -p "$f" | grep 'NEEDED *libQt6'; done
+   ```
+
+   For each plugin that `qt_parts.py` packs, every `libQt6<name>` in this list must be in its `LIBRARIES`: add the
+   library (and look the same way at what it links itself, in `Qt/lib/`), or leave the plugin out. Look at the plugins
+   with new names too: where `PLUGINS` says `None`, every plugin of that kind is packed; elsewhere only those named.
+   For Windows take `--platform win_amd64`, `PySide6/plugins/*/*.dll` and `grep 'DLL Name: Qt6'`.
+   This repository's own patches to the kit's sources are in the tag's `patches/`.
 5. **Run the release workflow** for the tag: Actions > release > Run workflow, or
 
    ```
