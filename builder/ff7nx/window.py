@@ -27,7 +27,7 @@ TITLE = "ff7-recomp-nx builder"
 PROJECT = "https://github.com/zakthompson/ff7-recomp-nx"
 TYPING = 300        # ms without a change before what is typed is checked
 TICK = 200          # ms between two looks at the log's new lines and the time left
-LOOK_AGAIN = 2000   # ms between two looks for a card that isn't there: putting one in may not activate the window
+LOOK_AGAIN = 2000   # ms between two looks for a card: putting one in or taking it out may not activate the window
 DIALOG_WAIT = 1000  # ms for finding out where a folder dialog starts; then it opens anywhere
 STOP_SECONDS = 10   # a build that is still there this long after its stop doesn't hold the window any longer
 LINE = 2000         # characters of a log line shown in the details
@@ -235,8 +235,11 @@ class MainWindow(QWidget):
         self._refresh()
 
     def _look_for_card(self):
+        """One that isn't there may be put in. On the end page also one that is there may be taken out: Try again is for
+        a card that is in. Not while a run goes on or gets ready, which has the card to itself."""
         if (self.target.isVisible() and self.target.to_sd.isChecked() and self.target.sd.text()
-                and self._target and not self._target.ok and not self._target_checks.busy):
+                and self._target and not self._target_checks.busy and not self._prep and not self._runs
+                and (not self._target.ok or self.stack.currentWidget() is self.end)):
             self._check_target()
 
     def _console_changed(self):
@@ -406,11 +409,11 @@ class MainWindow(QWidget):
 
     def _event(self, run, event):
         if run is self._run:
-            sent = run.bar.step == "send"
+            cost = self._cost_of_stop
             run.bar.feed(event)
             self.building.show_bar(run.bar)
-            if not sent and run.bar.step == "send" and self._question and self._question.text() == CLOSE_TITLE:
-                self._ask_to_close()   # anew: it costs more now, and a system's own question can't change its text
+            if self._cost_of_stop != cost and self._question and self._question.text() == CLOSE_TITLE:
+                self._ask_to_close()   # anew: it costs something else now, and a system's own question can't change
 
     def _tick(self):
         """The log's lines in one go: thousands a second would keep the window from anything else."""
@@ -492,8 +495,13 @@ class MainWindow(QWidget):
         else:
             self._ask_to_close()
 
+    @property
+    def _cost_of_stop(self) -> str:
+        step = self._run.bar.step
+        return PARTLY if step == "send" else outcome.STARTS_OVER if step == "translate" else KEPT
+
     def _ask_to_close(self):
-        self._ask(CLOSE_TITLE, PARTLY if self._run.bar.step == "send" else KEPT, "Yes", "No", self._stop_and_close)
+        self._ask(CLOSE_TITLE, self._cost_of_stop, "Yes", "No", self._stop_and_close)
 
     def _stop_and_close(self):
         self._closing = True

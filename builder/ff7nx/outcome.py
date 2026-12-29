@@ -10,6 +10,8 @@ from . import events
 
 HOLD_R = "Hold R while you start any game to open the homebrew menu, choose ff7-recomp-nx, and press Play."
 NOT_SENT = {"sd": "The files weren't copied to the SD card", "ftp": "The files weren't sent to the console"}
+# what a stop before the send step costs. An unfinished translation is thrown away
+GOES_ON, STARTS_OVER = "The next build goes on from here.", "The next build starts from the beginning."
 # {again}: "Try again" or "Build again"
 TEXTS = {
     "package": "Some of this program's files are missing. Unzip the whole download again and start it from there.",
@@ -57,7 +59,7 @@ def describe(end: dict, step: str, target: str, platform: str) -> Outcome:
         return Outcome("Done", card + HOLD_R, retry, log=False)
     if kind == "stopped":
         text = ("The files on the card aren't complete, so the game may not start. Press Try again to send the rest."
-                if sending else "The next build goes on from here.")
+                if sending else STARTS_OVER if step == "translate" else GOES_ON)
         return Outcome("Stopped", text, retry, log=False)
 
     log = kind not in ("game", "unreachable")

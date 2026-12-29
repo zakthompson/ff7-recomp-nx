@@ -666,6 +666,46 @@ def test_try_again_when_the_card_is_back(win, place, monkeypatch):
     win.until(win.retry.isEnabled)
 
 
+def test_try_again_follows_the_card_by_itself(win, place, monkeypatch):
+    """The first look may come while the system still has the folder of a card that was pulled."""
+    looks, busy, most, real = [], [], [], form.check_target
+
+    def check(*a):
+        busy.append(True)
+        most.append(len(busy))
+        looks.append(threading.current_thread())
+        time.sleep(0.01)
+        busy.pop()
+        return real(*a)
+
+    monkeypatch.setattr(form, "check_target", check)
+    win.win._looks.setInterval(5)
+    win.settle(0.1)
+    assert not looks   # the form, with a card that is there: only when the window is activated
+    win.begin().step("send")
+    looks.clear()
+    win.settle(0.1)
+    assert not looks   # not during a run
+    win.finish("card_gone")
+    win.until(win.retry.isEnabled)
+    for _ in range(2):
+        os.rename(place.card, place.card + "-out")
+        win.until(lambda: not win.retry.isEnabled())
+        assert win.says("targetNote") == GONE
+        os.rename(place.card + "-out", place.card)
+        win.until(win.retry.isEnabled)
+    assert max(most) == 1 and threading.main_thread() not in looks
+    release = threading.Event()
+    monkeypatch.setattr(window.jobs, "get_ready", lambda *a: release.wait(10) and ("no", "", []))
+    win.retry.click()
+    win.settle(0.05)   # a look that was under way
+    looks.clear()
+    win.settle(0.1)
+    assert not looks   # nor while one gets ready
+    release.set()
+    win.until(lambda: win.question)
+
+
 @pytest.mark.parametrize("kind", ["disk_full", "blocked", "unknown", "card_gone"])
 def test_build_again(win, place, kind, monkeypatch):
     """The ending says "press Build again": the button is there, and it is the default."""
@@ -935,6 +975,19 @@ def test_the_close_question_follows_the_build(win):
     assert r.stops == 1
     r.end("stopped")
     win.until(lambda: not win.win.isVisible())
+
+
+def test_the_close_question_while_translating(win):
+    """An unfinished translation is thrown away: nothing is kept."""
+    r = win.begin()
+    r.step("translate", 10)
+    win.until(lambda: win.win._run.bar.step == "translate")
+    win.win.close()
+    assert win.question.informativeText() == "The next build starts from the beginning."
+    r.step("build", 1)
+    win.until(lambda: "is kept" in win.question.informativeText())
+    win.answer("No")
+    assert r.stops == 0
 
 
 def test_close_after_cancel_does_not_ask(win):

@@ -16,6 +16,7 @@ No part of a build may stay behind, whichever way it ends:
 import contextlib
 import ctypes
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -29,6 +30,9 @@ GRACE = 5.0   # seconds from the asking to the force: a builder that listens nee
 AWAKE_GRACE = 2.0   # what keeps the computer awake ends at once; no build's end waits longer for it
 CAFFEINATE = "/usr/bin/caffeinate"
 STOPPED = {"event": "end", "code": 130, "kind": "stopped", "message": ""}
+# the builder's own words for why it fails (ff7nx_build's Log.fail and its usage errors); any other line only says what
+# it was doing
+ERROR = re.compile(r"(?:\[builder\] \w+: (?:failed|refused)|[\w.-]+: error): (.+)")
 
 
 class _Group:
@@ -241,9 +245,10 @@ class Runner:
         self._call(self.on_end, end)
         self._done.set()
 
-    def _ending(self, code, kind, message):
+    def _ending(self, code, kind, message, **more):
         """The end of a builder that didn't tell its own. code: None when it never ran."""
-        return dict(STOPPED) if self._stopping else {"event": "end", "code": code, "kind": kind, "message": message}
+        return dict(STOPPED) if self._stopping else {"event": "end", "code": code, "kind": kind, "message": message,
+                                                     **more}
 
     def _build(self):
         if self._stopping:
@@ -267,7 +272,7 @@ class Runner:
         guard = threading.Thread(target=self._guard, args=(p, tree), name="builder's end", daemon=True)
         guard.start()
         try:
-            end, last = self._read(p.stdout)
+            end, why, last = self._read(p.stdout)
             guard.join()
         finally:
             if self._force:
@@ -277,7 +282,7 @@ class Runner:
                 with contextlib.suppress(OSError):
                     f.close()
             awake.end()
-        return end or self._ending(p.returncode, "unknown", last)
+        return end or self._ending(p.returncode, "unknown", why, last=last)   # last: for the window's log
 
     def _guard(self, p, tree):
         """Waits for the builder's end, then ends what it left: a compiler that still runs, and that could hold the
@@ -288,17 +293,19 @@ class Runner:
             self._tree = None
 
     def _read(self, stream):
-        """Hands out the lines up to the stream's end. Returns the end event, None without one, and the last line of
-        the log that says something."""
-        end, last = None, ""
+        """Hands out the lines up to the stream's end. Returns the end event, None without one, the last error that the
+        builder printed as one, "" without one, and the last line of the log that says something."""
+        end, why, last = None, "", ""
         for raw in stream:
             line = raw.decode("utf-8", errors="replace").removesuffix("\n").removesuffix("\r")
             event = _event(line)
             if event is None:
                 last = line if line.strip() else last
+                error = ERROR.match(line)
+                why = error[1] if error else why
                 self._call(self.on_line, line)
             elif event.get("event") == "end":
                 end = event
             else:
                 self._call(self.on_event, event)
-        return end, last
+        return end, why, last

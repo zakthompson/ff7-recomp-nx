@@ -104,7 +104,14 @@ def test_stopped_in_the_send_step(target):
         "rest.", retry=True, log=False)
 
 
-@pytest.mark.parametrize("step", ["", "translate", "build", "prepare"])
+def test_stopped_while_translating():
+    """An unfinished translation is thrown away."""
+    for target in ("sd", "ftp"):
+        assert describe("stopped", "Stopped.", "translate", target) == outcome.Outcome(
+            "Stopped", "The next build starts from the beginning.", retry=False, log=False)
+
+
+@pytest.mark.parametrize("step", ["", "build", "prepare"])
 def test_stopped_before(step):
     assert describe("stopped", "Stopped.", step) == outcome.Outcome(
         "Stopped", "The next build goes on from here.", retry=False, log=False)

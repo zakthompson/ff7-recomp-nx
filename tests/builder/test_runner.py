@@ -155,7 +155,7 @@ def test_events_and_lines_are_separated(builds):
                              {"event": "progress", "step": "build", "done": 1, "total": 2},
                              {"event": "step", "step": "send"}]
     assert b.of("line") == ["[builder] one", "", "@ff7nx {broken", "@ff7nx 3", "bad \ufffd\ufffd( text", "no newline"]
-    assert b.of("end") == [{"event": "end", "code": 0, "kind": "unknown", "message": "no newline"}]
+    assert b.of("end") == [{"event": "end", "code": 0, "kind": "unknown", "message": "", "last": "no newline"}]
     assert b.got[-1][0] == "end"
     assert len(b.threads) == 1 and threading.main_thread() not in b.threads
 
@@ -175,7 +175,7 @@ def test_the_end_comes_after_everything_else(builds):
 def test_the_end_waits_for_a_builder_that_closed_its_output(builds, monkeypatch):
     monkeypatch.setattr(runner, "AWAKE_GRACE", 0)   # caffeinate waits for the builder too: that would hide it
     b = builds("mute").run()
-    assert b.of("end") == [{"event": "end", "code": 4, "kind": "unknown", "message": ""}]
+    assert b.of("end") == [{"event": "end", "code": 4, "kind": "unknown", "message": "", "last": ""}]
     assert b.at_end == (False, [True])
 
 
@@ -200,8 +200,20 @@ def test_end_comes_once_when_the_builder_dies(builds):
     t0 = time.monotonic()
     b = builds("dies").run()
     assert time.monotonic() - t0 < 10
-    assert b.of("end") == [{"event": "end", "code": 7, "kind": "unknown", "message": "the last words"}]
+    assert b.of("end") == [{"event": "end", "code": 7, "kind": "unknown", "message": "",
+                            "last": "the last words"}]   # what it was doing is no reason: only for the window's log
     assert len(b.pids()) == 2 and all(_ended(p) for p in b.pids())
+
+
+@pytest.mark.parametrize("said, why", [
+    (r"[builder] link: failed: no room\n[builder] ld.lld: more\n", "no room"),
+    (r"[builder] kit: refused: it is damaged\n", "it is damaged"),
+    (r"usage: x\nff7nx-builder: error: --jobs: 0 is not a positive number\n", "--jobs: 0 is not a positive number"),
+    (r"[builder] sd: put /a: failed: b (5 bytes)\n", ""), (r"[builder] lift: | x: failed: y\n", ""),
+])
+def test_an_error_that_the_builder_printed_is_the_reason(said, why, builds):
+    (end,) = builds("says", said).run().of("end")
+    assert (end["kind"], end["message"], end["last"]) == ("unknown", why, said[:-2].split(r"\n")[-1])
 
 
 def test_stop_ends_the_whole_tree(builds):
