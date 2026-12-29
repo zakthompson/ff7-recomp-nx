@@ -15,7 +15,9 @@ How the pieces fit:
 - **The builder** (`builder/ff7nx_build.py`; frozen as `ff7nx-builder` for players) lifts the player's `ff7_en.exe` to
   C with the kit's lifter, compiles it with LLVM clang, links it with ld.lld against the kit's `runtime.o`, writes
   the NRO in Python, and stages, copies or pushes the SD card's files. It needs no devkitPro.
-- **The packages** (one zip per PC OS) hold the frozen builder, the LLVM it runs and both kits.
+- **The window** (`builder/ff7nx_window.py`; frozen as `ff7-recomp-nx`, the app players open) asks for the game, the
+  console and where to send, and runs the builder as a process of its own. It is Qt (PySide6).
+- **The packages** (one zip per PC OS) hold the window, the frozen builder, Qt, the LLVM it runs and both kits.
 
 The design is `docs/superpowers/specs/2026-12-14-nx-release-mvp-design.md`; `docs/NX_NOTES.md` is the record of what
 the console has shown, and why things are as they are.
@@ -133,10 +135,10 @@ taskpolicy -b bash tools/nx_check.sh --full   # long: engine changes, upstream p
 ```
 
 - **`--fast`** (the default): the guest-cast lint (0 findings), pytest on `tests/lint`, `tests/nx`, `tests/builder`,
-  `tests/release` and `tests/launcher`, the guest-memory, path, audio, FFNx ABI, launcher-core, pcrecomp and mod
-  tests, `tools/setup.sh`'s guard, the launcher's XML names, FFNx's cast census, then the FFNx headless build (only what
-  changed is compiled) and on it the SDL name check, a scripted field scene, the native functions against the lifted ones
-  and the day/night clock; and the movie-skip test.
+  `tests/release` and `tests/launcher`, the window's tests (`tests/builder/gui`, in `venv-gui`), the guest-memory, path,
+  audio, FFNx ABI, launcher-core, pcrecomp and mod tests, `tools/setup.sh`'s guard, the launcher's XML names, FFNx's
+  cast census, then the FFNx headless build (only what changed is compiled) and on it the SDL name check, a scripted
+  field scene, the native functions against the lifted ones and the day/night clock; and the movie-skip test.
 - **`--full`**: `--fast`, then the shaders, the headless runs at all bases, the interpreter difftest, the Switch builds
   (`tools/nx/build_switch2.sh --core`, `--bringup`, `--game`, and `build_switch1.sh`), both engine kits, the builder end to
   end on each (`tools/nx/builder_e2e.sh`, which builds the real game twice from `FF7_INSTALL`), and the save-state, movie
@@ -153,6 +155,9 @@ On Linux or Windows, the builder's and release tools' tests run on their own, as
 ```
 python -m pip install pytest==9.2.0 pyftpdlib==2.2.0 capstone==5.0.7 pefile==2024.8.26 distlib==0.4.5
 python -m pytest -q tests/builder tests/release
+
+python -m pip install PySide6-Essentials==6.8.3 certifi==2026.11.20      # the window's tests
+python -m pytest -q tests/builder/gui
 ```
 
 ## The Switch builds
@@ -200,8 +205,25 @@ then build from your FF7 with a kit:
   COMPILEVERSION or the LLVM in one `--out` recompiles everything the next time it is switched back.
 - `--llvm` can also come from `$FF7NX_LLVM`. Without either, a source run looks for `llvm/` beside the builder.
 - `--self-test`, `--guest-debug` (keeps `-g`; it changes no instructions) and the other options are in the
-  docstring of `builder/ff7nx_build.py` and in `--help`. With no arguments from a terminal, it runs the players'
-  guided start (`builder/ff7nx/guided.py`).
+  docstring of `builder/ff7nx_build.py` and in `--help`. With no arguments, it prints its usage and points at the
+  window.
+
+## The window
+
+The venv of `tools/nx_workspace.sh` has no Qt, on purpose: everything but the window has to work without it, and there
+`tests/builder/gui` skips itself. The window has a venv of its own, `<store>/venv-gui` (Python 3.12, Qt and the other
+packages at the release's versions; needs uv and a Python 3.12):
+
+```
+bash tools/nx/gui_venv.sh
+"$FF7_NX_STORE/venv-gui/bin/python3" -m pytest -q tests/builder/gui     # offscreen: no window appears
+"$FF7_NX_STORE/venv-gui/bin/python3" builder/ff7nx_window.py            # open the window
+```
+
+The tests set `QT_QPA_PLATFORM=offscreen` themselves. `tools/nx/window_shots.py OUT` draws every state of the window to
+pictures, without showing it. A window run from source uses your real builder folder
+([where it is](BUILDER.md#where-the-builder-keeps-its-files)); to build from it, put both kits in `kit/` at the repo
+root (git doesn't ignore it: don't commit it) and set `FF7NX_LLVM`.
 
 ## Building a package locally
 

@@ -45,6 +45,9 @@ fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to
    (`trial-package-<os>`, a zip that holds the package's zip): for a try on a real PC before there is a candidate. The
    macOS app among them has no Developer ID and no ticket from Apple, so macOS won't open a downloaded copy with a
    double-click; its self-tests show that the app is put together right and that its window opens. Never publish one.
+   To try the Windows one before there is a tag:
+   `gh run download <run> -R zakthompson/ff7-recomp-nx -n trial-package-windows-x64`. With the published kits, it tries
+   the window and the builder, not changes to the engine.
 4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
    address or secret in the tracked files, no tracked file under `.superpowers/`, and none of the former in the messages
    of commits not pushed yet (run it before the push: after it they are history); `history` finds no game data or
@@ -172,10 +175,11 @@ With `<V>` the version and `<N>` the candidate's number:
 7. **Test the candidate:**
    - on the Switch 2, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
      mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;
-   - the Windows package on a Windows PC with a real FF7: the guided start, the FTP push, then a short play;
-   - the macOS package on a Mac, downloaded from the draft with a browser, unzipped and opened with a double-click: the
-     workflow can't test this first normal opening (macOS asks whether to open an app from the internet, and may run it
-     from a read-only copy elsewhere);
+   - **by the maintainer, before publishing:** the Windows package on a Windows PC and the macOS package on a Mac,
+     each from the zip downloaded from the draft with a browser: open the app with a double-click, choose, build and
+     play, once to an SD card and once over Wi-Fi with one transfer cancelled and tried again (Try again). The workflow
+     can't test a first normal opening (Windows shows "Windows protected your PC"; macOS asks whether to open an app
+     from the internet, and may run it from a read-only copy elsewhere);
    - Linux: the workflow's self-test stands for it (the README labels Linux untested);
    - a release that carries Switch 1 (0.2.0 first) must also pass "Both consoles before publishing" (below) before it
      is published.
@@ -202,9 +206,9 @@ A release that carries Switch 1 (0.2.0 first) is published only when both consol
    launcher, and the 120 FPS catch-up checks (the catch-up keeps the game's speed when a frame runs long):
    - handheld: a field walk, the on-screen frame counter near 120, no stuck skipping;
    - docked, in 120 FPS mode with catch-up on: no stuck skipping.
-5. **The Switch 1 release test (the same design's "exit test", §7),** from a clean SD with the release-style package, the guided
-   start on Switch 1 over FTP. All eight steps:
-   1. the guided builder on Switch 1 pushes over FTP;
+5. **The Switch 1 release test (the same design's "exit test", §7),** from a clean SD with the release-style package,
+   built with the window for Switch 1 and sent over Wi-Fi. All eight steps:
+   1. the window's build for Switch 1 is sent over Wi-Fi (FTP);
    2. the launcher installs a catalog mod, changes settings and plays;
    3. unmodded frame times meet the frame-time target recorded in the design's §10 (the Switch 1 checkpoint);
    4. a save state is made, loaded, and loaded again after a relaunch;

@@ -44,7 +44,7 @@ body:
     id: version
     attributes:
       label: ff7-recomp-nx version
-      description: On the launcher's Home, or from `ff7nx-builder --version`.
+      description: On the launcher's Home, or at the bottom of the builder's window.
       placeholder: "0.2.0"
     validations:
       required: true
@@ -83,7 +83,7 @@ body:
 
         **If the game crashes:** turn on Debug mode (the launcher's Settings > Troubleshooting), play until it crashes again, start the app once more, then copy the logs.
 
-        **A problem building or copying on the PC:** `builder.log` from the builder's `out/` folder (for a Switch 1 `out-switch1/`), and the output of `ff7nx-builder --self-test`.
+        **A problem building or copying on the PC:** `builder.log`. After a failed build, the builder's **Open the log's folder** button shows it; else it is in the builder's `out/` folder (for a Switch 1 `out-switch1/`). If the window itself misbehaves, also `window.log`. If you can run it, the output of the command-line builder's `--self-test` helps too. [Where the builder keeps its files](https://github.com/zakthompson/ff7-recomp-nx/blob/nx/docs/BUILDER.md#where-the-builder-keeps-its-files).
 
         **If it happens at one place in the game:** the save from `/ff7-recomp-nx/game/save/` that gets you there helps us reproduce it.
 

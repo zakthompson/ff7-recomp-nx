@@ -40,6 +40,8 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
 - **Who notices:** a player who keeps two cards and swaps them in the same reader; rare, and only for same-size files.
 - **Suggestion:** track (key the record by something on the card, such as a marker file).
 - **Effort:** S to M.
+- **Outcome:** fixed (4c05499, 2713b9c, 537530e): the card carries a random name (`ff7-recomp-nx/card-id.txt`), and
+  the push record is kept by it, not by the path or the address.
 
 ### B6. Small leftovers in the copy and push code
 

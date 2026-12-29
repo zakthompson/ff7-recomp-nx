@@ -40,21 +40,23 @@ There's nothing else to install.
 ## Install
 
 1. Download the package for your PC from the [Releases page](https://github.com/zakthompson/ff7-recomp-nx/releases) and
-   unzip it.
-2. Start the builder:
-   - **Windows:** double-click `ff7nx-builder.exe`. If Windows says it protected your PC, choose More info, then Run anyway.
-   - **macOS:** in Terminal, type `cd ` (with the space), drag the unzipped folder into the window and press Return. Then
-     run `./ff7nx-builder`.
-   - **Linux:** run `./ff7nx-builder` in a terminal from the unzipped folder.
-3. Answer its questions: your console, where the game is (it looks in Steam for you), where the files should go, and
-   which languages you want. The files can go straight to your SD card, or over Wi-Fi to an FTP app on the console, such
-   as ftpd.
-4. Wait for the build. The first one takes about 20 minutes, or longer on a slower PC. Later ones take a few minutes.
+   unzip it. Unzip it first: don't start anything from inside the zip.
+2. Open `ff7-recomp-nx`:
+   - **Windows:** double-click `ff7-recomp-nx.exe`. If you see "Windows protected your PC", choose More info, then Run
+     anyway.
+   - **macOS:** double-click the app.
+   - **Linux:** double-click `ff7-recomp-nx`, or run `./ff7-recomp-nx` in a terminal from the unzipped folder.
+3. Fill in the window:
+   - **Your game:** it is usually found in Steam. If not, press **Browse…**.
+   - **Console:** Switch or Switch 2.
+   - **Send to:** **SD card** (press **Browse…** and choose the card), or **Wi-Fi (FTP)** (type the address that an FTP
+     app on your console, such as ftpd, shows).
+   - **Languages:** English is always included.
+4. Press **Build**. The first build takes about 20 minutes, or longer on a slower PC. Later ones take a few minutes.
 
-If macOS says a file "is damaged", press Cancel, run `xattr -dr com.apple.quarantine <folder>` in Terminal with the
-unzipped folder, and start the builder again.
+<img src="docs/images/builder.png" alt="The builder's window, filled in" width="600">
 
-For scripts, the builder also takes options: see [docs/BUILDER.md](docs/BUILDER.md).
+The builder can also be run from the command line, for scripts: see [docs/BUILDER.md](docs/BUILDER.md).
 
 ### Play
 
@@ -62,8 +64,8 @@ Open the homebrew menu by **holding R while you start a game** (not from the alb
 
 ### Updating
 
-Download the new package, run its builder and say yes to "Use the same settings as last time?". Your saves, mods and
-settings stay.
+Download the new version, open it and press **Build**: your choices are remembered. Your saves, mods and settings stay.
+The builder tells you when a new version is out.
 
 **Save states don't carry over to a new version,** so save in the game before you update.
 
@@ -119,13 +121,14 @@ The quick menu's Speed line and the Speed hotkey can also switch 3x on and off (
 ## Roadmap
 
 1. ~~Switch 1 support~~ (done)
-2. A setup GUI
+2. ~~A setup GUI~~ (done)
 
 ## Reporting a problem
 
 Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues/new?template=bug_report.yml). Say which
 console you have, what happened and which mods you use, and attach the `/ff7-recomp-nx/logs` folder from your SD card. If
-the build failed, attach `builder.log` instead ([where to find it](docs/BUILDER.md#where-the-builder-keeps-its-files)).
+the build failed, attach `builder.log` instead: press **Open the log's folder** in the builder
+([where the builder keeps its files](docs/BUILDER.md#where-the-builder-keeps-its-files)).
 
 If the game crashes, turn on Debug mode first (Settings > Troubleshooting), and play until it happens again.
 
@@ -153,7 +156,8 @@ ff7-recomp-nx is free software under the GNU General Public License, version 3 (
   [Moonlight-Switch](https://github.com/XITRIX/Moonlight-Switch) runs;
 - Moonlight-Switch's keyboard (GPL-3.0), which the launcher's on-screen keyboard is adapted from;
 - [7th Heaven](https://github.com/tsunamods-codes/7th-Heaven) (MS-PL): its mod formats and catalogs;
-- LLVM (clang and lld), Python, capstone and pefile in the builder, and the libraries the engine links.
+- LLVM (clang and lld), Python, Qt with PySide6 (LGPL-3.0), capstone and pefile in the builder, and the libraries the
+  engine links.
 
 `THIRD-PARTY-NOTICES.md` in each package (and in `tools/release/`) lists every bundled component with its licence,
 version and source, and each package carries every licence text.

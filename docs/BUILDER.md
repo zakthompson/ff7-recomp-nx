@@ -1,11 +1,11 @@
 # The builder
 
-Most people only need the questions the builder asks when you start it (see the [README](../README.md#install)). This page
-lists its files and its options.
+Most people only need the builder's window (see the [README](../README.md#install)). This page lists the builder's files
+and the options of the command-line builder, which the window runs for each build.
 
 ## Where the builder keeps its files
 
-The builder keeps its work and your answers in a folder of its own, outside the package:
+The builder keeps its work and your choices in a folder of its own, outside the package:
 
 | PC | The builder's folder |
 |---|---|
@@ -13,12 +13,34 @@ The builder keeps its work and your answers in a folder of its own, outside the 
 | macOS | `~/Library/Application Support/ff7-recomp-nx` |
 | Linux | `$XDG_DATA_HOME/ff7-recomp-nx`, else `~/.local/share/ff7-recomp-nx` |
 
-There, `out/` (for a Switch 1 `out-switch1/`) holds the files for the SD card and `builder.log`, `work/` (for a Switch 1
-`work-switch1/`) holds the caches, and `last.json` your answers.
+There, the window keeps:
+
+- `out/` (for a Switch 1 `out-switch1/`): the files for the SD card, `builder.log`, and `.pushed.json`, the record of
+  what was copied or sent to which card;
+- `work/` (for a Switch 1 `work-switch1/`): the caches;
+- `last.json`: your choices, saved when you press Build (the text questions of 0.2.x used the same file);
+- `window.log`: the window's own log, started anew each time it opens (attach it if the window itself misbehaves);
+- `window.lock`: there while the window is open, so that there is only one.
+
+On the SD card, `ff7-recomp-nx/card-id.txt` holds a random name by which the builder knows the card, so that a new Wi-Fi
+address or drive letter doesn't send everything again. If you delete it, the next copy or transfer sends every file
+(your settings files are kept). A file gets its real name on the card only once it has arrived whole.
+
+## The command-line builder
+
+It is in the package, beside what the window uses:
+
+| PC | The command-line builder |
+|---|---|
+| Windows | `files\ff7nx-builder.exe` in the unzipped folder |
+| macOS | `ff7-recomp-nx.app/Contents/MacOS/ff7nx-builder` |
+| Linux | `files/ff7nx-builder` in the unzipped folder |
+
+Below, `ff7nx-builder` stands for that path. It asks no questions: without options it prints its usage and exits (64).
 
 ## Options
 
-`--help` lists them all. The usual ones:
+`--help` lists them. The usual ones:
 
 For a Switch 1:
 
@@ -51,7 +73,8 @@ ff7nx-builder --self-test --console switch1
 - `--sd DIR`: copy the result to a folder laid out as the SD card's root. `--ftp HOST:PORT`: push it to the console's
   FTP server. Both can be given. With neither, copy `out/sd` and `out/sd-seed` to the card's root yourself (the
   `sd-seed` files only where the card has none).
-- `--languages en,fr,de,es` (default: all four), `--jobs N` (parallel compiles; default `$FF7NX_JOBS`, else 3),
+- `--languages en,fr,de,es` (default: all four; English is always included, also when the list leaves it out),
+  `--jobs N` (parallel compiles; default `$FF7NX_JOBS`, else 3),
   `--reseed` (overwrite the card's settings files with fresh ones), `--copy` (copy the game files, never link them).
 - `--push-only`: send an `--out` folder that a finished build staged, without building (to retry a failed push). It
   refuses a folder that was never fully staged, and then sends nothing.

@@ -1761,6 +1761,33 @@ still open for the stops themselves:
 - mod texture loads on field entry (about 270-365 ms);
 - battle entry's time that no timer accounts for yet.
 
+## The builder's window (0.3.0)
+
+The design, what the player sees and why: `docs/superpowers/specs/2026-12-29-nx-setup-gui-design.md`. What a later
+change must not lose:
+
+- **Two programs, one Python.** `ff7-recomp-nx` (the window, `builder/ff7nx_window.py`) starts `ff7nx-builder` as its own
+  process (`frozen.builder_cmd`), so there is one build path. On Windows and Linux the zip's folder holds the window's
+  program, `README.md` and `files/` (the builder's program, what both load, `llvm/`, `kit/`, licences); on macOS both
+  programs are in `ff7-recomp-nx.app/Contents/MacOS` and `llvm/`, `kit/` and the texts in `Contents/Resources`.
+  `frozen.app_dir()` is `files/` or `Contents/Resources` for both, and nothing is written there. The app is signed as a
+  whole, so `make_package.py` takes `--assemble`, then the signing, then `--zip-app`.
+- **Qt is filtered** (`tools/release/qt_parts.py`): PyInstaller takes every plugin of a kind, and with them QtPdf,
+  QtNetwork, QtSvg and QtQuick. Linux's system libraries (GTK, glib, X11, fontconfig) stay the player's own: an older
+  copy in the package would break them. A new Qt version needs the lists made again (`docs/RELEASING.md`).
+- **Other programs get their environment back** (`frozen.system_env`, frozen on Linux): PyInstaller puts the app's
+  libraries in `LD_LIBRARY_PATH` and its Qt in `QT_PLUGIN_PATH` and `QML2_IMPORT_PATH`, which would break `xdg-open` and
+  what it starts. The builder is started with `PYINSTALLER_RESET_ENVIRONMENT`: it is a program of its own, not a worker
+  of the window.
+- **The window reads only `--progress`'s event lines** (`ff7nx/events.py`, `docs/BUILDER.md`), never the log's wording.
+  The end event is always last, whichever way the builder ends.
+- **Stopping** (`ff7nx/runner.py`, `events.py`): the builder's stdin stays open, and its end stops the build, so a window
+  that dies takes the build with it. Stop sends SIGINT to the build's process group (Windows has none without a console:
+  stdin is closed), and after 5 s the group, or on Windows the job object, is killed. The builder's own children get no
+  part of that pipe: on Windows one started while it is being read can hang.
+- **The window has no console on Windows,** so its `--self-test FILE` writes its PASS and FAIL lines to a file;
+  `tools/release/window_check.sh` gives it a time limit, since a message box would wait for a click.
+
 ## Release 0.2.2 (2026-12-29)
 
 - **Published** 2026-12-29 as `nx-v0.2.2` (annotated, on 9193b07), no candidate: mod files read in place, the player's saves kept apart from the mods', handheld battles on Switch 1 at 1280x720 in RGB10A2.
