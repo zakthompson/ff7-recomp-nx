@@ -95,6 +95,41 @@ def test_unusable_steam_copy_is_named(tmp_path):
     assert form.check_game("", [steam.Copy("B", None, "B can't be read.")]) == Field(False, "B can't be read.")
 
 
+VERIFY = ("In Steam, open the game's Properties > Installed Files, choose \"Verify integrity of game files\", ")
+
+
+def unusable(root):
+    """Steam's copy at root as find_copies gives it when it can't be used."""
+    with pytest.raises(check.InputError) as e:
+        check.check_install(root)
+    return steam.Copy(root, None, str(e.value), e.value.short)
+
+
+def test_steams_copy_without_the_games_exe(tmp_path):
+    """Not "The game isn't in this folder ... choose that folder here": it is the folder Steam has it in."""
+    root = tmp_path / "FINAL FANTASY VII"
+    g = game(root)
+    os.unlink(root / "ff7" / "resources" / "ff7_1.02" / "ff7_en")
+    copy = unusable(g)
+    said = Field(False, f"Steam's copy in {g} isn't complete. {VERIFY}then come back here.")
+    assert form.check_game("", [copy]) == said   # the field is empty
+    assert form.check_game(g, [copy]) == said    # it holds that folder: chosen, or last time's
+    assert form.check_game(g + os.sep, [copy]) == said
+    # another folder without the exe is the player's own choice
+    other = tmp_path / "other"
+    other.mkdir()
+    assert form.check_game(str(other), [copy]) == Field(False, check.NOT_HERE)
+
+
+def test_steams_copy_without_its_pad_configuration(tmp_path):
+    root = tmp_path / "FINAL FANTASY VII"
+    g = game(root)
+    os.unlink(root / "ff7" / "workingdir" / "ff7input.cfg")
+    why = f"The game's file ff7input.cfg is missing. {VERIFY}then start the game once and come back here."
+    assert form.check_game("", [unusable(g)]) == Field(False, f"Steam has the game in {g}, but it can't be used. {why}")
+    assert form.check_game(g, [unusable(g)]) == Field(False, why)
+
+
 def test_a_game_that_cannot_be_used(tmp_path, monkeypatch, caplog):
     """The short text beside the field, which shows the path; the full one in the window's log, for a bug report."""
     write(str(tmp_path / "ff7_en.exe"), b"2013 edition exe")

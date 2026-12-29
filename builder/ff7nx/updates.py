@@ -85,8 +85,8 @@ def check(current: str, fetch=None, log=print) -> Release | None:
     development build (any version that is neither a release nor a candidate) asks nothing and logs nothing.
 
     Blocks while it asks, so call it on a thread of its own that nothing waits for. TOTAL covers reading the body only:
-    the name lookup, connecting, the headers and redirects are limited by TIMEOUT for each wait, not in all, and can
-    take longer on a bad line."""
+    connecting, the headers and redirects are limited by TIMEOUT for each wait, not in all, and can take longer on a bad
+    line. The name lookup has no limit here: it takes as long as the system's resolver does."""
     mine = _version(current)
     if mine is None:
         return None

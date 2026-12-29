@@ -14,9 +14,15 @@ from . import check, form, ftp, settings, steam
 
 CONNECT_SECONDS = 5
 GIVE_UP = 15_000   # ms that an answer may take: a sleeping drive needs some ten seconds
+# ms for getting ready: it reads the exe and the sizes of thousands of files, and a hard disk may have to wake up first
+READY_GIVE_UP = 60_000
 NO_CHECK = "This folder can't be checked. Choose another one."
 DRIVE_SILENT = "This drive doesn't answer. Choose another folder, or connect it again."
 CARD_SILENT = "The SD card doesn't answer. Take it out and put it back in, or choose another one."
+# getting ready reads more than one drive: which of them hangs is not known
+READY_SILENT_SD = ("The drive with the game, or the SD card, doesn't answer. Connect it again, or choose another "
+                   "folder.")
+READY_SILENT_FTP = "The drive with the game doesn't answer. Connect it again, or choose another folder."
 NO_FOLDER = "The builder can't make its folder {path} ({why}). Make sure that the disk isn't full or write-protected."
 
 log = logging.getLogger("ff7nx.window")
@@ -62,9 +68,10 @@ class Post(QObject):
             self._open = False
 
 
-def off_thread(post, work, then, late=None):
+def off_thread(post, work, then, late=None, patience=None):
     """then(work()) with work on a thread of its own; None when it failed in a way nobody foresaw (the log says how).
-    late() comes when the answer isn't there after GIVE_UP; the answer may still follow, for then to know it by."""
+    late() comes when the answer isn't there after patience ms (GIVE_UP); the answer may still follow, for then to
+    know it by."""
     answered = []
 
     def run():
@@ -80,7 +87,7 @@ def off_thread(post, work, then, late=None):
         then(answer)
 
     if late:
-        post.later(GIVE_UP, lambda: answered or late())
+        post.later(patience or GIVE_UP, lambda: answered or late())
     try:
         threading.Thread(target=run, name="window's job", daemon=True).start()
     except RuntimeError:   # the system gives no more threads

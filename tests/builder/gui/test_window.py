@@ -310,16 +310,27 @@ def test_a_dead_card_is_not_asked_again_by_itself(win, place, hangs):
     assert seen.count("dead") == 3 and win.build.isEnabled()
 
 
-@pytest.mark.parametrize("send_only", [False, True])
-def test_getting_ready_never_ends(win, monkeypatch, send_only):
+NOT_READY_SD = ("The drive with the game, or the SD card, doesn't answer. Connect it again, or choose another "
+                "folder.")
+NOT_READY_FTP = "The drive with the game doesn't answer. Connect it again, or choose another folder."
+
+
+@pytest.mark.parametrize("target, send_only, said", [
+    ("sd", False, NOT_READY_SD), ("ftp", False, NOT_READY_FTP),
+    ("sd", True, DEAD_CARD), ("ftp", True, NOT_READY_FTP),   # sending again reads nothing of the game
+], ids=["build-sd", "build-wifi", "send-sd", "send-wifi"])
+def test_getting_ready_never_ends(win, monkeypatch, target, send_only, said):
     go, real = threading.Event(), jobs.get_ready
+    monkeypatch.setattr(jobs, "answers", lambda address: True)
+    if target == "ftp":
+        win.toFtp.click()
     win.begin().step("send")
-    win.finish("card_gone")
+    win.finish("disconnected" if target == "ftp" else "card_gone")
     if not send_only:
         win.back.click()
     pressed = win.retry if send_only else win.build
     win.until(pressed.isEnabled)
-    monkeypatch.setattr(jobs, "GIVE_UP", 300)
+    monkeypatch.setattr(jobs, "READY_GIVE_UP", 300)
     monkeypatch.setattr(jobs, "get_ready", lambda *a: go.wait(20) and real(*a))
     asked = []
     monkeypatch.setattr(form, "check_game", lambda *a: asked.append("game") or form.Field(True))
@@ -327,7 +338,7 @@ def test_getting_ready_never_ends(win, monkeypatch, send_only):
     pressed.click()
     win.until(lambda: win.question)
     assert win.question.text() == "The build can't start"
-    assert win.question.informativeText() == (DEAD_CARD if send_only else DEAD_DRIVE)
+    assert win.question.informativeText() == said
     win.answer("OK")
     win.until(pressed.isEnabled)
     win.until(lambda: "sd" in asked and (send_only or "game" in asked))   # the notes say which one is dead
@@ -336,8 +347,19 @@ def test_getting_ready_never_ends(win, monkeypatch, send_only):
     assert len(win.runners) == 1 and win.says("busy") == ""
 
 
+def test_getting_ready_has_more_patience_than_a_check(win, monkeypatch):
+    """It reads the exe and the sizes of thousands of files, maybe from a disk that has to wake up first."""
+    assert (jobs.GIVE_UP, jobs.READY_GIVE_UP) == (15_000, 60_000)
+    real = jobs.get_ready
+    monkeypatch.setattr(jobs, "GIVE_UP", 100)
+    monkeypatch.setattr(jobs, "get_ready", lambda *a: time.sleep(0.5) or real(*a))
+    win.begin()
+    assert not win.question
+
+
 def test_a_question_has_no_end_of_patience(win, monkeypatch):
     monkeypatch.setattr(jobs, "GIVE_UP", 300)
+    monkeypatch.setattr(jobs, "READY_GIVE_UP", 300)
     monkeypatch.setattr(form, "check_space", lambda *a: "too little")
     win.build.click()
     win.until(lambda: win.question)

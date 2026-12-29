@@ -20,6 +20,9 @@ NOT_FOUND = ("The game wasn't found. In Steam, right-click FINAL FANTASY VII, ch
              "then choose that folder here.")
 NOT_CHOSEN = "Choose the folder of the game. Steam has it in {path}."
 NOT_USABLE = "Steam has the game in {path}, but it can't be used. {why}"
+# for Steam's own folder, in place of check.NOT_HERE, which would send the player to the folder they have already
+INCOMPLETE = ("Steam's copy in {path} isn't complete. In Steam, open the game's Properties > Installed Files, choose "
+              "\"Verify integrity of game files\", then come back here.")
 NO_CARD = "Choose the SD card."
 CARD_GONE = "The SD card isn't in this computer, or it has another name now."
 OWN_FOLDER = "Choose the SD card, not the builder's own folder."
@@ -82,6 +85,8 @@ def check_game(path: str, copies: list) -> Field:
         if usable:
             return Field(False, NOT_CHOSEN.replace("{path}", usable.path))
         # Steam's copies can't be used (the first one's reason names it), or there is none
+        if copies and copies[0].short == check.NOT_HERE:
+            return Field(False, INCOMPLETE.replace("{path}", copies[0].path))
         if copies and copies[0].short:   # an empty field doesn't show which folder it is about
             return Field(False, NOT_USABLE.replace("{path}", copies[0].path).replace("{why}", copies[0].short))
         return Field(False, copies[0].reason if copies else NOT_FOUND)
@@ -89,6 +94,9 @@ def check_game(path: str, copies: list) -> Field:
         check.check_install(path)
     except check.InputError as e:
         log.info("the game can't be used: %s", e)
+        steams = next((c.path for c in copies if _same_folder(path, c.path)), "")
+        if steams and e.short == check.NOT_HERE:
+            return Field(False, INCOMPLETE.replace("{path}", steams))
         return Field(False, e.short or str(e))
     except OSError as e:
         return Field(False, f"{path} could not be read ({e.strerror or e}).")
@@ -155,7 +163,7 @@ def check_space(a: Answers, install, out: str, usage=shutil.disk_usage) -> str:
         game = _data_size(install.data, a.languages)
         need = GB if os.path.isdir(os.path.join(work, "lift")) else 2 * GB
         # on another drive the data is copied into out, not linked; once it is there, a rebuild copies no second one
-        staged = check._path(os.path.join(out, "sd"), [*stage.GAME_DIR.split("/"), "data"], True)
+        staged = check.find_path(os.path.join(out, "sd"), [*stage.GAME_DIR.split("/"), "data"], True)
         if not staged and _device(install.data) != _device(out):
             need += game
         parent = out
@@ -166,7 +174,7 @@ def check_space(a: Answers, install, out: str, usage=shutil.disk_usage) -> str:
             said.append(_short("this computer", need, free))
         card = typed_path(a.sd) if a.target == "sd" else ""
         if card and os.path.isdir(card):
-            has_game = check._path(card, stage.GAME_DIR.split("/"), True)
+            has_game = check.find_path(card, stage.GAME_DIR.split("/"), True)
             need = 200 * MB + (0 if has_game else game)
             free = usage(card).free
             if free < need:

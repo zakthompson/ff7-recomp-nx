@@ -32,7 +32,8 @@ OLD_EDITION = "This is the 2013 edition, the older Steam version. The builder ne
 OTHER_RELEASE = "This isn't the current Steam release of the game. Other releases, such as GOG's, don't work yet."
 FILES_MISSING = ("Some of the game's files are missing. In Steam, open the game's Properties > Installed Files, choose "
                  "\"Verify integrity of game files\", then come back here.")
-NO_PAD = "The game's file ff7input.cfg is missing. Is this the folder that Steam has the game in?"
+NO_PAD = ("The game's file ff7input.cfg is missing. In Steam, open the game's Properties > Installed Files, choose "
+          "\"Verify integrity of game files\", then start the game once and come back here.")
 
 
 class InputError(Exception):
@@ -72,7 +73,8 @@ def _child(d, name):
     return None
 
 
-def _path(root, parts, want_dir):
+def find_path(root, parts, want_dir):
+    """root/parts, each name matched ignoring case; None when absent, or not of the kind asked for."""
     p = root
     for part in parts:
         p = _child(p, part)
@@ -115,7 +117,7 @@ def _scan(d, depth, exes, datas, launchers):
 def _missing(data):
     out = []
     for rel in REQUIRED:
-        p = _path(data, rel.split("/"), False)
+        p = find_path(data, rel.split("/"), False)
         if p is None or os.path.getsize(p) == 0:
             out.append(rel)
     return out
@@ -124,8 +126,8 @@ def _missing(data):
 def check_install(root: str) -> Install:
     root = os.path.abspath(root)
     exes, datas, launchers = [], [], []
-    steam_exes = [p for p in (_path(root, a, False) for a in STEAM_EXE) if p]
-    steam_datas = [p for p in (_path(root, a, True) for a in STEAM_DATA) if p]
+    steam_exes = [p for p in (find_path(root, a, False) for a in STEAM_EXE) if p]
+    steam_datas = [p for p in (find_path(root, a, True) for a in STEAM_DATA) if p]
     exes += steam_exes
     datas += steam_datas
     _scan(root, 0, exes, datas, launchers)

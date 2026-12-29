@@ -117,6 +117,17 @@ def test_check_spaces_and_unicode(tmp_path):
     assert check_install(str(root)).layout == "steam"
 
 
+def test_find_path(tmp_path):
+    """Names match in any case, and only what is of the kind asked for is found."""
+    write(str(tmp_path / "Game" / "Data" / "A.bin"))
+    root = str(tmp_path)
+    assert os.path.samefile(check.find_path(root, ("game", "data"), True), tmp_path / "Game" / "Data")
+    assert os.path.samefile(check.find_path(root, ("game", "data", "a.BIN"), False), tmp_path / "Game" / "Data" / "A.bin")
+    assert check.find_path(root, ("game", "data"), False) is None
+    assert check.find_path(root, ("game", "data", "a.bin"), True) is None
+    assert check.find_path(root, ("game", "none"), True) is None
+
+
 def test_the_short_text_is_beside_the_full_one():
     e = InputError("the full text", "the short one")
     assert (str(e), e.short) == ("the full text", "the short one")
@@ -134,7 +145,8 @@ SHORT = {
     "other": ("This isn't the current Steam release of the game. Other releases, such as GOG's, don't work yet."),
     "no data": MISSING,
     "incomplete": MISSING,
-    "no pad": "The game's file ff7input.cfg is missing. Is this the folder that Steam has the game in?",
+    "no pad": ("The game's file ff7input.cfg is missing. In Steam, open the game's Properties > Installed Files, choose "
+               "\"Verify integrity of game files\", then start the game once and come back here."),
 }
 
 
