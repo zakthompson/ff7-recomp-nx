@@ -38,6 +38,7 @@
 #include "log.h"
 #include "ff7.h"
 #include "ff7_boot.h"             // ff7_pad_state
+#include "ff7_hotkeys.h"          // FF7_HK_UP_MS
 #include "ff7_savestate.h"
 #include "guest_mem.h"
 #include "../hle/ff7_paths.h"
@@ -2178,9 +2179,15 @@ int hk_bad(const char *what) {
     if (ff7_test_hand) au_hand(0);
     return -1;
 }
-// A worn stick: up and down again between two reads, for the first 100 ms after it was pressed or let go.
+// A worn stick: up and down again between two reads, for the first 100 ms after it was pressed or let go. No bounce once the last one
+// (or the release) is FF7_HK_UP_MS ago: a busy host can stop this program for that long, and the game rightly takes a stick that it saw
+// up for that long as ready for a new click.
 bool hk_bounce(unsigned short to, unsigned short from, long long t) {
+    static long long last;
     if (t >= 100) return true;
+    const long long now = now_ms();
+    if (now - std::max(last, g_au_t) >= FF7_HK_UP_MS) return true;
+    last = now;
     au_hand(from);
     const bool seen = au_read() != 0;
     au_hand(to);

@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <strings.h>
+#include "video/movies.h"   // ff7r_movie_open (patches/ffnx nx-0014; movies_no_ffmpeg.cpp without FFmpeg)
 #include "common.h"
 #include "globals.h"
 #include "log.h"
@@ -180,6 +181,8 @@ void quickboot_frame() {
         ff7_platform_pad_inject(0);
         if (ff7_externals.movie_object && ff7_externals.movie_object->is_playing) {
             if (t - g_last_skip > 500) { ff7_skip_movies(); g_last_skip = t; }
+        } else if (g_target == 0 && ff7r_movie_open()) {
+            // the opening is open and starts any moment (a slow host needs more than the 6 s below to get here): skip it then
         } else if ((g_last_skip && t - g_last_skip > 1500) || in_mode > 6000) {
             if (g_target == 2) {                             // resume: a game is running now
                 ff7_savestate_request(1, g_resume_slot);
