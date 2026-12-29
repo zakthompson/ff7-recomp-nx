@@ -864,17 +864,18 @@ def test_after_0_2_2_on_one_of_two_cards(tmp_path, monkeypatch, between):
 
 # ---- progress, and a console that doesn't answer
 
-def test_progress_counts_bytes_to_the_total(console, card, tmp_path):
+def test_progress_counts_bytes_and_files_to_the_total(console, card, tmp_path):
     out = new_out(tmp_path / "out", {"app/a.bin": b"a" * 50_000, "app/b.bin": b"b" * 20_000, "app/empty": b""},
                   {TOML: b"t" * 300, BOOSTERS: b"b" * 40})
     fill(card[1], {TOML: b"theirs"})
-    total = 50_000 + 20_000 + 300 + 40
+    total = 50_000 + 20_000 + 300 + 40 + 5 * ftp.FILE_COST
     for uploaded in (4, 0):   # sent and kept, then skipped and kept
         seen = []
         assert console.push(out, on_progress=lambda d, t: seen.append((d, t))).uploaded == uploaded
         assert seen[0] == (0, total) and seen[-1] == (total, total) and seen == sorted(seen)
         assert {t for _, t in seen} == {total}
-    assert len(seen) < 10
+        assert max(b - a for (a, _), (b, _) in zip(seen, seen[1:])) <= 50_000 + ftp.FILE_COST   # one file at a time
+    assert len(seen) == 6   # what is skipped or kept counts whole
 
 
 def test_progress_never_goes_back_when_a_file_fails(console, card, tmp_path):
@@ -882,7 +883,8 @@ def test_progress_never_goes_back_when_a_file_fails(console, card, tmp_path):
     seen = []
     with console.cut_after(100_000), pytest.raises(ftplib.all_errors):
         console.push(out, on_progress=lambda d, t: seen.append((d, t)))
-    assert seen[0] == (0, 3_001_000) and seen == sorted(seen) and 1000 < seen[-1][0] <= 3_001_000
+    total, first = 3_001_000 + 2 * ftp.FILE_COST, 1000 + ftp.FILE_COST
+    assert seen[0] == (0, total) and seen == sorted(seen) and first < seen[-1][0] <= first + 3_000_000
 
 
 def test_a_console_that_does_not_answer(tmp_path, console):

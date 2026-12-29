@@ -588,7 +588,7 @@ def _build(a, env, log):
         lr = link.link_nro(kit, tc, rep.objs, work)
         log(f"link: {lr.seconds:.0f}s, .text sha256 {lr.text_sha256}")
         log(f"nro: {lr.nro} ({os.path.getsize(lr.nro)} bytes{'' if lr.changed else ', the same as the last build'})")
-        log.events.progress(rep.compiled + 1, rep.compiled + 1)
+        log.events.progress(len(rep.objs) + 1, len(rep.objs) + 1)
 
         step = "stage"
         log.events.step("prepare")

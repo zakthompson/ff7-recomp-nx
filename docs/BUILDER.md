@@ -86,8 +86,11 @@ ff7nx-builder --self-test --console switch1
   `@ff7nx {json}`:
   - `{"event": "step", "step": S}`: a step begins. S is `translate`, `build`, `prepare` or `send` (once for each of
     `--sd` and `--ftp`, not at all without one; the only step with `--push-only`).
-  - `{"event": "progress", "step": S, "done": n, "total": n}`: how far it is, in scripts (`translate`), objects and the
-    link (`build`) or bytes (`prepare`, `send`). A step whose work is all done already may have none.
+  - `{"event": "progress", "step": S, "done": n, "total": n}`: how far it is, only good as a share of `total`.
+    `translate` counts parts of 1,000 by the time they take: most are the lifter's own count of functions, the rest
+    are the ends of its three scripts. `build` counts all objects and the link, and starts at the objects that are there
+    already. `prepare` counts bytes, and `send` bytes and 2 MiB more for each file, since a small file takes longer than
+    its bytes tell; a file that the card has counts whole. A step whose work is all done already may have none.
   - `{"event": "end", "code": n, "kind": K, "message": "..."}`: always the last line, with the exit code and the log's
     failure text (for `blocked`, only what to do about it). K is `ok`, `stopped`, `game`, `package`, `blocked`,
     `disk_full`, `card_full`, `card_gone`, `card_refused`, `unreachable`, `disconnected` or `unknown`.

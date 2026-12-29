@@ -8,6 +8,7 @@ The scripts run under python_cmd (frozen.lift_python_cmd): this Python from sour
 import collections
 import glob
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,12 @@ from .util import TAIL
 # the script names)
 STEPS = {"run_lift.py": "translating the game's code to C", "gen_retn_table.py": "how each function returns",
          "gen_extents.py": "where each function ends"}
+# How far the lift is, in parts of WHOLE by the time each thing takes (measured: 303 s in all). The lifter counts its
+# functions from second 44 to 272, then writes for 15 s; the other two scripts take 2 and 15 s
+WHOLE = 1000
+COUNTED = (145, 895)       # where the lifter's count starts and ends
+ENDS = (945, 950, 1000)    # where each script ends
+COUNT = re.compile(r"\[\*\] (\d{1,9})/(\d{1,9}) lifted\b")   # the lifter's "[*] 1719/25257 lifted (20s)"
 CHUNK_BYTES = 600000   # tools/lift_local.sh's --chunk-bytes: even files, so the parallel compiles finish together
 DEPS = ("capstone", "pefile")
 EXE_NAME = "ff7_en.exe"   # the name the lift sees (its files' headers name it), as on the SD card and in the repo
@@ -54,9 +61,20 @@ def missing_deps(python_cmd):
     return r.stdout.split()
 
 
-def _run(python_cmd, script, args, env, log, what):
-    """script run as python_cmd + [script, *args], its output logged. what: the source run's line; frozen, the line
-    and the errors name the step (STEPS) instead of the script."""
+def count_of(line):
+    """How far the lift is (in parts of WHOLE) by a line of the lifter; None for one that is no count: another
+    version's lifter may say it in other words."""
+    m = COUNT.match(line)
+    n, total = (int(m[1]), int(m[2])) if m else (0, 0)
+    if not 0 < total >= n:
+        return None
+    first, last = COUNTED
+    return first + (last - first) * n // total
+
+
+def _run(python_cmd, script, args, env, log, what, on_line=None):
+    """script run as python_cmd + [script, *args], its output logged, and each line given to on_line. what: the source
+    run's line; frozen, the line and the errors name the step (STEPS) instead of the script."""
     name = os.path.basename(script)
     if frozen.is_frozen():
         n = list(STEPS).index(name) + 1
@@ -77,6 +95,8 @@ def _run(python_cmd, script, args, env, log, what):
             for line in p.stdout:
                 last.append(line)
                 log("lift: | " + line.rstrip("\n"))
+                if on_line:
+                    on_line(line)
         except BaseException:   # a stop (--progress) that reached the builder alone; a terminal's goes to both
             _kill_tree(p)
             raise
@@ -87,7 +107,8 @@ def _run(python_cmd, script, args, env, log, what):
 
 def ensure_lift(kit, install, work, python_cmd: list, log=print, on_progress=None) -> str:
     """<work>/lift/<key>/recomp, lifted now unless it is there; each lift script runs as python_cmd + [script, ...].
-    on_progress(done, total) counts the scripts: (0, 3) before the first, never for a lift that is there.
+    on_progress(done, total): parts of WHOLE, by the lifter's own count and the end of each script; (0, WHOLE) before
+    the first, never for a lift that is there. done never falls.
     ToolchainError when python_cmd (from source) lacks capstone or pefile (with the pip line), LiftError when a lift
     script fails."""
     key = lift_key(install.sha1, kit)
@@ -136,22 +157,27 @@ def ensure_lift(kit, install, work, python_cmd: list, log=print, on_progress=Non
         log(f"lift: no symlinks here: {EXE_NAME} is a copy of the exe for the lift")
     # the kit stays as its manifest says: no __pycache__ written into it
     env = dict(os.environ, PCRECOMP=os.path.join(lt, "pcrecomp"), PYTHONDONTWRITEBYTECODE="1")
-    def done(n):
-        if on_progress:
-            on_progress(n, len(STEPS))
+    reached = -1
+
+    def reach(n):
+        nonlocal reached
+        if on_progress and n is not None and n > reached:
+            reached = n
+            on_progress(n, WHOLE)
 
     t0 = time.time()
-    done(0)
+    reach(0)
     _run(python_cmd, os.path.join(tools, "run_lift.py"),
          ["lift", exe, catalog, out, "--chunk-bytes", str(CHUNK_BYTES), "--manifests", ",".join(manifests)], env, log,
-         f"lifting {install.exe} (as {EXE_NAME}) with the kit's lifter and its {len(manifests)} FFNx manifests")
-    done(1)
+         f"lifting {install.exe} (as {EXE_NAME}) with the kit's lifter and its {len(manifests)} FFNx manifests",
+         on_line=lambda line: reach(count_of(line)))
+    reach(ENDS[0])
     _run(python_cmd, os.path.join(tools, "gen_retn_table.py"), [],
          dict(env, FF7_CATALOG=catalog, FF7_EXE=exe, FF7_RETN_OUT=os.path.join(out, "recomp_retn.c")), log,
          "the callee-pop table (gen_retn_table.py)")
-    done(2)
+    reach(ENDS[1])
     _run(python_cmd, os.path.join(tools, "gen_extents.py"), [out], env, log, "the function extents (gen_extents.py)")
-    done(3)
+    reach(ENDS[2])
     os.unlink(exe)
     os.rename(tmp, final)
     log(f"lift: done in {time.time() - t0:.0f}s ({recomp})")

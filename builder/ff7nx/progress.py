@@ -4,10 +4,11 @@ builder's event lines (events.py). Plain Python with no Qt, so that it is tested
 The bar has a fixed share for each step and never goes back. The time left is for the running step only, since nothing
 in a build tells how fast the card or the Wi-Fi will be, and only once this run has done enough of the step to judge
 its speed. Until a build has shown its first one, its translate and build steps say there how long a first build takes
-(Bar.time_text). The time left is the longest of three answers: at the step's average speed, and at those of the last
-minute and of the last 20 seconds, which soon show the real speed where the average still holds files that an earlier
-run had sent. All are measured up to the newest count, so that a standstill does not stretch them. An event that makes
-no sense here changes nothing: the window must not fail over a line it did not expect.
+(Bar.time_text). The time left is the longer of two answers: at the step's average speed, and at that of the last 20
+seconds, which soon shows the real speed where the average still holds files that an earlier run had sent. Both are
+measured on a clock of work, which runs from count to count and on which a pause between two is at most PAUSE long: a
+standstill then stretches neither by much. An event that makes no sense here changes nothing: the window must not fail
+over a line it did not expect.
 """
 import collections
 import math
@@ -16,14 +17,21 @@ import time
 from . import consoles
 
 STEPS = ("translate", "build", "prepare", "send")
-WEIGHTS = {"translate": 15, "build": 65, "prepare": 5, "send": 15}   # parts of 100: about each one's share of the time
+# parts of 100, by target: about each step's share of a first build's time (measured: 17 minutes, then some 2 for a card
+# or 12 for Wi-Fi)
+WEIGHTS = {"sd": {"translate": 27, "build": 58, "prepare": 3, "send": 12},
+           "ftp": {"translate": 17, "build": 40, "prepare": 3, "send": 40}}
 TIMED = ("build", "send")        # the other two are over too soon for a time to help
 MIN_SECONDS, MIN_PERCENT = 20, 3   # this much of a step, done by this run, before its speed says anything
+# Nor does it before this percentage of the step is done, whoever did it. Among the build's first objects are some that
+# take ten times as long as the rest: huge functions with a thousand jumps, which the size of the source doesn't tell
+JUDGED_FROM = {"build": 10, "send": 0}
 # what counts as done this soon after a step's first event was found done, not made: a resumed send passes the files
 # that the card has at once. Speeds are judged from there
 SETTLE = 5
-SHORT, RECENT = 20, 60   # the recent speeds: of the last 20 seconds, and of the last minute
-GAP = 30   # seconds without a count: a standstill. Nothing is said, and what was before is not counted again
+RECENT = 20   # seconds of work: the recent speed's
+PAUSE = 10    # what a pause between two counts adds to the clock of work at most
+STALE = 30    # seconds without a count: a standstill, during which nothing is said
 SENDING = {"sd": "Copying to the SD card", "ftp": "Sending over Wi-Fi"}
 FIRST_BUILD = "The first build takes about 20 minutes, or longer on a slower PC. Later ones take a few minutes."
 
@@ -39,6 +47,7 @@ class Bar:
 
     def __init__(self, send_only=False, console="switch1", target="sd", clock=time.monotonic):
         self.send_only, self.clock = send_only, clock
+        self._weights = WEIGHTS[target]
         names = ("Translating the game", f"Building the game for {consoles.get(console).player}", "Preparing the files",
                  SENDING[target])
         self._titles = dict(zip(STEPS, names if send_only else
@@ -52,10 +61,10 @@ class Bar:
 
     def _forget(self):
         """Drop what the time left is judged by."""
-        self._began = None   # the clock at the step's first count
-        self._base = None    # (clock, done) from which this run's speed is judged
-        self._seen = collections.deque()   # (clock, done) since then, the first one a minute old or more if any is
-        self._total = self._pause = 0      # _pause: the longest time between two counts since the base
+        self._seen = collections.deque()   # (work, done) for each count: all of the last RECENT, and the one before
+        self._base = None   # the one from which this run's speed is judged
+        self._total = 0
+        self._last = None   # the clock at the newest count
 
     @property
     def title(self) -> str:
@@ -80,20 +89,19 @@ class Bar:
         done = min(max(done, 0), total)
         self._reach(self.step, done / total)
         now = self.clock()
-        last, before = self._seen[-1] if self._seen else (now, None)
+        work, before = self._seen[-1] if self._seen else (0, None)
         if done == before and total == self._total:
             return   # no news
-        # a count that fell, or another total, is other work; after a standstill no speed is measured across it
-        if self._began is None or done < before or total != self._total or now - last > GAP:
-            self._began = now
-        self._total = total
-        if now - self._began <= SETTLE:
-            self._base, self._pause = (now, done), 0
-            self._seen.clear()
+        if before is None or done < before or total != self._total:   # the first; or other work, which starts anew
+            self._forget()
+            work = 0
         else:
-            self._pause = max(self._pause, now - last)
-        self._seen.append((now, done))
-        while len(self._seen) > 1 and self._seen[1][0] <= now - RECENT:
+            work += min(now - self._last, PAUSE)
+        self._last, self._total = now, total
+        self._seen.append((work, done))
+        if work <= SETTLE:
+            self._base = work, done
+        while len(self._seen) > 1 and self._seen[1][0] <= work - RECENT:
             self._seen.popleft()
 
     def _reach(self, step, part):
@@ -101,20 +109,8 @@ class Bar:
         if self.send_only:
             at = part if step == "send" else 0
         else:
-            at = (sum(WEIGHTS[s] for s in STEPS[:STEPS.index(step)]) + WEIGHTS[step] * part) / 100
+            at = (sum(self._weights[s] for s in STEPS[:STEPS.index(step)]) + self._weights[step] * part) / 100
         self.fraction = max(self.fraction, float(at))
-
-    def _ref(self, age):
-        """The newest count that is age seconds older than the newest of all, to measure a recent speed from; the base
-        while there is none. It reaches back to at least twice the longest pause it spans, so that a window is never
-        mostly standstill."""
-        last = later = self._seen[-1][0]
-        pause = 0
-        for then, count in reversed(self._seen):
-            pause, later = max(pause, later - then), then
-            if last - then >= max(age, 2 * pause):
-                return then, count
-        return self._base
 
     @property
     def time_text(self) -> str:
@@ -131,18 +127,15 @@ class Bar:
         """What the running step may still take; "" when that can't be judged."""
         if self.step not in TIMED or self._base is None:
             return ""
-        now, total = self.clock(), self._total
-        (since, start), (last, done) = self._base, self._seen[-1]
-        if now - last > GAP or now - since < MIN_SECONDS or (done - start) * 100 < MIN_PERCENT * total or done >= total:
+        total = self._total
+        (since, start), (work, done) = self._base, self._seen[-1]
+        if (self.clock() - self._last > STALE or work - since < MIN_SECONDS or done >= total
+                or (done - start) * 100 < MIN_PERCENT * total or done * 100 < JUDGED_FROM[self.step] * total):
             return ""
-        if 2 * self._pause > last - since:   # mostly standstill so far: no speed to go by
-            return ""
-        # Seconds for each thing done, up to the newest count: the slowest of the average and the recent speeds
-        slowest = (last - since) / (done - start)
-        for age in (SHORT, RECENT):
-            then, before = self._ref(age)
-            slowest = max(slowest, (last - then) / (done - before))
-        left = round((total - done) * slowest, 3)   # rounded: a float's last digit must not add a minute
+        then, before = self._seen[0]
+        # seconds of work for each thing done: the slower of the average and the recent speed
+        slower = max((work - since) / (done - start), (work - then) / (done - before))
+        left = round((total - done) * slower, 3)   # rounded: a float's last digit must not add a minute
         if left <= 60:
             return "Less than a minute left in this step"
         return f"About {math.ceil(left / 60)} minutes left in this step"

@@ -5,7 +5,7 @@ import os
 import pytest
 
 from conftest import write
-from ff7nx import sdcopy
+from ff7nx import ftp, sdcopy
 
 
 @pytest.fixture
@@ -131,7 +131,7 @@ def test_sd_copy_failed_file_leaves_nothing(out, tmp_path):
     with pytest.raises(OSError) as e:
         sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None, on_progress=full)
     assert (e.value.errno, e.value.filename) == (28, str(out / "sd" / "big.bin"))
-    assert 0 < seen[-1] < 3 << 20
+    assert 0 < seen[-1] < sum(p.stat().st_size + ftp.FILE_COST for p in out.rglob("*") if p.is_file())
     assert rd(card / "big.bin") == b"1" * (3 << 20)
     assert not [p for p in card.rglob("*") if p.name.endswith(".part")]
 
@@ -140,7 +140,8 @@ def test_sd_copy_progress(out, tmp_path, capsys):
     card = tmp_path / "card"
     write(str(card / "ff7-recomp-nx" / "game" / "FFNx.toml"), b"the player's toml")
     write(str(out / "sd" / "big.bin"), b"1" * (3 << 20))
-    total = sum(p.stat().st_size for d in ("sd", "sd-seed") for p in (out / d).rglob("*") if p.is_file())
+    total = sum(p.stat().st_size + ftp.FILE_COST
+                for d in ("sd", "sd-seed") for p in (out / d).rglob("*") if p.is_file())
     for _ in range(2):
         seen, said = [], []
 

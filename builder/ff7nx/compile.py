@@ -72,8 +72,9 @@ def guest_sources(gen_dir):
 
 def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda m: None,
                   on_progress=None) -> CompileReport:
-    """The objects of gen_dir's sources, those missing in obj_dir compiled now. on_progress(done, total) counts these:
-    (0, total) at once, then after each."""
+    """The objects of gen_dir's sources, those missing in obj_dir compiled now. on_progress(done, total) counts
+    all of them, so that a build that goes on starts where the last one was: (those reused, total) at once, then after
+    each."""
     t0 = time.time()
     srcs = guest_sources(gen_dir)
     if not srcs:
@@ -95,7 +96,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     killed = set()    # the compilers this run killed: their signal is not the system's
     step = max(1, len(todo) // 10)
     if on_progress:
-        on_progress(0, len(todo))
+        on_progress(reused, len(srcs))
 
     def one(src, obj):
         if stop.is_set():
@@ -150,7 +151,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
                 if compiled % step == 0 and compiled < len(todo):
                     log(f"compile: {compiled}/{len(todo)}")
                 if on_progress:
-                    on_progress(compiled, len(todo))
+                    on_progress(reused + compiled, len(srcs))
             elif stop.is_set():
                 for g in futures:
                     g.cancel()

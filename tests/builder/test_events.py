@@ -17,7 +17,7 @@ import pytest
 import ff7nx_build
 from conftest import (FAKE_EXE, FAKE_LIFT_SOURCES, FAKE_RUN_LIFT, ROOT, fake_ld, fakecc_calls, make_fake_kit,
                       make_fake_llvm, sha1, write)
-from ff7nx import check, events, frozen, ftp, outcome, sdcopy
+from ff7nx import check, events, frozen, ftp, lift, outcome, sdcopy
 from ff7nx.check import check_install
 from ff7nx.compile import CompileError, CompilerBlocked, compile_guest
 from ff7nx.kit import open_kit
@@ -175,6 +175,11 @@ def size_of(*folders):
     return sum(os.path.getsize(os.path.join(dp, n)) for d in folders for dp, _, ns in os.walk(d) for n in ns)
 
 
+def work_of(*folders):
+    """What a copy counts: a file's bytes and what a file costs."""
+    return size_of(*folders) + ftp.FILE_COST * sum(len(ns) for d in folders for _, _, ns in os.walk(d))
+
+
 def end(code, kind, message):
     return {"event": "end", "code": code, "kind": kind, "message": message}
 
@@ -194,7 +199,8 @@ def test_build_events_in_order(steam_install, kit_dir, llvm_dir, tmp_path, card,
     assert steps(ev) == ["translate", "build", "prepare", "send"]
     assert ev[-1] == end(0, "ok", "")
     n = len(FAKE_LIFT_SOURCES) + 1   # and the link
-    totals = {"translate": 3, "build": n, "prepare": size_of(out / "sd"), "send": size_of(out / "sd", out / "sd-seed")}
+    totals = {"translate": lift.WHOLE, "build": n, "prepare": size_of(out / "sd"),
+              "send": work_of(out / "sd", out / "sd-seed")}
     for s, total in totals.items():
         p = progress(ev, s)
         assert p[0] == (0, total) and p[-1] == (total, total) and p == sorted(set(p)), (s, p)
@@ -204,7 +210,7 @@ def test_build_events_in_order(steam_install, kit_dir, llvm_dir, tmp_path, card,
 
     code, ev, _, _ = run(capfd, argv)   # everything cached, staged and on the card
     assert code == 0 and steps(ev) == ["translate", "build", "prepare", "send"]
-    assert progress(ev, "translate") == [] and progress(ev, "build")[-1] == (1, 1)
+    assert progress(ev, "translate") == [] and progress(ev, "build") == [(n - 1, n), (n, n)]
     assert progress(ev, "prepare")[-1] == (totals["prepare"],) * 2 and progress(ev, "send")[-1] == (totals["send"],) * 2
 
 
@@ -225,8 +231,9 @@ def test_push_only_has_only_send_once_for_each_target(tmp_path, card, capfd, mon
 
     monkeypatch.setattr(ff7nx_build.ftp, "push", push)
     code, ev, _, _ = run(capfd, ["--push-only", "--out", out, "--sd", card, "--ftp", "192.0.2.20:5000"])
+    one = 5 + ftp.FILE_COST
     assert code == 0 and steps(ev) == ["send", "send"]
-    assert progress(ev, "send") == [(0, 5), (5, 5), (0, 7), (7, 7)]
+    assert progress(ev, "send") == [(0, one), (one, one), (0, 7), (7, 7)]
 
 
 def test_without_progress_output_is_unchanged(steam_install, kit_dir, llvm_dir, tmp_path, card, capfd):
@@ -565,15 +572,33 @@ def test_end_of_a_stop(steam_install, kit_dir, llvm_dir, tmp_path, capfd, monkey
 
 # ---- how far, in the steps' own code ----
 def test_lift_counts_its_scripts(kit_dir, steam_install, tmp_path):
+    """Each by its time, and in the first one the lifter's own count (the fake one's "3/3")."""
     seen = []
     kit, inst = open_kit(kit_dir, str(tmp_path / "work")), check_install(str(steam_install))
     for _ in range(2):   # the second is cached: nothing to count
         ensure_lift(kit, inst, str(tmp_path / "work"), [sys.executable], log=lambda m: None,
                     on_progress=lambda *a: seen.append(a))
-        assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)]
+        assert seen == [(n, 1000) for n in (0, 895, 945, 950, 1000)]
 
 
-def test_compile_counts_the_objects_to_make(kit_dir, llvm_dir, tmp_path):
+@pytest.mark.parametrize("says, counted", [
+    (["[*] 1/4 lifted (0s)", "[*] 2/4 lifted (1s)", "[*] 1/4 lifted (1s)", "[*] 3/4 lifted (2s)"], [332, 520, 707]),
+    (["[*] 1/4 lifted", "[*] 5/4 lifted (1s)", "[*] 0/0 lifted (1s)", "[*] -1/4 lifted", "[*] lifted 2 of 4 (1s)",
+      "2/4 lifted (1s)", "[*] 9" + "9" * 5000 + "/4 lifted (1s)", "[*] 2/4 (1s)"], [332]),
+    ([], []),
+])
+def test_lift_follows_the_lifters_count(says, counted, steam_install, tmp_path):
+    """A line in other words changes nothing, and the count never falls. The end of each script counts anyway."""
+    script = lifter("", before=f"print({chr(10).join(says)!r})\n").replace(b'print("[*] 3/3 lifted (0s)")', b"")
+    kit = open_kit(make_fake_kit(tmp_path, extra={"lift/tools/run_lift.py": script}), str(tmp_path / "work"))
+    seen, lines = [], []
+    ensure_lift(kit, check_install(str(steam_install)), str(tmp_path / "work"), [sys.executable], log=lines.append,
+                on_progress=lambda *a: seen.append(a))
+    assert seen == [(n, 1000) for n in (0, *counted, 945, 950, 1000)]
+    assert [x for x in lines if x[8:] in says] == ["lift: | " + x for x in says]   # the log has them as they are
+
+
+def test_compile_counts_all_objects(kit_dir, llvm_dir, tmp_path):
     kit, tc = open_kit(kit_dir, str(tmp_path / "work")), find_toolchain({}, llvm_dir)
     for i in range(5):
         write(str(tmp_path / "gen" / f"recomp_{i:04d}.c"), b"int f;\n")
@@ -587,8 +612,8 @@ def test_compile_counts_the_objects_to_make(kit_dir, llvm_dir, tmp_path):
 
     assert go() == [(i, 5) for i in range(6)]
     os.remove(tmp_path / "obj" / "recomp_0003.o")
-    assert go() == [(0, 1), (1, 1)]
-    assert go() == [(0, 0)]
+    assert go() == [(4, 5), (5, 5)]   # a build that goes on starts where the last one was
+    assert go() == [(5, 5)]
 
 
 # ---- the builder as a program: what stops it ----

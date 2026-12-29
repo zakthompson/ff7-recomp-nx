@@ -53,14 +53,14 @@ def test_a_new_send_only_bar_is_in_its_send_step(target, title):
     assert stopped.retry and "Press Try again" in stopped.text
 
 
-def test_each_step_has_its_share():
-    b, _ = bar()
-    for name, start, half, full in (("translate", 0, 0.075, 0.15), ("build", 0.15, 0.475, 0.80),
-                                    ("prepare", 0.80, 0.825, 0.85), ("send", 0.85, 0.925, 1.0)):
+@pytest.mark.parametrize("target, ends", [("sd", (0, 0.27, 0.85, 0.88, 1)), ("ftp", (0, 0.17, 0.57, 0.60, 1))])
+def test_each_step_has_its_share(target, ends):
+    b, _ = bar(target=target)
+    for name, start, full in zip(progress.STEPS, ends, ends[1:]):
         b.feed(step(name))
         assert (b.step, b.fraction) == (name, pytest.approx(start))
         b.feed(done(name, 50))
-        assert b.fraction == pytest.approx(half)
+        assert b.fraction == pytest.approx((start + full) / 2)
         b.feed(done(name, 100))
         assert b.fraction == pytest.approx(full)
     assert b.fraction == 1.0
@@ -114,7 +114,7 @@ def test_a_count_too_large_to_divide_is_ignored(n, total):
     b, _ = bar()
     b.feed(step("build"))
     b.feed(done("build", n, total))
-    assert b.fraction == pytest.approx(0.15)
+    assert b.fraction == pytest.approx(0.27)
 
 
 def test_cached_build_jumps():
@@ -137,11 +137,28 @@ def test_no_time_before_20_seconds():
 
 def test_no_time_before_3_percent():
     b, clock = bar()
-    b.feed(step("build"))
-    creep(b, clock, "build", 0, 29, 600, 1000)
+    b.feed(step("send"))
+    creep(b, clock, "send", 0, 29, 600, 1000)
     assert b.time_left == ""
-    creep(b, clock, "build", 29, 32, 60, 1000)
+    creep(b, clock, "send", 29, 32, 60, 1000)
     assert b.time_left.startswith("About ")
+
+
+def test_no_time_before_10_percent_of_the_build():
+    """Its first objects take much longer than the rest."""
+    b, clock = bar()
+    b.feed(step("build"))
+    creep(b, clock, "build", 0, 99, 100, 1000)
+    assert (b.time_left, b.time_text) == ("", FIRST_BUILD)
+    creep(b, clock, "build", 99, 200, 50, 1000)
+    assert b.time_left.startswith("About ")
+
+
+def test_a_build_that_goes_on_after_its_first_objects_is_soon_timed():
+    b, clock = bar()
+    b.feed(step("build"))
+    creep(b, clock, "build", 350, 390, 30, 1000)
+    assert b.time_left == "About 8 minutes left in this step"
 
 
 @pytest.mark.parametrize("name", ["build", "send"])
@@ -287,6 +304,31 @@ def test_no_time_when_the_newest_count_is_old():
     b.feed(done("send", 500, 3000))   # the same count again is no news
     clock.now += 2
     assert b.time_left == ""
+
+
+def test_a_pause_counts_ten_seconds():
+    """Two minutes without a count (the player's Wi-Fi was off): the speed is known again at the next one, and is not
+    taken for a tenth of what it is."""
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 3000))
+    list(run(b, clock, 0, 5, 100, 3000))
+    clock.now += 119
+    assert b.time_left == ""
+    clock.now += 1
+    b.feed(done("send", 505, 3000))
+    assert b.time_left == minutes(2495 * 20 / 55)   # the last 20 s of work: 10 s of pause, and 55 done
+    *_, (_, n, text) = run(b, clock, 505, 5, 21, 3000)
+    assert text == minutes((3000 - n) * (100 - 5 + 10 + 21) / (n - 25))   # the average, with those 10 s
+
+
+def test_counts_that_come_slowly_are_no_pauses():
+    b, clock = bar()
+    b.feed(step("build"))
+    for i in range(21):   # a slow PC: an object every 9 s
+        b.feed(done("build", i))
+        clock.now += 9
+    assert b.time_left == minutes(80 * 9)
 
 
 def seconds_said(text):

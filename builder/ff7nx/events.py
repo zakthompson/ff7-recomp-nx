@@ -1,7 +1,8 @@
 """--progress: what a program that runs the builder (the window) reads from it. Beside the log's lines, whose wording
 is no interface, stdout then carries lines `@ff7nx {json}`:
   {"event": "step", "step": S}                             S: "translate", "build", "prepare" or "send"
-  {"event": "progress", "step": S, "done": n, "total": n}  scripts, objects (and the link) or bytes
+  {"event": "progress", "step": S, "done": n, "total": n}  how far it is: only good as a share, for each
+                                                           step counts something else (docs/BUILDER.md)
   {"event": "end", "code": n, "kind": K, "message": text}  the last line, whichever way the builder ends
 K (KINDS, kind()) is why it ended, and message the log's failure text; for "blocked" only its hint (toolchain.Blocked).
 
