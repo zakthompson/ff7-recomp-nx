@@ -1,7 +1,9 @@
 """builder/ff7nx/progress.py: one bar for the whole run, the steps' titles and the time left."""
+import math
+
 import pytest
 
-from ff7nx import progress
+from ff7nx import outcome, progress
 
 
 class Clock:
@@ -27,7 +29,19 @@ def bar(**kw):
 
 def test_a_new_bar():
     b = progress.Bar()
-    assert (b.fraction, b.title, b.time_left, b.step) == (0.0, "", "", "")
+    assert (b.fraction, b.title, b.time_left, b.step) == (0.0, "Step 1 of 4: Translating the game", "", "")
+
+
+@pytest.mark.parametrize("target, title", [("sd", "Copying to the SD card"), ("ftp", "Sending over Wi-Fi")])
+def test_a_new_send_only_bar_is_in_its_send_step(target, title):
+    """A Try again that fails before its first event (no card, no console) still reads as a failed send."""
+    b = progress.Bar(send_only=True, target=target)
+    assert (b.fraction, b.title, b.step) == (0.0, title, "send")
+    kind = "card_gone" if target == "sd" else "unreachable"
+    ending = outcome.describe({"kind": kind, "message": "why"}, b.step, target, "linux")
+    assert ending.retry and ending.title.startswith("The files weren't ")
+    stopped = outcome.describe({"kind": "stopped"}, b.step, target, "linux")
+    assert stopped.retry and "Press Try again" in stopped.text
 
 
 def test_each_step_has_its_share():
@@ -204,4 +218,80 @@ def test_no_time_once_the_step_is_over(last):
     b.feed(done("build", 50))
     assert b.time_left
     b.feed(last)
+    assert b.time_left == ""
+
+
+def run(b, clock, start, rate, seconds, total):
+    """One send event a second for seconds, from start at rate a second: (seconds gone, done, the text) after each."""
+    began = clock.now
+    for t in range(1, seconds + 1):
+        clock.now = began + t
+        n = start + rate * t
+        b.feed(done("send", n, total))
+        yield t, n, b.time_left
+
+
+def minutes(seconds):
+    return "Less than a minute left in this step" if seconds <= 60 else \
+        f"About {math.ceil(seconds / 60)} minutes left in this step"
+
+
+def test_a_resumed_send_reads_the_real_speed():
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 3000))
+    clock.now += 1
+    b.feed(done("send", 2000, 3000))   # the files the card has already
+    said = []
+    for t, n, text in run(b, clock, 2000, 5, 120, 3000):
+        assert text in ("", minutes((3000 - n) / 5)), t
+        said.append(bool(text))
+    assert not any(said[:19]) and all(said[29:])
+
+
+def test_a_long_skip_is_forgotten_after_a_minute():
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 3000))
+    list(run(b, clock, 0, 100, 20, 3000))   # 20 s of files the card has
+    for t, n, text in run(b, clock, 2000, 2, 100, 3000):
+        if t > 60:
+            assert text == minutes((3000 - n) / 2), t
+
+
+def test_the_time_follows_a_slower_speed():
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 10000))
+    list(run(b, clock, 0, 10, 300, 10000))
+    *_, (_, n, text) = run(b, clock, 3000, 2, 61, 10000)
+    assert text == minutes((10000 - n) / 2)
+
+
+def test_a_faster_last_minute_does_not_outweigh_the_step():
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 10000))
+    list(run(b, clock, 0, 2, 300, 10000))
+    *_, (_, n, text) = run(b, clock, 600, 10, 61, 10000)
+    assert text == minutes((10000 - n) / (n / 361))   # the step's average, 361 s so far
+
+
+def test_an_even_step_reads_as_its_average():
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 3000))
+    for t, n, text in run(b, clock, 0, 5, 590, 3000):
+        if t > 25:   # 20 s after the few that count as found done
+            assert text == minutes((3000 - n) / 5), t
+
+
+def test_no_time_when_nothing_has_moved_for_a_minute():
+    b, clock = bar()
+    b.feed(step("send"))
+    b.feed(done("send", 0, 3000))
+    list(run(b, clock, 0, 5, 100, 3000))
+    clock.now += 30
+    assert b.time_left
+    clock.now += 31
     assert b.time_left == ""
