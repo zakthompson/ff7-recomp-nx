@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 
 import pytest
 
@@ -19,8 +20,8 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton  # noqa: E402
 
 import ff7nx_window  # noqa: E402
-from conftest import ROOT  # noqa: E402
-from ff7nx import events, form, jobs, outcome, pages, runner, settings, steam, updates, window  # noqa: E402
+from conftest import ROOT, write  # noqa: E402
+from ff7nx import events, form, frozen, jobs, outcome, pages, runner, settings, steam, updates, window  # noqa: E402
 
 GONE = "The SD card isn't in this computer, or it has another name now."
 WINDOW_PY = os.path.join(ROOT, "builder", "ff7nx_window.py")
@@ -1295,6 +1296,83 @@ def test_self_test(tmp_path, monkeypatch):
     assert file.read_text(encoding="utf-8") == "PASS one\nFAIL two: because of this\n"
     assert ff7nx_window.main(["--self-test"]) == 64
     assert ff7nx_window.main(["--self-test", str(tmp_path / "none" / "x")]) == 1
+
+
+@pytest.fixture
+def package(tmp_path, monkeypatch):
+    """What the package's own checks look at, whole; GitHub is never asked."""
+    app = tmp_path / "files"
+    exe = ".exe" if os.name == "nt" else ""
+    for name in (f"llvm/bin/clang{exe}", f"llvm/bin/ld.lld{exe}", "kit/kit-switch1-1.0.0.zip",
+                 "kit/kit-switch2-1.0.0.zip"):
+        write(str(app / name))
+    asked = []
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    monkeypatch.setattr(updates, "fetch", lambda *a: asked.append(a) or b"{}")
+    return app, asked
+
+
+def test_the_packages_checks(package):
+    for _, check in ff7nx_window.PACKAGE_TESTS:
+        check()
+    assert package[1] == [(updates.LATEST, updates.HEADERS, updates.TIMEOUT)]
+
+
+def test_from_source_the_package_is_not_checked(tmp_path, monkeypatch, package):
+    file = tmp_path / "result.txt"
+    monkeypatch.setattr(ff7nx_window, "SELF_TESTS", [("one", lambda: None)])
+    monkeypatch.setattr(ff7nx_window, "PACKAGE_TESTS", [("two", lambda: None)])
+    assert ff7nx_window.main(["--self-test", str(file)]) == 0
+    assert file.read_text(encoding="utf-8") == "PASS one\n"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert ff7nx_window.main(["--self-test", str(file)]) == 0
+    assert file.read_text(encoding="utf-8") == "PASS one\nPASS two\n"
+
+
+@pytest.mark.parametrize("code,ok", [
+    ("print('ff7nx-builder dev')", True), ("print('ff7nx-builder 0.0.1')", False), ("raise SystemExit(3)", False)])
+def test_the_inner_builders_version(monkeypatch, code, ok):
+    monkeypatch.setattr(frozen, "builder_cmd", lambda: [sys.executable, "-c", code])
+    if ok:
+        return ff7nx_window._same_version()
+    with pytest.raises(RuntimeError):
+        ff7nx_window._same_version()
+
+
+@pytest.mark.parametrize("gone,said", [
+    ("llvm/bin/clang", "clang"), ("llvm/bin/ld.lld", r"ld\.lld"), ("kit/kit-switch1-1.0.0.zip", "kit-switch1-"),
+    ("kit/kit-switch2-1.0.0.zip", "kit-switch2-")])
+def test_a_package_that_lacks_a_part(package, gone, said):
+    os.remove(str(package[0] / gone) + (".exe" if os.name == "nt" and "llvm" in gone else ""))
+    with pytest.raises(RuntimeError, match=said):
+        ff7nx_window._parts_there()
+
+
+def test_github_answers_with_an_error(package, monkeypatch):
+    """Any HTTP status is an answer: the connection was made, and its certificate checked."""
+    def fetch(error):
+        def f(*a):
+            raise error
+        return f
+
+    for error in (urllib.error.HTTPError(updates.LATEST, 403, "rate limit", {}, None), updates.Refused("elsewhere")):
+        monkeypatch.setattr(updates, "fetch", fetch(error))
+        ff7nx_window._https_works()
+    monkeypatch.setattr(updates, "fetch", fetch(urllib.error.URLError("CERTIFICATE_VERIFY_FAILED")))
+    with pytest.raises(urllib.error.URLError):
+        ff7nx_window._https_works()
+
+
+@pytest.mark.parametrize("platform,style,ok", [
+    ("cocoa", "macos", True), ("cocoa", "fusion", False), ("windows", "windows11", True),
+    ("windows", "windowsvista", True), ("windows", "fusion", False), ("offscreen", "fusion", True),
+    ("xcb", "fusion", True)])
+def test_the_systems_look(platform, style, ok):
+    """Qt draws in a style of its own where the package lacks the system's."""
+    if ok:
+        return ff7nx_window._check_look(platform, style)
+    with pytest.raises(RuntimeError, match=style):
+        ff7nx_window._check_look(platform, style)
 
 
 def child(code, tmp_path, *args):

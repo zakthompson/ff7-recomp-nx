@@ -2,6 +2,7 @@
 (--run-script), the package's kit by default, --self-test, and player messages that name no repo path."""
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -31,13 +32,46 @@ def test_lift_python_cmd_source_and_frozen(monkeypatch, tmp_path):
     assert frozen.lift_python_cmd() == [sys.executable]
     assert frozen.app_dir() == ROOT
     exe = tmp_path / "pkg" / "ff7nx-builder"
-    write(str(exe), b"")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(exe))
     assert frozen.is_frozen()
     assert frozen.lift_python_cmd() == [str(exe), "--run-script"]
-    assert frozen.app_dir() == str(tmp_path / "pkg")
-    assert toolchain.app_dir() == str(tmp_path / "pkg")   # the package's llvm/ is found beside the executable
+
+
+@pytest.mark.parametrize("program", ["ff7-recomp-nx", "ff7nx-builder"])
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux"])
+def test_app_dir_of_both_programs(platform, program, tmp_path, monkeypatch):
+    """The folder with llvm/ and kit/ is the same for the window and for the builder it starts. PyInstaller's
+    sys._MEIPASS is Contents/Frameworks on macOS, else files/ for both (the builder's own folder). Gatekeeper may run a
+    downloaded .app from a random folder: only the program's own path counts."""
+    top = tmp_path / "AppTranslocation" / "5C1E" / "d"
+    exe = program + (".exe" if platform == "win32" else "")
+    if platform == "darwin":
+        contents = top / "ff7-recomp-nx.app" / "Contents"
+        path, inside, want = contents / "MacOS" / exe, contents / "Frameworks", contents / "Resources"
+    else:
+        want = inside = top / "ff7-recomp-nx-1.0.0" / "files"
+        path = (inside if program == "ff7nx-builder" else inside.parent) / exe
+    write(str(path))
+    for d in (inside, want):
+        d.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(path))
+    monkeypatch.setattr(sys, "_MEIPASS", str(inside), raising=False)
+    assert frozen.app_dir() == toolchain.app_dir() == os.path.realpath(want)
+
+
+@pytest.mark.parametrize("is_frozen", [False, True])
+def test_icon(is_frozen, tmp_path, monkeypatch):
+    if is_frozen:
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+        assert frozen.icon() == str(tmp_path / "icon" / "ff7-recomp-nx.png")
+    else:
+        monkeypatch.delattr(sys, "frozen", raising=False)
+        with open(frozen.icon(), "rb") as f:
+            assert f.read(8) == b"\x89PNG\r\n\x1a\n"
 
 
 SCRIPT = r'''import json, os, sys
@@ -557,8 +591,10 @@ def _spec_call(name):
 def test_spec_runs_the_app_in_utf8_mode():
     """The frozen interpreter ignores PYTHONUTF8: the spec sets UTF-8 mode as a run-time option of the EXE."""
     import ast
-    exe, _ = _spec_call("EXE")
-    options = ast.literal_eval(exe.args[2])
+    exe, tree = _spec_call("EXE")
+    assert ast.unparse(exe.args[2]) == "OPTIONS"   # both programs'
+    options = next(ast.literal_eval(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                   and getattr(n.targets[0], "id", None) == "OPTIONS")
     assert ("X utf8=1", None, "OPTION") in options, options   # the bootloader reads -X utf8[=1], not utf8_mode
 
 
@@ -572,6 +608,31 @@ def test_spec_skips_gpl_and_gui_modules():
     analysis, _ = _spec_call("Analysis")
     excludes = next(k.value for k in analysis.keywords if k.arg == "excludes")
     assert "STDLIB_SKIP" in ast.unparse(excludes) and "readline" not in ast.unparse(excludes)
+
+
+def test_spec_info_plist():
+    """What macOS reads of the app. PyInstaller makes it an app without a window or a place in the Dock when one of its
+    programs is a console program, unless told otherwise."""
+    import ast
+    bundle, _ = _spec_call("BUNDLE")
+    kw = {k.arg: k.value for k in bundle.keywords}
+    assert ast.literal_eval(kw["bundle_identifier"]) == "io.github.zakthompson.ff7-recomp-nx"
+    plist = {ast.literal_eval(k): v for k, v in zip(kw["info_plist"].keys, kw["info_plist"].values)}
+    assert {k: ast.literal_eval(v) for k, v in plist.items() if isinstance(v, ast.Constant)} == {
+        "LSBackgroundOnly": False, "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
+        "NSRemovableVolumesUsageDescription": "To copy the game to your SD card.",
+        "NSLocalNetworkUsageDescription": "To send the game to your console over Wi-Fi."}
+
+
+def test_the_releases_qt_is_the_tested_one():
+    """tools/nx/gui_venv.sh's versions, which the window's tests run with, are the packages'."""
+    def pins(*path):
+        with open(os.path.join(ROOT, *path), encoding="utf-8") as f:
+            return dict(re.findall(r"([\w-]+)==([\d.]+)", f.read()))
+
+    tested, released = pins("tools", "nx", "gui_venv.sh"), pins("tools", "release", "requirements-release.in")
+    names = {"PySide6-Essentials", "shiboken6", "certifi", "capstone", "pefile"}
+    assert names <= set(released) and {n: tested[n] for n in names} == {n: released[n] for n in names}
 
 
 def test_main_block_calls_freeze_support_first():

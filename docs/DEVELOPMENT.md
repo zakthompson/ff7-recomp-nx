@@ -217,15 +217,27 @@ The release packages are built by `.github/workflows/release.yml` (see `docs/REL
 2. Into that Python (or a venv beside it, also outside your home folder, since the bundled modules keep their
    paths):
    `python -m pip install --require-hashes --only-binary=:all: -r tools/release/requirements-release.txt`
-   (the pinned PyInstaller, capstone and pefile).
+   (the pinned PyInstaller, capstone, pefile, Qt with PySide6, and certifi).
 3. `pyinstaller --noconfirm --distpath <dist> --workpath <pyi-work> builder/ff7nx-builder.spec`
 4. `python tools/nx/fetch_llvm.py --os macos-arm64 --dest <llvm>`
-5. `python tools/release/make_package.py --os macos-arm64 --dist <dist>/ff7nx-builder --llvm <llvm>
-   --kit build/kit/kit-switch1-<V>.zip --kit build/kit/kit-switch2-<V>.zip --version <V> --out <out>`
-   (both kits, one per console: `build_kit.sh --console switch1` and `build_kit.sh` make them)
-6. Unzip it as a player would (`ditto -x -k <zip> <dir>`: it keeps `llvm/bin/ld.lld` a symlink, which lld needs), and
-   run `<dir>/ff7-recomp-nx-<V>-macos-arm64/ff7nx-builder --self-test --console switch1`, then the same with
-   `--console switch2`.
+5. `python tools/release/make_package.py --os macos-arm64 --assemble --dist <dist>/ff7-recomp-nx.app --llvm <llvm>
+   --kit build/kit/kit-switch1-<V>.zip --kit build/kit/kit-switch2-<V>.zip --version <V> --out <app>`
+   (both kits, one per console: `build_kit.sh --console switch1` and `build_kit.sh` make them). `<V>` must be what
+   `builder/ff7nx/version.py` said in step 3
+6. `codesign --force --sign - <app>/ff7-recomp-nx.app`: the app was signed before LLVM and the kits went into it. This
+   signature is good for this Mac only; the release's comes from `release.yml`
+7. `python tools/release/make_package.py --zip-app <app>/ff7-recomp-nx.app --version <V> --out <out>`
+8. Unzip it as a player would (`ditto -x -k <zip> <dir>`: it keeps `llvm/bin/ld.lld` a symlink, which lld needs), and
+   run, with `<dir>/ff7-recomp-nx.app/Contents/MacOS` as `<bin>`, `<bin>/ff7nx-builder --self-test --console switch1`,
+   the same with `--console switch2`, and `<bin>/ff7-recomp-nx --self-test result.txt`, which shows no window and
+   writes a PASS or FAIL line per check. The last check connects to GitHub.
+
+On Windows and Linux one call takes the place of steps 5 to 7, with PyInstaller's whole `<dist>` folder:
+
+```
+python tools/release/make_package.py --os linux-x64 --dist <dist> --llvm <llvm> --version <V> --out <out> \
+   --kit build/kit/kit-switch1-<V>.zip --kit build/kit/kit-switch2-<V>.zip
+```
 
 A package made from a dirty tree or a local Python is for testing: delete it afterwards, and never publish it.
 

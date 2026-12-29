@@ -337,6 +337,7 @@ def test_a_blocked_tool_ends_with_the_hint_alone(platform, tool, how, steam_inst
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(ff7nx_build, "PYTHON_CMD", [sys.executable])
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "files"), raising=False)
     _, ev, _, _ = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))
     if how == "killed":
         want = toolchain.PLAYER_MIDRUN_HINT

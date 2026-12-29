@@ -11,7 +11,8 @@ where `<version>` is the one in this package's name (`ff7-recomp-nx-<version>-<o
 builds each console's engine kit, and `builder/ff7nx-builder.spec` builds the builder app.
 
 The sources of the third-party code built into the engine kit (FFNx, Highly Experimental, borealis and FFmpeg, at the
-commits this release pins, one `.tar.gz` each) are on the release's page, beside the packages:
+commits this release pins) and of the app's window (Qt and PySide6), one archive each, are on the release's page, beside
+the packages:
 
     https://github.com/zakthompson/ff7-recomp-nx/releases/tag/nx-v<version>
     ff7-recomp-nx-<version>-third-party-sources.tar.gz
@@ -19,8 +20,8 @@ commits this release pins, one `.tar.gz` each) are on the release's page, beside
 A package (`ff7-recomp-nx-<version>-<os>.zip`) holds two kinds of third-party code, and the full text of every licence
 named here ships with it:
 
-- **The builder app** (`ff7nx-builder`, `_internal/` and `llvm/`), which runs on your PC. The texts are in the
-  package's `licenses/` folder, and LLVM's in `llvm/LICENSE.TXT`.
+- **The builder app**, which runs on your PC: the window (`ff7-recomp-nx`), the builder it starts (`ff7nx-builder`),
+  what the two load, and `llvm/`. The texts are in the package's `licenses/` folder, and LLVM's in `llvm/LICENSE.TXT`.
 - **The engine kits**, one per console: `kit/kit-switch1-<version>.zip` (Switch 1) and
   `kit/kit-switch2-<version>.zip` (Switch 2). The kit for your console becomes the game's NRO on it: the builder
   links it with the game code it compiles from your own copy of FF7. Each kit's `licenses/` folder holds the texts
@@ -28,6 +29,10 @@ named here ships with it:
   components marked *(runtime)* below. Its `nro/romfs.bin` holds the launcher's resources, and its `lift/` and
   `include/` folders hold pcrecomp's lifter and headers. Both kits carry the components under "The engine kit"; each
   carries its own console's section too ("The Switch 2 kit only", "The Switch 1 kit only").
+
+"package" below is the folder this file is in. On Windows and Linux that is `files/`, which also holds everything the
+two programs load. On macOS it is `ff7-recomp-nx.app/Contents/Resources` (in the Finder: right-click the app, "Show
+Package Contents"), and most of what the programs load is beside it, in `Contents/Frameworks`.
 
 The package holds no part of the game. Each entry gives the licence, the version, where the source is, and where the
 licence text is.
@@ -46,11 +51,11 @@ licence text is.
 
 - Licence: PSF-2.0 (the Python Software Foundation License)
 - Version: CPython 3.12 as actions/setup-python installs it on the release runners, frozen into the app by PyInstaller
-  (`_internal/`: the interpreter and the standard library)
+  (the interpreter and the standard library)
 - Source: <https://www.python.org/downloads/source/>, <https://github.com/python/cpython/tree/3.12>
 - Text: package `licenses/python/LICENSE`, and `licenses/python/license.rst` for the software Python incorporates
   (OpenSSL, expat, libffi, zlib, libmpdec and others)
-- The interpreter's build bundles native libraries as well, which `_internal/` carries as each platform's build has
+- The interpreter's build bundles native libraries as well, which the package carries as each platform's build has
   them:
   - OpenSSL (Apache-2.0), libffi (MIT), zlib (zlib), expat (MIT) and mpdecimal (BSD-2-Clause): see `license.rst`
   - bzip2 (bzip2 licence, <https://sourceware.org/bzip2/>): package `licenses/bzip2/LICENSE`
@@ -64,7 +69,7 @@ licence text is.
 ### PyInstaller's bootloader
 
 - Licence: GPL-2.0-or-later with the PyInstaller bootloader exception
-- Version: PyInstaller 6.22.3 (the `ff7nx-builder` executable is its bootloader)
+- Version: PyInstaller 6.22.3 (the `ff7-recomp-nx` and `ff7nx-builder` executables are its bootloader)
 - Source: <https://github.com/pyinstaller/pyinstaller/tree/v6.22.3>
 - Text: package `licenses/pyinstaller/COPYING.txt`
 
@@ -81,6 +86,62 @@ licence text is.
 - Version: 2024.8.26
 - Source: <https://github.com/erocarrera/pefile/tree/v2024.8.26>
 - Text: package `licenses/pefile/LICENSE`
+
+### Qt
+
+- Licence: LGPL-3.0-only (Qt is offered under other licences too; this is the one used here)
+- Version: 6.8.3, unmodified, from the `PySide6-Essentials` 6.8.3 wheel: Qt Core, Qt GUI and Qt Widgets, on macOS and
+  Linux Qt D-Bus, on Linux also Qt OpenGL and Qt Wayland's client libraries, and the plugins for the system's windows and
+  look. `tools/release/qt_parts.py` is the list
+- Source: <https://download.qt.io/archive/qt/6.8/6.8.3/submodules/> (qtbase, and qtwayland for Linux), and the release's
+  source archive
+- Text: package `licenses/qt/LGPL-3.0-only.txt`, and `licenses/qt/GPL-3.0-only.txt`, which it refers to
+- Third-party code in these libraries (FreeType, HarfBuzz, PCRE2, zlib, libpng and others): package
+  `licenses/qt/THIRD-PARTY.txt`
+
+**You may replace the Qt and PySide6 libraries with your own build.** They are separate files, which the app loads when
+it starts:
+
+- Windows: `files\PySide6\` (`Qt6Core.dll` and the others, and `plugins\`) and `files\shiboken6\`
+- Linux: `files/PySide6/` (the libraries in `Qt/lib/`, the plugins in `Qt/plugins/`) and `files/shiboken6/`
+- macOS: `ff7-recomp-nx.app/Contents/Frameworks/PySide6/` (the same two folders) and `Contents/Frameworks/shiboken6/`.
+  macOS doesn't start an app that was changed after it was signed. Sign yours again; no Apple account is needed:
+  `codesign --force --deep --sign - ff7-recomp-nx.app`
+
+A build that works has the same version (6.8) and the same interface as the one it replaces. You may also examine the app
+in order to debug your changes to these libraries, by any means that takes.
+
+### PySide6 and Shiboken
+
+- Licence: LGPL-3.0-only (as with Qt)
+- Version: 6.8.3, unmodified, the `PySide6-Essentials` and `shiboken6` wheels: Qt's Python bindings
+- Source: <https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.8.3-src/>, and the release's source
+  archive
+- Text: package `licenses/pyside6/LGPL-3.0-only.txt`; parts of Shiboken come from Python 3.7: package
+  `licenses/pyside6/PSF-3.7.0.txt`
+- On Windows the wheels also hold Microsoft's Visual C++ runtime (`MSVCP140.dll` and others), redistributed under
+  Microsoft's terms as Python's is
+
+### certifi
+
+- Licence: MPL-2.0
+- Version: 2026.11.20, unmodified: Mozilla's list of certificate authorities, for the app's connections to GitHub and
+  Steam
+- Source: <https://github.com/certifi/python-certifi/tree/2026.11.20>; the list itself is a text file in the package,
+  `certifi/cacert.pem`
+- Text: package `licenses/certifi/LICENSE`
+
+### Linux only: ICU, libxcb and libxkbcommon
+
+The window's libraries on Linux. The rest of what it needs (GTK, D-Bus, fontconfig, OpenGL and others) is your system's
+and isn't in the package.
+
+- ICU 73.2 (from the PySide6 wheel): Unicode-DFS-2016, <https://icu.unicode.org/>. Text: package `licenses/icu/LICENSE`
+- libxcb and the xcb-util libraries: MIT and X11-style licences, <https://xcb.freedesktop.org/>. Texts: package
+  `licenses/xcb/libxcb.txt`, `licenses/xcb/xcb-util.txt`, `licenses/xcb/xcb-util-cursor.txt`,
+  `licenses/xcb/xcb-util-image.txt`, `licenses/xcb/xcb-util-keysyms.txt`, `licenses/xcb/xcb-util-renderutil.txt` and
+  `licenses/xcb/xcb-util-wm.txt`
+- libxkbcommon: MIT and X11-style licences, <https://xkbcommon.org/>. Text: package `licenses/libxkbcommon/LICENSE`
 
 ## The engine kit
 

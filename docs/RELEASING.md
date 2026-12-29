@@ -87,8 +87,9 @@ With `<V>` the version and `<N>` the candidate's number:
 
 4. **Attach the third-party source archive** to the draft: FFNx, Highly Experimental, borealis and FFmpeg at the
    commits this release pins (`tools/setup.sh`, `tools/fetch_deps.sh` and `tools/build_ffmpeg_switch2.sh`), so the
-   sources of the GPL, LGPL-2.1 (FFmpeg, linked into `runtime.o`) and Apache code in the kit ship beside it. With the
-   pins of 0.1.0:
+   sources of the GPL, LGPL-2.1 (FFmpeg, linked into `runtime.o`) and Apache code in the kit ship beside it, and
+   qtbase, qtwayland (Linux's window) and PySide6 with Shiboken at the version `tools/release/requirements-release.in`
+   pins (LGPL-3.0, in the packages). With the pins of 0.1.0, and Qt's of 0.3.0:
 
    ```
    mkdir -p build/sources
@@ -99,14 +100,24 @@ With `<V>` the version and `<N>` the candidate's number:
      -o "$PWD/build/sources/borealis-6bd27895.tar.gz" 6bd27895d190bf9ae1f34b9fc9da367c195f4edf
    git -C external/deps/ffmpeg describe --tags   # n9.0.2: the clone tools/build_ffmpeg_switch2.sh made
    git -C external/deps/ffmpeg archive --prefix=ffmpeg-n9.0.2/ -o "$PWD/build/sources/ffmpeg-n9.0.2.tar.gz" HEAD
+   QT=https://download.qt.io
+   curl -fL --output-dir build/sources --remote-name-all \
+     $QT/archive/qt/6.8/6.8.3/submodules/qtbase-everywhere-src-6.8.3.tar.xz \
+     $QT/archive/qt/6.8/6.8.3/submodules/qtwayland-everywhere-src-6.8.3.tar.xz \
+     $QT/official_releases/QtForPython/pyside6/PySide6-6.8.3-src/pyside-setup-everywhere-src-6.8.3.tar.xz
+   (cd build/sources && shasum -a 256 -c ../../tools/release/qt-sources.sha256)
    tar -C build/sources -czf build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz \
-     FFNx-0adf0b32.tar.gz highly_experimental-8a045a86.tar.gz borealis-6bd27895.tar.gz ffmpeg-n9.0.2.tar.gz
+     FFNx-0adf0b32.tar.gz highly_experimental-8a045a86.tar.gz borealis-6bd27895.tar.gz ffmpeg-n9.0.2.tar.gz \
+     qtbase-everywhere-src-6.8.3.tar.xz qtwayland-everywhere-src-6.8.3.tar.xz \
+     pyside-setup-everywhere-src-6.8.3.tar.xz
    gh release upload -R zakthompson/ff7-recomp-nx nx-v<V>-rc<N> \
      build/ff7-recomp-nx-<V>-rc<N>-third-party-sources.tar.gz
    ```
 
-   Take the pins from the tag's `tools/setup.sh` and `tools/fetch_deps.sh` if they changed. This repository's own
-   patches to them are in the tag's `patches/`.
+   Each checksum line must say OK; the sums are those Qt publishes beside each archive (`.sha256`).
+   Take the pins from the tag's `tools/setup.sh` and `tools/fetch_deps.sh` if they changed. With a new Qt version, also
+   change `tools/release/qt-sources.sha256`, run `tools/release/qt_licenses.py` on the unpacked qtbase and qtwayland,
+   and read what changed. This repository's own patches to the kit's are in the tag's `patches/`.
 5. **Run the release workflow** for the tag: Actions > release > Run workflow, or
 
    ```

@@ -1,10 +1,14 @@
 """The builder as a frozen app (PyInstaller, builder/ff7nx-builder.spec; onedir): what differs from a source run.
 
-A player's package is one folder: the ff7nx-builder executable (and PyInstaller's _internal/), llvm/ (the bundled
-LLVM) and kit/ (the engine kits: kit-switch1-<VERSION>.zip and kit-switch2-<VERSION>.zip; the build's console picks one,
-default_kit). app_dir() is that folder when frozen, the repo when run from source. The frozen
-app has no Python to run the kit's lift scripts with, so it runs them itself: `ff7nx-builder --run-script SCRIPT
-ARGS...` (run_script; hidden from --help) is the lift's "python". capstone and pefile are bundled, with the whole
+A player's package holds two programs, the window (ff7-recomp-nx) and the command-line builder it starts
+(ff7nx-builder), and one folder with what they use: llvm/ (the bundled LLVM) and kit/ (the engine kits:
+kit-switch1-<VERSION>.zip and kit-switch2-<VERSION>.zip; the build's console picks one, default_kit), beside the
+licences. That is files/ on Windows and Linux, with the builder in it and the window beside it, and Contents/Resources
+of the .app on macOS, with both programs in Contents/MacOS. app_dir() is that folder for either program when frozen, the
+repo when run from source. Nothing is written there: macOS may run a downloaded app from a read-only place.
+
+The frozen builder has no Python to run the kit's lift scripts with, so it runs them itself: `ff7nx-builder --run-script
+SCRIPT ARGS...` (run_script; hidden from --help) is the lift's "python". capstone and pefile are bundled, with the whole
 standard library (a newer kit's lifter may import a module this builder does not).
 """
 import glob
@@ -26,8 +30,12 @@ def is_frozen() -> bool:
 
 
 def app_dir() -> str:
-    """The folder holding the executable when frozen (the package: llvm/ and kit/ beside it), else the repo root."""
-    return os.path.dirname(os.path.realpath(sys.executable)) if is_frozen() else _REPO
+    """The package's folder with llvm/ and kit/ when frozen, the same for both programs, else the repo root."""
+    if not is_frozen():
+        return _REPO
+    if sys.platform == "darwin":
+        return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(sys.executable))), "Resources")
+    return os.path.realpath(sys._MEIPASS)   # files/ for both: where PyInstaller's half of the package is
 
 
 def lift_python_cmd() -> list:
@@ -61,6 +69,11 @@ def selftest_data() -> str:
     if is_frozen():
         return os.path.join(getattr(sys, "_MEIPASS", app_dir()), "ff7nx", "selftest")
     return os.path.join(_REPO, "tests", "builder", "data", "nro")
+
+
+def icon() -> str:
+    """The open window's icon, a PNG (tools/release/make_icons.py draws it)."""
+    return os.path.join(sys._MEIPASS if is_frozen() else os.path.join(_REPO, "builder"), "icon", "ff7-recomp-nx.png")
 
 
 def kit_glob(console: str) -> str:

@@ -2,11 +2,11 @@
 the game code and ld.lld links it; neither needs devkitPro or any environment. The kit's TOOLCHAIN names the LLVM it
 was made for; another version is a warning, never a refusal (this builder has one toolchain).
 
-The LLVM folder is looked for in this order: --llvm DIR, $FF7NX_LLVM, then <the builder's folder>/llvm (the
-package's). One named by --llvm or $FF7NX_LLVM is the one used: when it lacks clang that is an error, not a reason to
-look further. It holds bin/clang and bin/ld.lld (.exe on Windows), and clang's built-in headers in
-lib/clang/<major>/include (tools/nx/fetch_llvm.py unpacks just these). bin/ld.lld may be Arm's GNU ld instead (the
-fallback linker, spec 9): its --version says which.
+The LLVM folder is looked for in this order: --llvm DIR, $FF7NX_LLVM, then the package's llvm/ (frozen.app_dir). One
+named by --llvm or $FF7NX_LLVM is the one used: when it lacks clang that is an error, not a reason to look further. It
+holds bin/clang and bin/ld.lld (.exe on Windows), and clang's built-in headers in lib/clang/<major>/include
+(tools/nx/fetch_llvm.py unpacks just these). bin/ld.lld may be Arm's GNU ld instead (the fallback linker, spec 9): its
+--version says which.
 
 A frozen app's messages name no repo path (a player has no repo): where a source run points at fetch_llvm.py, the
 package's says its llvm/ folder is missing or incomplete, to unzip the whole package again.
@@ -63,7 +63,7 @@ class Toolchain:
 
 
 def app_dir() -> str:
-    """The builder's own folder, whose llvm/ is the package's LLVM: the frozen executable's folder, else the repo."""
+    """The folder whose llvm/ is the package's LLVM (frozen.app_dir)."""
     return frozen.app_dir()
 
 

@@ -28,7 +28,7 @@ class Release:
     url: str       # its page
 
 
-class _Refused(OSError):
+class Refused(OSError):
     """An answer that fetch() won't take; the message is the log's wording."""
 
 
@@ -42,7 +42,7 @@ class _GitHubOnly(urllib.request.HTTPRedirectHandler):
         # as empty
         fp.close()
         if not self.allows(newurl):
-            raise _Refused("GitHub's answer sent the check to another address")
+            raise Refused("GitHub's answer sent the check to another address")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -68,13 +68,13 @@ def fetch(url: str, headers: dict, timeout: float, clock=time.monotonic) -> byte
         with opener.open(urllib.request.Request(url, headers=headers), timeout=timeout) as response:
             while True:
                 if clock() > deadline:
-                    raise _Refused("GitHub's answer took too long")
+                    raise Refused("GitHub's answer took too long")
                 piece = response.read1(1 << 16)   # what has arrived: read() would wait until it had it all
                 if not piece:
                     return bytes(body)
                 body += piece
                 if len(body) > LIMIT:
-                    raise _Refused("GitHub's answer was over 1 MB")
+                    raise Refused("GitHub's answer was over 1 MB")
     except urllib.error.HTTPError as e:
         e.close()   # it holds the connection
         raise
@@ -92,7 +92,7 @@ def check(current: str, fetch=None, log=print) -> Release | None:
         return None
     try:
         body = (fetch or globals()["fetch"])(LATEST, dict(HEADERS), TIMEOUT)
-    except _Refused as e:
+    except Refused as e:
         why = str(e)
     except urllib.error.HTTPError as e:
         why = f"GitHub answered HTTP {e.code}"
