@@ -237,7 +237,7 @@ class Conn:
         """Whether a remote file is on the card: from its folder's MLSD listing, or SIZE without MLSD. False when the
         server has neither."""
         if self.has_mlsd:
-            return posixpath.basename(rpath) in (self.list_dir(posixpath.dirname(rpath)) or {})
+            return posixpath.basename(rpath).casefold() in _names(self.list_dir(posixpath.dirname(rpath)))
         return self.stat(rpath) is not None
 
 
@@ -253,6 +253,12 @@ def parse_target(s):
 
 def connect(host, port=DEFAULT_PORT, user="anonymous", password="", timeout=30.0):
     return Conn(host, port, user, password, timeout)
+
+
+def _names(listing):
+    """The names in a listing (list_dir's, or None) for a look whether a file is there: casefolded, because the card's
+    file system ignores the case and a listing doesn't."""
+    return {name.casefold() for name in listing or {}}
 
 
 def _can_tell(conn):
@@ -321,14 +327,16 @@ class Pushed:
         self.entries = self._all[key]
 
     def drop_addresses(self):
-        """Forget the entries under every address; returns whether there were any. Once a card has an id, only 0.2.2
-        (which knows no ids) makes such entries, and it doesn't say on which card: so of every card's entries, only
-        those stay that these have too, with the same hash."""
+        """Forget the entries under every address; returns whether there were any. 0.2.2 makes them, and doesn't say on
+        which card: two addresses may be one card, and it may be one that has an id by now. So of every card's entries,
+        and of an address's own (self.entries, for a card that gets its id now), only those stay that all the addresses
+        have, with the same hash."""
         gone = [self._all.pop(key) for key in list(self._all) if not key.startswith("card:")]
         gone = [entries for entries in gone if entries and isinstance(entries, dict)]
-        for card in filter(lambda entries: isinstance(entries, dict), self._all.values()):
-            for rpath in [p for p, sha in card.items() if any(entries.get(p) != sha for entries in gone)]:
-                del card[rpath]
+        cards = [entries for entries in self._all.values() if isinstance(entries, dict)]
+        for known in cards + gone:
+            for rpath in [p for p, sha in known.items() if any(entries.get(p) != sha for entries in gone)]:
+                del known[rpath]
         return bool(gone)
 
     def sha(self, path):
@@ -365,7 +373,8 @@ def open_pushed(conn, out, address_key, log=print):
     - An id it doesn't know, one that can't be read, or only the .part of one (a push broke off while it replaced the
       id): another PC or build folder wrote to the card. Nothing recorded here holds, and the card gets a new id, so
       that the other one sees the same.
-    - No id: the entries under address_key ("<host>:<port>" or "folder:<path>", as up to 0.2.2), moved to a new id.
+    - No id: the entries under address_key ("<host>:<port>" or "folder:<path>", as up to 0.2.2), less those that
+      another address's contradict (drop_addresses), moved to a new id.
     None of the three leaves entries under any address: they may be of this card too, reached another way, and older.
     Each write comes before what relies on it, so that a break makes the next push send too much, never too little."""
     pushed = Pushed(out, address_key, log=log)
@@ -433,7 +442,7 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
         rel = os.path.relpath(dirpath, localdir)
         rdir = remotedir if rel == "." else posixpath.join(remotedir, *rel.split(os.sep))
         listing = conn.list_dir(rdir) if conn.has_mlsd else None
-        names = {n.casefold() for n in listing or {}}   # the card's file system ignores the case
+        names = _names(listing)
         for name in sorted(filenames):
             lpath = os.path.join(dirpath, name)
             st = os.stat(lpath)

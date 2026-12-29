@@ -436,7 +436,7 @@ def test_a_card_without_id_keeps_todays_entries(console, card, tmp_path, on_card
     fill(card[1], {"app/a.bin": b"1", **({} if on_card is None else {ID[1:]: on_card})})
     entries = {"/app/a.bin": ftp.sha256_file(str(out / "sd" / "app" / "a.bin"))}
     (out / ".pushed.json").write_text(json.dumps({f"127.0.0.1:{console.port}": entries,
-                                                    "192.0.2.20:5000": {"/app/a.bin": "0" * 64}}))
+                                                    "192.0.2.20:5000": entries, "folder:/x": {}}))
     rep = console.push(out)
     assert (rep.uploaded, rep.skipped) == (0, 1)
     # another address's entries go: later they would look like what 0.2.2 wrote since
@@ -484,6 +484,7 @@ class FolderFTP:
     has = ("MDTM", "MLST Type*;Size*;Modify*;Perm*;UNIX.mode*;", "PASV", "SIZE", "TVFS", "UTF8")
     codes = {"RETR": 450, "RNFR": 450}   # what a missing file or folder gets, by command. Any other: other_code
     other_code = 550
+    listed = staticmethod(lambda name: name)   # how a listing spells a name
     types = True            # whether MLSD says what is a file (the fact is optional)
     unreadable = ()         # paths whose RETR is refused although they are there
 
@@ -540,8 +541,9 @@ class FolderFTP:
         with self.step("MLSD", p):
             self.missing("MLSD", p)
             here = (p, {"type": "cdir", "modify": "20260101000000"})   # the folder itself, under its full path
-            facts = [here] + [(e.name, {"type": "dir" if e.is_dir() else "file", "size": str(e.stat().st_size),
-                                        "modify": "20260101000000"}) for e in os.scandir(self.path(p))]
+            facts = [here] + [(self.listed(e.name), {"type": "dir" if e.is_dir() else "file",
+                                                     "size": str(e.stat().st_size), "modify": "20260101000000"})
+                              for e in os.scandir(self.path(p))]
             return facts if self.types else [(n, {k: v for k, v in f.items() if k != "type"}) for n, f in facts]
 
     def storbinary(self, cmd, f, callback=None):
@@ -591,13 +593,13 @@ class Breaks:
             return sdcopy.install_to(out, str(self.card), False, lambda m: None)
         return ftp.push(out, "192.0.2.20", 5000)
 
-    def by_0_2_2(self, *ways, out=None):
-        """0.2.2's entries for V1, under the addresses of ways."""
-        out = out or self.out
+    def by_0_2_2(self, *ways, build=V1):
+        """0.2.2's entries for build, under the addresses of ways."""
+        out = self.out
         address = {"folder": "folder:" + sdcopy._key(str(self.card)), "ftp": "192.0.2.20:5000"}
         now = pushed(out) if (out / ".pushed.json").exists() else {}
         for way in ways:
-            now[address[way]] = {"/" + n: hashlib.sha256(data).hexdigest() for n, data in V1.items()}
+            now[address[way]] = {"/" + n: hashlib.sha256(data).hexdigest() for n, data in build.items()}
         (out / ".pushed.json").write_text(json.dumps(now))
 
     def start(self, kind):
@@ -615,6 +617,10 @@ class Breaks:
             fill(self.card, V1)
             self.by_0_2_2("ftp", "folder")
             fill(self.out / "sd", V2)
+        elif kind == "no id, two builds":   # written by 0.2.2, each way another build
+            fill(self.card, V2)
+            self.by_0_2_2(self.way)
+            self.by_0_2_2("folder" if self.way == "ftp" else "ftp", build=V2)
         elif kind == "another pc":   # what 0.2.2 recorded here, both ways, is not what another PC put there since
             self.go(new_out(self.other, V2))
             self.by_0_2_2("ftp", "folder")
@@ -643,7 +649,7 @@ class Breaks:
         assert self.go().uploaded == 0
 
 
-KINDS = ["empty", "update", "no id", "another pc", "back to 0.2.2"]
+KINDS = ["empty", "update", "no id", "no id, two builds", "another pc", "back to 0.2.2"]
 
 
 @pytest.mark.parametrize("build", [V1, V2], ids=["older build next", "same build next"])
@@ -770,6 +776,35 @@ def test_a_listing_without_types(tmp_path, monkeypatch):
     for _ in range(2):
         assert b.go().uploaded == 2
     assert len(pushed(b.out)) == 1
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["known id", "unknown id"])
+def test_an_id_listed_in_capitals(tmp_path, monkeypatch, known):
+    """The card's file system ignores the case: CARD-ID.TXT is the id, and is read, or replaced."""
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.start("update" if known else "another pc")
+    was = card_id(b.card)
+    b.ftp.listed = staticmethod(lambda name: name.upper() if name.startswith("card-id") else name)
+    assert b.go().uploaded == 3
+    assert (card_id(b.card) == was) is known
+    assert {n: files_of(b.card)[n] for n in V1} == (V2 if known else V1)
+    assert b.go().uploaded == 0
+
+
+def test_a_card_that_0_2_2_wrote_both_ways(tmp_path, monkeypatch):
+    """V1 over FTP, then V2 in the reader, both with 0.2.2; now V1 over FTP again. Only a file that both ways' entries
+    have alike counts as on the card."""
+    b = Breaks(tmp_path, monkeypatch, "ftp")
+    b.start("no id, two builds")
+    assert b.go().uploaded == 3
+    assert {n: files_of(b.card)[n] for n in V1} == V1
+    b.start("no id, two builds")
+    both = {**V2, "app/a.bin": V1["app/a.bin"]}
+    fill(b.card, both)
+    b.by_0_2_2("folder", build=both)
+    rep = b.go()
+    assert (rep.uploaded, rep.skipped, rep.kept) == (2, 1, 1)   # b.bin and boosters.txt
+    assert {n: files_of(b.card)[n] for n in V1} == V1
 
 
 def test_an_id_that_cannot_be_read_in_a_folder_is_unknown(tmp_path, monkeypatch):
