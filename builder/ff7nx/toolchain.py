@@ -40,8 +40,17 @@ class ToolchainError(Exception):
     """The LLVM cannot be used (or the lift's Python lacks a package); the message says why and what to do."""
 
 
-class ToolBlocked(ToolchainError):
-    """The LLVM is there, but the system refused to run it, or killed it."""
+class Blocked(Exception):
+    """Mixed into the error of a tool that is there, but that the system refused to run, or killed. hint: what a player
+    is told of it (blocked_hint), without the rest of the message, which is the log's."""
+
+    def __init__(self, message, hint=""):
+        super().__init__(message)
+        self.hint = hint
+
+
+class ToolBlocked(Blocked, ToolchainError):
+    """The LLVM's version check was blocked."""
 
 
 @dataclass
@@ -92,17 +101,27 @@ def blocked(what: str, code: Optional[int], err: Optional[OSError], folder: str,
     return msg
 
 
+def blocked_hint(what: str, code: Optional[int], err: Optional[OSError], folder: str, midrun: bool = False) -> str:
+    """The part of blocked()'s text that says what to do: its hint. Where it has none (not on macOS), that a kill may
+    come from a lack of memory, or why the tool could not be run."""
+    first, *hint = blocked(what, code, err, folder, midrun).splitlines()
+    return hint[0] if hint else PLAYER_MIDRUN_HINT if err is None else first
+
+
 def _version(cmd, folder):
     """(the first line of `cmd --version`, all of its output); ToolchainError when it does not run: ToolBlocked, unless
     the file is no program (ENOEXEC; Windows' error 193 is the same) or it broke off by itself (a missing library)."""
     try:
-        r = subprocess.run([cmd, "--version"], capture_output=True, text=True, errors="replace")
+        r = subprocess.run([cmd, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           errors="replace")
     except OSError as e:
-        why = ToolchainError if e.errno in (errno.ENOEXEC, errno.ENOENT) else ToolBlocked
-        raise why(blocked(cmd, None, e, folder)) from None
+        if e.errno in (errno.ENOEXEC, errno.ENOENT):
+            raise ToolchainError(blocked(cmd, None, e, folder)) from None
+        raise ToolBlocked(blocked(cmd, None, e, folder), blocked_hint(cmd, None, e, folder)) from None
+    if r.returncode == -SIGKILL:
+        raise ToolBlocked(blocked(cmd, r.returncode, None, folder), blocked_hint(cmd, r.returncode, None, folder))
     if r.returncode < 0:
-        why = ToolBlocked if r.returncode == -SIGKILL else ToolchainError
-        raise why(blocked(cmd, r.returncode, None, folder))
+        raise ToolchainError(blocked(cmd, r.returncode, None, folder))
     if r.returncode != 0:
         raise ToolchainError(f"{cmd} --version failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
     return r.stdout

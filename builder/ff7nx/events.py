@@ -3,7 +3,7 @@ is no interface, stdout then carries lines `@ff7nx {json}`:
   {"event": "step", "step": S}                             S: "translate", "build", "prepare" or "send"
   {"event": "progress", "step": S, "done": n, "total": n}  scripts, objects (and the link) or bytes
   {"event": "end", "code": n, "kind": K, "message": text}  the last line, whichever way the builder ends
-K (KINDS, kind()) is why it ended, and message the log's failure text.
+K (KINDS, kind()) is why it ended, and message the log's failure text; for "blocked" only its hint (toolchain.Blocked).
 
 The program that reads them also holds the builder's stdin open: its end means stop, as Ctrl-C does
 (stop_at_end_of_input), so that a window that dies leaves no build behind. A stdout that can't be written means the same
@@ -18,9 +18,8 @@ import threading
 import time
 
 from . import check, ftp, sdcopy
-from .compile import CompilerBlocked
 from .kitformat import KitError
-from .toolchain import ToolBlocked, ToolchainError
+from .toolchain import Blocked, ToolchainError
 
 OPTION = "--progress"
 PREFIX = "@ff7nx "
@@ -35,6 +34,11 @@ CARD_ERRORS = {errno.ENOSPC: "card_full", errno.ENOENT: "card_gone", errno.EIO: 
 REPLIES = {"452": "card_full", "552": "card_full", "421": "disconnected"}
 # a network that went, where Python has no exception class of its own (ConnectionError, TimeoutError)
 LOST = (errno.ENETDOWN, errno.ENETUNREACH, errno.ENETRESET, errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENOTCONN)
+
+# the steps whose work is done in child processes, and a child's words for a full disk (Windows has its own, but in the
+# system's language: ff7nx_build looks at the free space too)
+CHILD_STEPS = ("lift", "compile", "link")
+DISK_FULL_WORDS = ("no space left on device", "not enough space on the disk")
 
 
 def write(stream, obj: dict) -> None:
@@ -55,6 +59,11 @@ def read(line: str):
     return obj if isinstance(obj, dict) else None
 
 
+def _says_disk_full(exc):
+    said = f"{exc}\n{getattr(exc, 'output', '')}".casefold()   # output: a LiftError's, which its message doesn't hold
+    return any(words in said for words in DISK_FULL_WORDS)
+
+
 def kind(step: str, exc: BaseException) -> str:
     """Why the builder ended (one of KINDS): exc, in the builder's own step (check, kit, toolchain, lift, compile, link,
     stage, sd, ftp). The step is needed because the same error means another thing in the copy to the card."""
@@ -62,7 +71,7 @@ def kind(step: str, exc: BaseException) -> str:
         return "stopped"
     if isinstance(exc, check.InputError):
         return "game"
-    if isinstance(exc, (ToolBlocked, CompilerBlocked)):
+    if isinstance(exc, Blocked):
         return "blocked"
     if isinstance(exc, KitError) or (step == "toolchain" and isinstance(exc, ToolchainError)):
         return "package"   # the lift's ToolchainError is a source run's Python without capstone or pefile
@@ -73,7 +82,7 @@ def kind(step: str, exc: BaseException) -> str:
     code = exc.errno if isinstance(exc, OSError) else None
     if step == "sd" and code in CARD_ERRORS:
         return CARD_ERRORS[code]
-    if code == errno.ENOSPC:
+    if code == errno.ENOSPC or (step in CHILD_STEPS and _says_disk_full(exc)):
         return "disk_full"
     if step == "ftp":
         if isinstance(exc, ftplib.Error):
@@ -136,13 +145,8 @@ def stop_at_end_of_input():
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGINT, once)
-    try:
-        fd = os.dup(0)
-        # the compilers and lift scripts get an empty stdin, not the window's pipe: on Windows a program that starts
-        # with a pipe that is being read here waits for that read
-        null = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(null, 0)
-        os.close(null)
+    try:   # no child may get this pipe (each is started with stdin=DEVNULL): on Windows one that starts with a pipe
+        fd = os.dup(0)   # that is being read here can hang until the read ends
     except OSError:   # no stdin at all: nothing to watch
         return
     threading.Thread(target=_watch, args=(fd,), daemon=True).start()

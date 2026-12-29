@@ -60,6 +60,7 @@ import multiprocessing
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -79,6 +80,10 @@ EXIT_OK, EXIT_BUILD, EXIT_INPUT, EXIT_REFUSED, EXIT_USAGE, EXIT_STOPPED = 0, 1, 
 DEFAULT_JOBS = 3          # ruling M4a-R15: FF7NX_JOBS, else 3 (M7 revisits the default for players)
 BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageError, ftp.FtpToolError, ftplib.Error,
                 sdcopy.SdCopyError)
+# a lift, compile or link that fails with less than this free on the work folder's drive failed for want of space: the
+# failed program's half-written files are gone by the time we look (the linker's is the biggest: like the NRO, some 150
+# MB), so a disk that was full a moment ago has that much free again
+DISK_FULL_BELOW = 200 << 20
 PLATFORM = sys.platform   # the guided start's platform (tests set it)
 PROGRESS_SECONDS = 5      # the guided start's push or copy: a progress line this often (PushProgress)
 
@@ -312,7 +317,8 @@ class Log:
             self._out("[builder] " + line, sys.stdout)
 
     def fail(self, code, step, err, kind="unknown"):
-        self.failure = kind, str(err)   # first: on a full disk the lines below may not get into builder.log
+        hint = kind == "blocked" and getattr(err, "hint", "")   # what a player can do, without the compiler's output
+        self.failure = kind, hint or str(err)   # first: on a full disk the lines below may not get into builder.log
         lines = str(err).splitlines() or [""]
         self._out(f"[builder] {step}: refused: {lines[0]}" if code in (EXIT_INPUT, EXIT_REFUSED)
                   else f"[builder] {step}: failed: {lines[0]}", sys.stderr)
@@ -358,12 +364,22 @@ def _oserror(e):
     return f"{e.filename + ': ' if e.filename else ''}{e.strerror or e}"
 
 
+def _work(a):
+    return os.path.abspath(a.work) if a.work else os.path.join(os.path.abspath(a.out), ".work")
+
+
 def _why(a, step, e):
-    """events.kind(step, e), but a card that went during the copy is looked for: what the system says then differs
-    (macOS: no permission to make the card's folder again; Windows: not ready, which is no permission too)."""
+    """events.kind(step, e), but what the error may not say is looked for: a card that went during the copy (macOS: no
+    permission to make the card's folder again; Windows: not ready, which is no permission too), and a disk that is full
+    for the programs that a step runs (DISK_FULL_BELOW)."""
     if step == "sd" and isinstance(e, OSError) and not os.path.isdir(a.sd):
         return "card_gone"
-    return events.kind(step, e)
+    kind = events.kind(step, e)
+    if step in events.CHILD_STEPS and kind != "disk_full":
+        with contextlib.suppress(OSError):
+            if shutil.disk_usage(_work(a)).free < DISK_FULL_BELOW:
+                return "disk_full"
+    return kind
 
 
 def _interactive():
@@ -574,7 +590,7 @@ def _push_only(a, log):
 def _build(a, env, log):
     t0 = time.time()
     out = os.path.abspath(a.out)
-    work = os.path.abspath(a.work) if a.work else os.path.join(out, ".work")
+    work = _work(a)
     if os.path.isdir(out):
         log.open(os.path.join(out, "builder.log"))
     for c in a.other_consoles:

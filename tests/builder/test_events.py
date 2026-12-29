@@ -9,17 +9,20 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
 import ff7nx_build
-from conftest import (FAKE_EXE, FAKE_LIFT_SOURCES, FAKE_RUN_LIFT, ROOT, fakecc_calls, make_fake_kit, sha1, write)
+from conftest import (FAKE_EXE, FAKE_LIFT_SOURCES, FAKE_RUN_LIFT, ROOT, fake_ld, fakecc_calls, make_fake_kit,
+                      make_fake_llvm, sha1, write)
 from ff7nx import check, events, frozen, ftp, sdcopy
 from ff7nx.check import check_install
 from ff7nx.compile import CompileError, CompilerBlocked, compile_guest
 from ff7nx.kit import open_kit
 from ff7nx.kitformat import KitError
 from ff7nx.lift import LiftError, ensure_lift
+from ff7nx.link import LinkError, LinkerBlocked
 from ff7nx.toolchain import ToolBlocked, ToolchainError, find_toolchain
 from test_cache import _ended
 
@@ -46,6 +49,8 @@ def oserror(code):
     ("compile", CompileError("exit 1"), "unknown"),
     ("compile", oserror(errno.ENOSPC), "disk_full"),
     ("link", oserror(errno.ENOSPC), "disk_full"),
+    ("link", LinkError("the link failed (exit 1)"), "unknown"),
+    ("link", LinkerBlocked("the link failed (signal 9)"), "blocked"),
     ("stage", oserror(errno.ENOSPC), "disk_full"),
     ("stage", oserror(errno.ENOENT), "unknown"),
     ("stage", oserror(errno.EACCES), "unknown"),
@@ -286,8 +291,156 @@ def test_end_of_a_failed_compile_keeps_its_lines(steam_install, llvm_dir, tmp_pa
 @pytest.mark.skipif(sys.platform == "win32", reason="a signal kill (SIGKILL) is POSIX's")
 def test_end_of_a_killed_compiler(steam_install, llvm_dir, tmp_path, capfd):
     kit = make_fake_kit(tmp_path, extra={"lift/tools/run_lift.py": lifter("#sigkill")})
-    code, ev, _, _ = run(capfd, build(kit, steam_install, llvm_dir, tmp_path / "out"))
-    assert (code, ev[-1]["kind"]) == (1, "blocked") and "was killed by signal 9" in ev[-1]["message"]
+    out = tmp_path / "out"
+    code, ev, _, _ = run(capfd, build(kit, steam_install, llvm_dir, out))
+    log = (out / "builder.log").read_text()
+    assert "was killed by signal 9" in log and "objects were compiled before it stopped" in log
+    assert ev[-1] == end(1, "blocked", killed_hint(llvm_dir))
+
+
+def killed_hint(llvm_dir):
+    """What the end event says of a tool killed in the middle of the build: the hint alone (macOS: the log's)."""
+    from ff7nx import toolchain
+    return toolchain.MIDRUN_HINT.format(folder=llvm_dir) if sys.platform == "darwin" else toolchain.PLAYER_MIDRUN_HINT
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("tool", ["clang", "ld.lld"])
+@pytest.mark.parametrize("how", ["denied", "killed"])
+def test_a_blocked_tool_ends_with_the_hint_alone(platform, tool, how, steam_install, kit_dir, llvm_dir, tmp_path, capfd,
+                                                 monkeypatch):
+    """A compiler or linker that the system refuses to start, or kills, in the frozen app's words: the sentences the
+    window shows, without the compiler's output, its "  | " or how many objects there are. The log has all of it."""
+    from conftest import tool as path_of
+    from ff7nx import toolchain
+    real = subprocess.Popen
+    target = path_of(llvm_dir, tool)
+
+    class Popen(real):
+        def __init__(self, cmd, **kw):
+            blocked = cmd[0] == target and "--version" not in cmd
+            if blocked and how == "denied":
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            super().__init__([sys.executable, "-c", "print('its output')"] if blocked else cmd, **kw)
+            self.blocked = blocked
+
+        def communicate(self, *a, **k):
+            out = super().communicate(*a, **k)
+            if self.blocked:
+                self.returncode = -9
+            return out
+
+        def poll(self):
+            return -9 if self.blocked and self.returncode is not None else super().poll()
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(ff7nx_build, "PYTHON_CMD", [sys.executable])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    _, ev, _, _ = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))
+    if how == "killed":
+        want = toolchain.PLAYER_MIDRUN_HINT
+    elif platform == "darwin":
+        want = toolchain.PLAYER_QUARANTINE_HINT
+    else:
+        want = f"{target} could not be run (Operation not permitted)"
+    assert ev[-1] == end(1, "blocked", want)
+
+
+# ---- a disk that fills up inside a child: the builder sees only its exit code ----
+SCRIPT = "lift/tools/run_lift.py"
+
+
+def failing_build(step, tmp_path):
+    """(kit, llvm) of a build that fails in the step's child."""
+    if step == "lift":
+        return make_fake_kit(tmp_path, extra={SCRIPT: b"import sys\nsys.exit(3)\n"}), make_fake_llvm(tmp_path)
+    if step == "compile":
+        return make_fake_kit(tmp_path, lift_error=True), make_fake_llvm(tmp_path)
+    llvm = make_fake_llvm(tmp_path)
+    fake_ld(os.path.join(llvm, "bin", "ld.lld"), exit_code=1, say="ld.lld: error: failed")
+    return make_fake_kit(tmp_path), llvm
+
+
+@pytest.mark.parametrize("step", ["lift", "compile", "link"])
+@pytest.mark.parametrize("free,kind", [(0, "disk_full"), (ff7nx_build.DISK_FULL_BELOW - 1, "disk_full"),
+                                       (ff7nx_build.DISK_FULL_BELOW, "unknown"), (None, "unknown")])
+def test_a_full_disk_in_a_child(step, free, kind, steam_install, tmp_path, capfd, monkeypatch):
+    asked = []
+
+    def disk_usage(path):
+        asked.append(str(path))
+        if free is None:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return types.SimpleNamespace(free=free)
+
+    monkeypatch.setattr(ff7nx_build.shutil, "disk_usage", disk_usage)
+    kit, llvm = failing_build(step, tmp_path)
+    work = tmp_path / "another drive"
+    code, ev, _, err = run(capfd, build(kit, steam_install, llvm, tmp_path / "out", "--work", work))
+    assert (code, ev[-1]["kind"]) == (1, kind) and asked == [str(work)]
+    assert ev[-1]["message"] == failure(err)
+
+
+def test_a_full_disk_is_not_looked_for_elsewhere(steam_install, kit_dir, llvm_dir, tmp_path, capfd, monkeypatch):
+    """Not after a stop, nor in a step whose errors say it themselves."""
+    monkeypatch.setattr(ff7nx_build.shutil, "disk_usage", lambda path: pytest.fail("asked"))
+    argv = build(kit_dir, steam_install, llvm_dir, tmp_path / "out")
+    for module, name, exc, kind in ((ff7nx_build.guest, "compile_guest", KeyboardInterrupt(), "stopped"),
+                                    (ff7nx_build.stage, "stage_sd", ff7nx_build.stage.StageError("x"), "unknown")):
+        with monkeypatch.context() as m:
+            m.setattr(module, name, lambda *a, exc=exc, **k: (_ for _ in ()).throw(exc))
+            assert run(capfd, argv)[1][-1]["kind"] == kind
+
+
+@pytest.mark.parametrize("said", ["OSError: [Errno 28] No space left on device",
+                                  "error: There is not enough space on the disk."])
+@pytest.mark.parametrize("step", ["lift", "link"])
+def test_a_child_that_says_the_disk_is_full(step, said, steam_install, tmp_path, capfd):
+    """Its file may be gone by the time the builder looks at the free space."""
+    kit, llvm = failing_build(step, tmp_path)
+    if step == "lift":
+        shutil.rmtree(kit)
+        kit = make_fake_kit(tmp_path, extra={SCRIPT: f"print({said!r})\nraise SystemExit(1)\n".encode()})
+    else:
+        fake_ld(os.path.join(llvm, "bin", "ld.lld"), exit_code=1, say=said)
+    _, ev, _, _ = run(capfd, build(kit, steam_install, llvm, tmp_path / "out"))
+    assert ev[-1]["kind"] == "disk_full"
+
+
+# ---- no child reads the builder's stdin ----
+def test_every_child_gets_an_empty_stdin():
+    """With --progress a thread waits for the end of the stdin pipe. On Windows a child that starts with that pipe can
+    hang until the wait is over, so each start in the builder's code says stdin=subprocess.DEVNULL."""
+    import ast
+    import glob
+    starts = []
+    for path in glob.glob(os.path.join(ROOT, "builder", "**", "*.py"), recursive=True):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and ast.unparse(n.func) in (
+                    "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
+                    "subprocess.check_output", "os.system", "os.popen"):
+                stdin = next((ast.unparse(k.value) for k in n.keywords if k.arg == "stdin"), None)
+                starts.append((f"{os.path.basename(path)}:{n.lineno}", stdin))
+    assert len(starts) >= 8, starts
+    assert [s for s in starts if s[1] != "subprocess.DEVNULL"] == []
+
+
+def test_a_build_starts_no_child_on_its_stdin(steam_install, kit_dir, llvm_dir, tmp_path, capfd, monkeypatch):
+    seen, real = [], subprocess.Popen
+
+    class Popen(real):
+        def __init__(self, cmd, **kw):
+            seen.append((os.path.basename(cmd[0]), kw.get("stdin")))
+            super().__init__(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    assert run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))[0] == 0
+    # the lift's package probe and three scripts, two version checks, the compiles, the link
+    assert len(seen) == 4 + 2 + len(FAKE_LIFT_SOURCES) + 1, seen
+    assert {stdin for _, stdin in seen} == {subprocess.DEVNULL}, seen
 
 
 @pytest.mark.parametrize("argv,said,kind", [

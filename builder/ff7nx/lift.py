@@ -5,6 +5,7 @@ when whole; a <key>.tmp left by an interrupted run is deleted first (logged).
 
 The scripts run under python_cmd (frozen.lift_python_cmd): this Python from source, the frozen app itself
 (`ff7nx-builder --run-script`) in a player's package, whose capstone and pefile are bundled (no probe for them)."""
+import collections
 import glob
 import os
 import shutil
@@ -15,6 +16,7 @@ from . import frozen
 from .compile import _kill_tree
 from .kitformat import LIFT, KitError
 from .toolchain import ToolchainError
+from .util import TAIL
 
 # the lift's steps, frozen: a player's lines and errors name them in words, not by their scripts (a source run keeps
 # the script names)
@@ -26,7 +28,11 @@ EXE_NAME = "ff7_en.exe"   # the name the lift sees (its files' headers name it),
 
 
 class LiftError(Exception):
-    """A lift script failed; the message says which (its output was logged)."""
+    """A lift script failed; the message says which (its output was logged). output: its last lines."""
+
+    def __init__(self, message, output=""):
+        super().__init__(message)
+        self.output = output
 
 
 def lift_key(sha1: str, kit) -> str:
@@ -40,7 +46,7 @@ def missing_deps(python_cmd):
     probe = ("import importlib.util as u\n"
              f"print(' '.join(m for m in {DEPS!r} if u.find_spec(m) is None))")
     try:
-        r = subprocess.run([python, "-c", probe], capture_output=True, text=True)
+        r = subprocess.run([python, "-c", probe], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     except OSError as e:
         raise ToolchainError(f"the Python that runs the lift ({python}) could not be run: {e.strerror}") from None
     if r.returncode != 0:
@@ -61,20 +67,22 @@ def _run(python_cmd, script, args, env, log, what):
         label = name
     cmd = [*python_cmd, script, *args]
     try:
-        p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             errors="replace")
+        p = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace")
     except OSError as e:
         raise LiftError(f"{label} could not be started: {e.strerror}") from None
+    last = collections.deque(maxlen=TAIL)
     with p:
         try:
             for line in p.stdout:
+                last.append(line)
                 log("lift: | " + line.rstrip("\n"))
         except BaseException:   # a stop (--progress) that reached the builder alone; a terminal's goes to both
             _kill_tree(p)
             raise
     if p.returncode != 0:
         raise LiftError(f"{label} failed (exit {p.returncode}); its output is above. The unfinished lift is removed "
-                        "by the next run")
+                        "by the next run", "".join(last))
 
 
 def ensure_lift(kit, install, work, python_cmd: list, log=print, on_progress=None) -> str:

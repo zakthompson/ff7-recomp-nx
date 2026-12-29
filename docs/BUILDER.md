@@ -66,8 +66,8 @@ ff7nx-builder --self-test --console switch1
   - `{"event": "progress", "step": S, "done": n, "total": n}`: how far it is, in scripts (`translate`), objects and the
     link (`build`) or bytes (`prepare`, `send`). A step whose work is all done already may have none.
   - `{"event": "end", "code": n, "kind": K, "message": "..."}`: always the last line, with the exit code and the log's
-    failure text. K is `ok`, `stopped`, `game`, `package`, `blocked`, `disk_full`, `card_full`, `card_gone`,
-    `card_refused`, `unreachable`, `disconnected` or `unknown`.
+    failure text (for `blocked`, only what to do about it). K is `ok`, `stopped`, `game`, `package`, `blocked`,
+    `disk_full`, `card_full`, `card_gone`, `card_refused`, `unreachable`, `disconnected` or `unknown`.
 
   Keep the builder's stdin open: its end stops the build, as Ctrl-C does. The wording of the other lines may change.
 

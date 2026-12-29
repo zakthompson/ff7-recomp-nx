@@ -21,6 +21,7 @@ from . import kitformat as kf
 from .elf import ElfError, read_elf, text_sha256
 from .kit import ICON, link_cmd
 from .nro import NroError, write_nro
+from .toolchain import SIGKILL, Blocked, blocked_hint, package_dir
 from .util import tail
 
 BASE = "ff7-recomp-nx"
@@ -28,6 +29,10 @@ BASE = "ff7-recomp-nx"
 
 class LinkError(Exception):
     """The link or a step around it failed; the message says which (with the linker's last lines)."""
+
+
+class LinkerBlocked(Blocked, LinkError):
+    """The system refused to run the linker, or killed it."""
 
 
 @dataclass
@@ -81,13 +86,18 @@ def link_nro(kit, tc, objs, out_dir) -> LinkReport:
             os.unlink(p)
     cmd = link_cmd(kit, tc, rsp, base)
     try:
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           errors="replace")
     except OSError as e:
-        raise LinkError(f"the link: {cmd[0]} could not be run: {e.strerror}") from None
+        raise LinkerBlocked(f"the link: {cmd[0]} could not be run: {e.strerror}",
+                            blocked_hint(cmd[0], None, e, package_dir(tc))) from None
     if r.returncode != 0:
         n, lines = tail(r.stdout)
         how = f"signal {-r.returncode}" if r.returncode < 0 else f"exit {r.returncode}"
-        raise LinkError(f"the link failed ({how}); its last {n} lines:\n{lines}")
+        message = f"the link failed ({how}); its last {n} lines:\n{lines}"
+        if r.returncode == -SIGKILL:
+            raise LinkerBlocked(message, blocked_hint(cmd[0], r.returncode, None, package_dir(tc), midrun=True))
+        raise LinkError(message)
     if not os.path.isfile(elf):
         raise LinkError(f"the link wrote no {elf}")
     romfs = os.path.join(kit.root, *kf.NRO_ROMFS.split("/"))   # the launcher's romfs: a stub-launcher kit has none

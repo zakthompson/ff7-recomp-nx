@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from .kit import compile_cmd
-from .toolchain import SIGKILL, blocked, package_dir
+from .toolchain import SIGKILL, Blocked, blocked, blocked_hint, package_dir
 from .util import tail
 
 WINDOWS = os.name == "nt"
@@ -26,7 +26,7 @@ class CompileError(Exception):
     """A guest compile failed; the message holds the compiler's last lines."""
 
 
-class CompilerBlocked(CompileError):
+class CompilerBlocked(Blocked, CompileError):
     """The system refused to run the compiler, or killed it."""
 
 
@@ -90,7 +90,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     reused = len(srcs) - len(todo)
     stop = threading.Event()
     lock = threading.Lock()
-    failures = []     # (src, returncode or None, output, killed by this run)
+    failures = []     # (src, returncode or None, output, killed by this run, the hint if the system blocked it)
     running = set()   # the compilers running now: a Ctrl-C (or any exception here) kills them, not waits for them
     killed = set()    # the compilers this run killed: their signal is not the system's
     step = max(1, len(todo) // 10)
@@ -101,10 +101,10 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
         if stop.is_set():
             return False
         tmp = obj + ".tmp"
-        ours = False
+        ours, hint = False, None
         try:
-            p = subprocess.Popen(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, text=True, errors="replace")
+            p = subprocess.Popen(compile_cmd(kit, tc, gen_dir, src, tmp, debug), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
             with lock:
                 running.add(p)
                 late = stop.is_set()   # stopped while this one started
@@ -123,13 +123,16 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
             # is stopping by then)
             if code is not None and code < 0 and not ours:
                 output = (output or "") + "\n" + blocked(tc.clang, code, None, package_dir(tc), midrun=True)
+                if code == -SIGKILL:
+                    hint = blocked_hint(tc.clang, code, None, package_dir(tc), midrun=True)
         except OSError as e:
             code, output = None, blocked(tc.clang, None, e, package_dir(tc))
+            hint = blocked_hint(tc.clang, None, e, package_dir(tc))
         if code != 0:
             if os.path.lexists(tmp):
                 os.unlink(tmp)
             with lock:
-                failures.append((src, code, output, ours))
+                failures.append((src, code, output, ours, hint))
             stop.set()
             return False
         os.replace(tmp, obj)
@@ -166,9 +169,10 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     finally:   # the queued compiles never start; the running ones end now (each removes its x.o.tmp)
         pool.shutdown(wait=True, cancel_futures=True)
     if failures:
-        why = CompilerBlocked if failures[0][1] in (None, -SIGKILL) else CompileError   # None: it didn't start
-        raise why(_failed(*failures[0][:3])
-                  + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
+        message = (_failed(*failures[0][:3])
+                   + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
+        hint = failures[0][4]
+        raise CompilerBlocked(message, hint) if hint else CompileError(message)
     return CompileReport(objs=objs, compiled=compiled, reused=reused, seconds=time.time() - t0)
 
 

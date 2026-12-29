@@ -68,7 +68,8 @@ class _Fail(Exception):
 def _tool(cmd, what, folder):
     """Run a tool; _Fail with its last lines (or why it did not run) unless it exits 0."""
     try:
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           errors="replace")
     except OSError as e:
         raise _Fail(toolchain.blocked(cmd[0], None, e, folder)) from None
     if r.returncode < 0:
@@ -129,7 +130,8 @@ def _lift_python(tmp):
         env["PYTHONUTF8"] = "1"
     cmd = [*frozen.lift_python_cmd(), script, LIFT_TEXT]
     try:   # stdout alone holds the lines checked: a warning on stderr (a DeprecationWarning at import) is no FAIL
-        r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=LIFT_TIMEOUT)
+        r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=LIFT_TIMEOUT)
     except OSError as e:
         raise _Fail(f"{cmd[0]} could not be run: {e.strerror}") from None
     except subprocess.TimeoutExpired:
