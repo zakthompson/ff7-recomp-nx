@@ -27,6 +27,15 @@ def bar(**kw):
     return progress.Bar(clock=clock, **kw), clock
 
 
+def creep(b, clock, name, first, last, seconds, total=100):
+    """Counts that go from first to last in seconds, one a second, as a step at work sends them."""
+    began, steps = clock.now, max(1, round(seconds))
+    b.feed(done(name, first, total))
+    for i in range(1, steps + 1):
+        clock.now = began + seconds * i / steps
+        b.feed(done(name, first + (last - first) * i / steps, total))
+
+
 def test_a_new_bar():
     b = progress.Bar()
     assert (b.fraction, b.title, b.time_left, b.step) == (0.0, "Step 1 of 4: Translating the game", "", "")
@@ -119,22 +128,19 @@ def test_cached_build_jumps():
 def test_no_time_before_20_seconds():
     b, clock = bar()
     b.feed(step("build"))
-    b.feed(done("build", 0))
-    clock.now += 19.9
-    b.feed(done("build", 50))
+    creep(b, clock, "build", 0, 49, 19.9)
     assert b.time_left == ""
-    clock.now += 0.2
+    clock.now += 5.2   # 20 s after the few that count as found done
+    b.feed(done("build", 62))
     assert b.time_left == "Less than a minute left in this step"
 
 
 def test_no_time_before_3_percent():
     b, clock = bar()
     b.feed(step("build"))
-    b.feed(done("build", 0, 1000))
-    clock.now += 600
-    b.feed(done("build", 29, 1000))
+    creep(b, clock, "build", 0, 29, 600, 1000)
     assert b.time_left == ""
-    b.feed(done("build", 30, 1000))
+    creep(b, clock, "build", 29, 32, 60, 1000)
     assert b.time_left.startswith("About ")
 
 
@@ -142,21 +148,17 @@ def test_no_time_before_3_percent():
 def test_time_left_text(name):
     b, clock = bar()
     b.feed(step(name))
-    b.feed(done(name, 0))
-    clock.now += 180
-    b.feed(done(name, 30))
+    creep(b, clock, name, 0, 30, 180)
     assert b.time_left == "About 7 minutes left in this step"
 
 
-@pytest.mark.parametrize("seconds, text", [(60, "Less than a minute left in this step"),
+@pytest.mark.parametrize("seconds, text", [(50, "Less than a minute left in this step"),
                                            (61, "About 2 minutes left in this step"),
                                            (121, "About 3 minutes left in this step")])
 def test_minutes_are_rounded_up(seconds, text):
     b, clock = bar()
     b.feed(step("build"))
-    b.feed(done("build", 0))
-    clock.now += seconds
-    b.feed(done("build", 50))   # half done: as long again
+    creep(b, clock, "build", 0, 50, seconds)   # half done: as long again
     assert b.time_left == text
 
 
@@ -164,47 +166,37 @@ def test_minutes_are_rounded_up(seconds, text):
 def test_no_time_for_the_short_steps(name):
     b, clock = bar()
     b.feed(step(name))
-    b.feed(done(name, 0))
-    clock.now += 100
-    b.feed(done(name, 50))
+    creep(b, clock, name, 0, 50, 100)
     assert b.time_left == ""
 
 
 def test_time_left_counts_what_this_run_did():
     b, clock = bar()
     b.feed(step("build"))
-    b.feed(done("build", 80))   # found done: neither speed nor the 3%
-    clock.now += 100
-    b.feed(done("build", 82))
+    creep(b, clock, "build", 80, 82, 100)   # found done at 80: neither speed nor the 3%
     assert b.time_left == ""
-    b.feed(done("build", 90))   # 10 in 100 s, 10 to go
-    assert b.time_left == "About 2 minutes left in this step"
+    creep(b, clock, "build", 82, 90, 400)   # 10 in 500 s, 10 to go
+    assert b.time_left == "About 9 minutes left in this step"
 
 
 def test_a_step_that_repeats_is_timed_anew():
     b, clock = bar()
     b.feed(step("send"))
-    b.feed(done("send", 0))
-    clock.now += 100
-    b.feed(done("send", 50))
+    creep(b, clock, "send", 0, 50, 100)
     assert b.time_left
     b.feed(step("send"))
     assert b.time_left == ""
-    b.feed(done("send", 0))
-    clock.now += 10
-    b.feed(done("send", 50))
+    creep(b, clock, "send", 0, 50, 10)
     assert b.time_left == ""
 
 
 def test_a_count_that_falls_is_timed_anew():
     b, clock = bar()
     b.feed(step("build"))
-    b.feed(done("build", 50))
-    clock.now += 100
+    creep(b, clock, "build", 0, 50, 100)
     b.feed(done("build", 0))
     assert b.time_left == ""
-    clock.now += 180
-    b.feed(done("build", 30))
+    creep(b, clock, "build", 0, 30, 180)
     assert b.time_left == "About 7 minutes left in this step"
 
 
@@ -213,9 +205,7 @@ def test_a_count_that_falls_is_timed_anew():
 def test_no_time_once_the_step_is_over(last):
     b, clock = bar()
     b.feed(step("build"))
-    b.feed(done("build", 0))
-    clock.now += 100
-    b.feed(done("build", 50))
+    creep(b, clock, "build", 0, 50, 100)
     assert b.time_left
     b.feed(last)
     assert b.time_left == ""
@@ -286,12 +276,64 @@ def test_an_even_step_reads_as_its_average():
             assert text == minutes((3000 - n) / 5), t
 
 
-def test_no_time_when_nothing_has_moved_for_a_minute():
+def test_no_time_when_the_newest_count_is_old():
     b, clock = bar()
     b.feed(step("send"))
     b.feed(done("send", 0, 3000))
     list(run(b, clock, 0, 5, 100, 3000))
-    clock.now += 30
-    assert b.time_left
-    clock.now += 31
+    said = b.time_left
+    clock.now += 29
+    assert b.time_left == said != ""
+    b.feed(done("send", 500, 3000))   # the same count again is no news
+    clock.now += 2
     assert b.time_left == ""
+
+
+def seconds_said(text):
+    """The most a text allows: "About 3 minutes ..." 180, "Less than a minute ..." 60."""
+    return 60 if text.startswith("Less") else 60 * int(text.split()[1])
+
+
+def send(skip, stall_at, stall):
+    """3000 MB: 2000 found on the card in skip seconds (none if skip is 0), then 10 MB/s, or 5 after a skip, with
+    nothing for stall seconds from stall_at. Five counts a second, as the builder sends them: (seconds, true seconds
+    left, the text) once a second."""
+    b, clock = bar(send_only=True)
+    b.feed(step("send"))
+    b.feed(done("send", 0, 3000))
+    began, n, tick, rate = clock.now, 0, 0, 5 if skip else 10
+    while n < 3000:
+        tick += 1
+        t = tick / 5
+        clock.now = began + t
+        if t <= skip:
+            n = min(2000, n + 2000 / skip / 5)
+            b.feed(done("send", n, 3000))
+        elif not stall_at <= t < stall_at + stall:
+            n = min(3000, n + rate / 5)
+            b.feed(done("send", n, 3000))
+        if tick % 5 == 0:
+            to_wait = max(0, stall_at + stall - t) if t >= stall_at else 0
+            yield t, (3000 - n) / rate + to_wait, b.time_left
+
+
+@pytest.mark.parametrize("stall_at", [8, 21, 25, 45, 60, 150])
+@pytest.mark.parametrize("stall", [5, 15, 19, 25, 29, 31, 45, 120])
+def test_a_stall_brings_no_wild_time(stall_at, stall):
+    spoke_after = False
+    for t, truth, text in send(0, stall_at, stall):
+        if text:
+            assert seconds_said(text) <= 2 * truth + 60, (t, truth, text)
+            spoke_after |= t > stall_at + stall
+        if stall_at + 31 <= t < stall_at + stall:
+            assert text == "", t
+    assert spoke_after
+
+
+@pytest.mark.parametrize("skip", [1, 4, 5, 8, 20, 40])
+def test_a_resumed_send_is_soon_right(skip):
+    for t, truth, text in send(skip, 10 ** 9, 0):
+        if t >= skip + 30 and truth > 60:
+            assert text and truth / 2 <= seconds_said(text) <= 2 * truth + 60, (t, truth, text)
+        if skip <= 5 and text:   # over before the speeds are judged: never wrong
+            assert truth / 2 <= seconds_said(text) <= 2 * truth + 60, (t, truth, text)

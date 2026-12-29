@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from . import events
 
 HOLD_R = "Hold R while you start any game to open the homebrew menu, choose ff7-recomp-nx, and press Play."
-FALLBACK = "Something went wrong. The log has the details."
 NOT_SENT = {"sd": "The files weren't copied to the SD card", "ftp": "The files weren't sent to the console"}
 # {again}: "Try again" or "Build again"
 TEXTS = {
@@ -22,12 +21,16 @@ TEXTS = {
     "disconnected": "The connection to the console was lost. Keep its FTP app open and the console awake, then press "
                     "{again}.",
 }
+# for what has no sentence of its own, above the builder's line
+WRONG = "Something went wrong. Press {again}; if it happens again, the log has the details for a bug report."
 # macOS does not tell a program that it may not use the local network, so it is named as a possible cause
 MAC_NETWORK = (" If it still fails, look in System Settings > Privacy & Security > Local Network: this app must be "
                "allowed there.")
 MAC_CARD = ("macOS doesn't let this app use the SD card. Allow it in System Settings > Privacy & Security > Files and "
             "Folders, then press {again}.")
 WINDOWS_BLOCKED = "Your antivirus or Windows stopped a part of this program. Allow it there, then press {again}."
+BLOCKED = "The system stopped a part of this program. Allow it, then press {again}."   # above a message with no step
+CARD_REFUSED = "The SD card can't be written to. Check that it isn't locked or read-only, then press {again}."
 
 
 @dataclass
@@ -53,20 +56,30 @@ def describe(end: dict, step: str, target: str, platform: str) -> Outcome:
         return Outcome("Done", card + HOLD_R, retry, log=False)
     if kind == "stopped":
         text = ("The files on the card aren't complete, so the game may not start. Press Try again to send the rest."
-                if sending else "Stopped. The next build goes on from here.")
+                if sending else "The next build goes on from here.")
         return Outcome("Stopped", text, retry, log=False)
 
     log = kind not in ("game", "unreachable")
     first = message.splitlines()[0] if message else ""
-    if kind == "game":
+    detail = ""   # the builder's own words, under the sentence: never rewritten
+    if kind == "game" and message:
         text = message
-    elif kind == "blocked":   # the message is the hint alone, and it names the button of a build
-        text = WINDOWS_BLOCKED if platform == "win32" else message.replace("press Build again", "press {again}")
+    elif kind == "blocked" and platform == "win32":
+        text = WINDOWS_BLOCKED
+    elif kind == "blocked" and "press Build again" in message:   # the message is a hint that says what to do
+        text = message.replace("press Build again", f"press {again}")
+    elif kind == "blocked" and message:
+        text, detail = BLOCKED, message
+    elif kind == "card_refused" and platform == "darwin":
+        text, log = MAC_CARD, False
     elif kind == "card_refused":
-        text, log = (MAC_CARD, False) if platform == "darwin" else (first, log)
+        text, detail = CARD_REFUSED, first
     elif kind == "unreachable":
         text = TEXTS[kind] + (MAC_NETWORK if platform == "darwin" else "")
-    else:
-        text = TEXTS.get(kind, first)
+    elif kind in TEXTS:
+        text = TEXTS[kind]
+    else:   # unknown, or a kind that came without its words
+        text, detail, log = WRONG, first, True
+    text = text.replace("{again}", again)   # not format(): a message may hold braces
     title = NOT_SENT[target] if sending else "The build didn't finish"
-    return Outcome(title, text.replace("{again}", again) or FALLBACK, retry, log)
+    return Outcome(title, f"{text}\n\n{detail}" if detail else text, retry, log)

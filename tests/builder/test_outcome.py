@@ -104,13 +104,29 @@ def test_stopped_in_the_send_step(target):
 @pytest.mark.parametrize("step", ["", "translate", "build", "prepare"])
 def test_stopped_before(step):
     assert describe("stopped", "Stopped.", step) == outcome.Outcome(
-        "Stopped", "Stopped. The next build goes on from here.", retry=False, log=False)
+        "Stopped", "The next build goes on from here.", retry=False, log=False)
+
+
+WRONG = "Something went wrong. Press {} again; if it happens again, the log has the details for a bug report."
 
 
 def test_unknown():
     assert describe("unknown", "the link failed (exit 1)\nld: more") == outcome.Outcome(
-        BUILD, "the link failed (exit 1)", retry=False, log=True)
-    assert describe("unknown", "odd", "send", "ftp") == outcome.Outcome(FTP, "odd", retry=True, log=True)
+        BUILD, WRONG.format("Build") + "\n\nthe link failed (exit 1)", retry=False, log=True)
+    assert describe("unknown", "odd {again}", "send", "ftp") == outcome.Outcome(
+        FTP, WRONG.format("Try") + "\n\nodd {again}", retry=True, log=True)
+    assert describe("unknown", "", "send") == outcome.Outcome(SD, WRONG.format("Try"), retry=True, log=True)
+
+
+NOT_ALLOWED = "The system stopped a part of this program. Allow it, then press {} again."
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_blocked_without_a_next_step(platform):
+    message = "/opt/x/llvm/bin/clang could not be run (Permission denied)"
+    assert describe("blocked", message, platform=platform) == outcome.Outcome(
+        BUILD, NOT_ALLOWED.format("Build") + "\n\n" + message, retry=False, log=True)
+    assert describe("blocked", message, "send", platform=platform).text == NOT_ALLOWED.format("Try") + "\n\n" + message
 
 
 def test_refused_removable_disk():
@@ -122,8 +138,10 @@ def test_refused_removable_disk():
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
 def test_card_refused_elsewhere(platform):
+    text = "The SD card can't be written to. Check that it isn't locked or read-only, then press {} again."
     assert describe("card_refused", "E:\\switch: Access is denied\nmore", "send", platform=platform) == outcome.Outcome(
-        SD, "E:\\switch: Access is denied", retry=True, log=True)
+        SD, text.format("Try") + "\n\nE:\\switch: Access is denied", retry=True, log=True)
+    assert describe("card_refused", "", "build", platform=platform).text == text.format("Build")
 
 
 HINT = "The system stopped the compiler: it may have run short of memory. Close other programs and press Build again."
@@ -142,14 +160,13 @@ def test_the_words_match_the_buttons(kind, step, platform):
 
 @pytest.mark.parametrize("end", [
     {}, {"event": "end"}, {"kind": None, "message": None, "code": None}, {"kind": "no such", "message": 7},
-    {"kind": ["game"], "message": ["x"], "code": "1"}, {"kind": "unknown", "message": " \n "},
-    {"kind": "game"}, {"kind": "blocked", "message": ""}, {"kind": "card_refused"},
+    {"kind": ["game"], "message": ["x"], "code": "1"}, {"kind": "unknown", "message": " \n "}, {"kind": "game"},
 ])
 def test_an_odd_end(end):
-    assert outcome.describe(end, "", "sd", "linux") == outcome.Outcome(
-        BUILD, "Something went wrong. The log has the details.", retry=False,
-        log=end.get("kind") != "game")
+    assert outcome.describe(end, "", "sd", "linux") == outcome.Outcome(BUILD, WRONG.format("Build"), retry=False,
+                                                                       log=True)
 
 
 def test_an_odd_kind_keeps_its_message():
-    assert outcome.describe({"kind": "new", "message": "\nwhy\nmore"}, "", "sd", "linux").text == "why"
+    assert outcome.describe({"kind": "new", "message": "\nwhy\nmore"}, "", "sd", "linux").text == \
+        WRONG.format("Build") + "\n\nwhy"
