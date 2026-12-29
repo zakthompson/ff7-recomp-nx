@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from ff7nx import guided, settings
+from ff7nx import settings
 
 
 def test_data_dir_and_folders():
@@ -13,6 +13,10 @@ def test_data_dir_and_folders():
     assert settings.data_dir("win32", {"localappdata": r"C:\L"}, r"C:\Users\player") == r"C:\L\ff7-recomp-nx"
     assert settings.data_dir("linux", {"XDG_DATA_HOME": "relative"}, "/home/player") == \
         "/home/player/.local/share/ff7-recomp-nx"
+    assert settings.data_dir("win32", {"LOCALAPPDATA": r"C:\Users\player\AppData\Local"}, r"C:\Users\player") == \
+        r"C:\Users\player\AppData\Local\ff7-recomp-nx"
+    assert settings.data_dir("linux", {}, "/home/player") == "/home/player/.local/share/ff7-recomp-nx"
+    assert settings.data_dir("linux", {"XDG_DATA_HOME": "/data/player"}, "/home/player") == "/data/player/ff7-recomp-nx"
     j = os.path.join
     assert settings.folders("dd", "switch2") == (j("dd", "out"), j("dd", "work"))
     assert settings.folders("dd", "switch1") == (j("dd", "out-switch1"), j("dd", "work-switch1"))
@@ -22,7 +26,13 @@ def test_data_dir_and_folders():
 def test_clean_path_and_drive_root():
     assert settings.clean_path(' "~/My Games" ', "linux", "/home/player") == "/home/player/My Games"
     assert settings.clean_path(r"& 'E:'", "win32", r"C:\Users\player") == "E:\\"
-    assert settings.drive_root("E:") == "E:\\" and settings.drive_root(r"E:\x") == r"E:\x"
+    # PowerShell's drag and drop, with the space it leaves
+    assert settings.clean_path("& 'C:\\Games\\FINAL FANTASY VII' ", "win32", r"C:\Users\player") == \
+        r"C:\Games\FINAL FANTASY VII"
+    assert settings.clean_path('"E:"', "win32", r"C:\Users\player") == "E:\\"
+    assert settings.drive_root("E:") == "E:\\" and settings.drive_root("e:") == "e:\\"
+    assert settings.drive_root("E:\\") == "E:\\" and settings.drive_root(r"E:\SD") == r"E:\SD"
+    assert settings.drive_root("/media/card") == "/media/card"
 
 
 @pytest.mark.parametrize("typed, out", [
@@ -92,10 +102,12 @@ def test_save_writes_only_what_has_a_value(tmp_path):
         assert json.load(f) == {"ff7": "G", "target": "sd", "sd": "S", "languages": "en,de"}
 
 
-def test_saved_file_is_read_by_the_text_questions(tmp_path):
-    """0.2.2's guided start reads last.json: the same format."""
+def test_the_saved_files_format_is_02s(tmp_path):
+    """0.2.2, run again after this one, reads last.json: these names, and every value as text."""
     dd = str(tmp_path)
-    answers = {"console": "switch1", "ff7": "G", "target": "sd", "sd": "S", "ftp": "192.0.2.20:5000",
-               "languages": "en"}
-    settings.save(dd, answers)
-    assert guided._load(os.path.join(dd, settings.LAST), pytest.fail) == answers
+    settings.save(dd, {"console": "switch1", "ff7": "G", "target": "sd", "sd": "S", "ftp": "192.0.2.20:5000",
+                       "languages": ("en", "fr")})
+    with open(os.path.join(dd, settings.LAST), encoding="utf-8") as f:
+        assert json.load(f) == {"console": "switch1", "ff7": "G", "target": "sd", "sd": "S",
+                                "ftp": "192.0.2.20:5000", "languages": "en,fr"}
+    assert settings.LAST == "last.json"

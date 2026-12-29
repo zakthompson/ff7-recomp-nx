@@ -6,7 +6,6 @@ usage: ff7nx_build.py --kit KIT --ff7 DIR [--console switch1|switch2] [--out DIR
                       [--allow-toolchain-mismatch] [--version]
        ff7nx_build.py --push-only --out DIR [--sd DIR] [--ftp HOST:PORT] [--reseed]
        ff7nx_build.py --self-test [--kit KIT] [--console switch1|switch2] [--llvm DIR]
-       ff7nx_build.py   (no arguments, from a terminal: the guided start)
 (the frozen app, ff7nx-builder, takes the same; its --kit defaults to the package's kit for the console,
 kit/kit-switch1-*.zip or kit/kit-switch2-*.zip)
 
@@ -28,9 +27,8 @@ one toolchain. Until check, kit and toolchain have all
 passed, nothing is lifted, compiled or staged: the only writes are a zip kit's unpack under <work>/kit/ and
 builder.log (when --out exists). A build that succeeds removes the kits unpacked under <work>/kit/ and the object
 folders under <work>/obj/ that it did not use (logged `work: removed ...`; ff7nx/prune.py).
-With no arguments and an interactive stdin (a player double-clicking the app), the guided start (ff7nx/guided.py) asks
-for the console (Switch 1 or Switch 2), the FF7 folder (Steam's are found: ff7nx/steam.py), --sd or --ftp and the
-languages, then runs that build; on Windows, the frozen app then waits for Enter before its window closes.
+With no arguments it prints the usage, points at the window (ff7nx_window.py, the app beside this program) and exits
+64: it asks nothing and reads nothing.
 --push-only runs just the push (and with --sd, the copy), of an --out folder a build finished staging (retry a failed push, or push a card
 built earlier): no check, kit, toolchain, lift, compile, link or stage. --kit and --ff7 are not needed, and the
 build-only options (--kit --ff7 --work --jobs --guest-debug --languages --copy --allow-toolchain-mismatch --llvm)
@@ -49,8 +47,6 @@ app is the lift's Python (ff7nx/frozen.py).
 say which step runs, how far it is and, last, why the builder ended; the end of stdin stops it (ff7nx/events.py).
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
 64 usage; 130 stopped with Ctrl-C ("Stopped.", no traceback).
-In the guided start, the push or copy to the card shows a progress line every few seconds instead of each file's line
-(builder.log has every file); the command line shows each file.
 """
 import argparse
 import contextlib
@@ -58,17 +54,14 @@ import ftplib
 import glob
 import multiprocessing
 import os
-import re
-import shlex
 import shutil
-import subprocess
 import sys
 import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ff7nx import check, consoles, events, frozen, ftp, guided, sdcopy, selftest, settings, stage  # noqa: E402
+from ff7nx import check, consoles, events, frozen, ftp, sdcopy, selftest, settings, stage  # noqa: E402
 from ff7nx import toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
@@ -85,8 +78,8 @@ BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageE
 # failed program's half-written files are gone by the time we look (the linker's is the biggest: like the NRO, some 150
 # MB), so a disk that was full a moment ago has that much free again
 DISK_FULL_BELOW = 200 << 20
-PLATFORM = sys.platform   # the guided start's platform (tests set it)
-PROGRESS_SECONDS = 5      # the guided start's push or copy: a progress line this often (PushProgress)
+PLATFORM = sys.platform   # where --sd's bare drive is its root (tests set it)
+NO_OPTIONS = "To build with a window, open ff7-recomp-nx (the app this program came with)."
 
 
 def prog():
@@ -139,7 +132,7 @@ def positive(s):
     return int(s)
 
 
-def parse_args(argv, env):
+def _parser():
     p = _Parser(prog=prog(), description=__doc__.split("\n")[1],
                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"ff7nx-builder {BUILDER_VERSION}")
@@ -171,6 +164,11 @@ def parse_args(argv, env):
     p.add_argument("--allow-toolchain-mismatch", action="store_true",
                    help="ignored: this builder has one toolchain (accepted for old scripts)")
     p.add_argument("--copy", action="store_true", help="stage copies, never hard links into the FF7 folder")
+    return p
+
+
+def parse_args(argv, env):
+    p = _parser()
     # --progress is taken out here (main reads it), not declared: argparse would then refuse --p, short for --push-only
     a = p.parse_args([x for x in argv if x != events.OPTION])
     a.kit_error = a.kit_default = None
@@ -232,47 +230,12 @@ def _other_consoles(a):
     return [c for c in consoles.KEYS if c != a.want and glob.glob(kits + frozen.kit_glob(c))]
 
 
-class PushProgress:
-    """The guided start's push (--ftp) or copy (--sd) on the screen. A first push is about 2000 files, one `put` line
-    each: here each file's line (`put ...`, `kept ...`) goes to builder.log only, and the screen gets a line every
-    PROGRESS_SECONDS with the files and MB so far; every other line shows as it is. The command line shows each file,
-    as before (a script or a developer reads them)."""
-    FILE = re.compile(r"\[builder\] (?:ftp|sd): (put|kept) ")
-    SIZE = re.compile(r" \((\d+) bytes\)$")
-
-    def __init__(self, step, clock=time.monotonic):
-        self.step, self.clock = step, clock
-        self.verb = "sent" if step == "ftp" else "copied"
-        self.files = self.kept = self.bytes = 0
-        self.shown = clock()
-
-    def screen(self, line):
-        """What the screen shows for line, which builder.log keeps as it is: line itself, a progress line, or None."""
-        m = self.FILE.match(line)
-        if not m:
-            return line
-        if m.group(1) == "kept":
-            self.kept += 1
-        else:
-            self.files += 1
-            size = self.SIZE.search(line)
-            self.bytes += int(size.group(1)) if size else 0
-        now = self.clock()
-        if now - self.shown < PROGRESS_SECONDS:
-            return None
-        self.shown = now
-        kept = f", {self.kept} seed file{'s' * (self.kept != 1)} kept" if self.kept else ""
-        return (f"[builder] {self.step}: {self.files} file{'s' * (self.files != 1)} {self.verb} so far "
-                f"({self.bytes / (1 << 20):.1f} MB){kept}")
-
-
 class Log:
     """`[builder] ...` lines to the terminal and to builder.log; lines before the log file opens are kept for it."""
 
     def __init__(self):
         self.f = None
         self.pending = []
-        self.progress = None   # a PushProgress while the guided start pushes or copies
         self.step = None       # the step a Ctrl-C stopped (_build, _push_only), for builder.log
         self.events = events.Events()   # --progress: main's, which writes
         self.failure = None    # (events.KINDS' why, the failure's text) for the end event
@@ -288,9 +251,7 @@ class Log:
             self.f.close()
 
     def _out(self, line, stream):
-        shown = line if self.progress is None else self.progress.screen(line)
-        if shown is not None:
-            self._show(shown, stream)
+        self._show(line, stream)
         self.file_only(line)
 
     def _show(self, line, stream):
@@ -383,62 +344,9 @@ def _why(a, step, e):
     return kind
 
 
-def _interactive():
-    """Whether stdin is a terminal (a player at the keyboard), not a pipe or a file."""
-    try:
-        return bool(sys.stdin) and sys.stdin.isatty()
-    except (AttributeError, ValueError, OSError):
-        return False
-
-
-def _cmdline(argv):
-    return subprocess.list2cmdline(argv) if PLATFORM == "win32" else shlex.join(argv)
-
-
-def _guided(env):
-    """The guided start: the questions (guided.run_guided), then main with the command line they make. On Windows the
-    frozen app's window closes when it exits, so it waits for Enter first."""
-    def ask(prompt):
-        sys.stdout.flush()
-        return input(prompt)
-
-    def say(msg):
-        print(msg, flush=True)
-
-    code = EXIT_USAGE
-    try:
-        try:
-            argv = guided.run_guided(ask, say, PLATFORM, env, os.path.expanduser("~"))
-        except (EOFError, KeyboardInterrupt):
-            say("")
-            say("Stopped: nothing was built.")
-            return code
-        say(f"Starting: {prog()} {_cmdline(argv)}")
-        say("")
-        try:
-            code = main(argv, env, guided_run=True)
-        except KeyboardInterrupt:   # Ctrl-C: said, no traceback
-            say("")
-            say("Stopped.")
-            return EXIT_STOPPED
-        except Exception:   # shown before the window can close
-            traceback.print_exc()
-            code = EXIT_BUILD
-        say("")
-        say(guided.closing(argv, code))
-        return code
-    finally:
-        if PLATFORM == "win32" and frozen.is_frozen():
-            try:
-                input("Press Enter to close.")
-            except (EOFError, KeyboardInterrupt):
-                pass
-
-
-def main(argv=None, env=None, guided_run=False, stdin_stops=False):
-    """The builder: argv as on the command line (sys.argv[1:] by default). guided_run: argv is the guided start's
-    (its push shows progress lines, not each file; a Ctrl-C is the guided start's to say). stdin_stops: with
-    --progress, the end of stdin stops this process (the program's own start; never a test that calls main)."""
+def main(argv=None, env=None, stdin_stops=False):
+    """The builder: argv as on the command line (sys.argv[1:] by default). stdin_stops: with --progress, the end of
+    stdin stops this process (the program's own start; never a test that calls main)."""
     env = os.environ if env is None else env
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["--run-script"]:   # the lift's "python" (frozen.lift_python_cmd): before argparse, hidden
@@ -446,13 +354,15 @@ def main(argv=None, env=None, guided_run=False, stdin_stops=False):
             print(f"{prog()}: error: --run-script SCRIPT [ARGS...]: no SCRIPT", file=sys.stderr)
             return EXIT_USAGE
         return frozen.run_script(argv[1:])
-    if not argv and _interactive():
-        return _guided(env)
+    if not argv:
+        _parser().print_usage(sys.stderr)
+        print(NO_OPTIONS, file=sys.stderr)
+        return EXIT_USAGE
     log = Log()
     try:
         if events.OPTION in argv:
             return _run_with_events(argv, env, log, stdin_stops)
-        return _run(argv, env, log, guided_run)
+        return _run(argv, env, log)
     finally:
         log.close()
 
@@ -482,14 +392,13 @@ def _run_with_events(argv, env, log, stdin_stops):
     return code
 
 
-def _run(argv, env, log, guided_run=False):
+def _run(argv, env, log):
     try:
         a = parse_args(argv, env)
     except SystemExit as e:   # argparse: usage errors (64) and --help (0)
         if isinstance(e, _UsageError):
             log.failure = e.kind, e.message
         return e.code
-    a.guided_run = guided_run
     log(f"builder: ff7nx-builder {BUILDER_VERSION}")   # the log's first line; the kit's version follows at "kit:"
     try:
         if a.self_test:
@@ -498,10 +407,8 @@ def _run(argv, env, log, guided_run=False):
                 return EXIT_BUILD
             return EXIT_OK
         return _push_only(a, log) if a.push_only else _build(a, env, log)
-    except KeyboardInterrupt:   # Ctrl-C on the command line: said as the guided start says it, no traceback
+    except KeyboardInterrupt:   # Ctrl-C: said, no traceback
         log.file_only(f"[builder] {log.step + ': ' if log.step else ''}stopped (Ctrl-C)")   # the log's last line
-        if guided_run:
-            raise   # the guided start says it on the screen (and on Windows waits for Enter)
         log._show("\nStopped.", sys.stdout)
         return EXIT_STOPPED
 
@@ -517,13 +424,11 @@ def _push(a, out, log):
     log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
     w = _LineWriter(log)
-    log.progress = PushProgress("ftp") if a.guided_run else None
     try:
         with contextlib.redirect_stdout(w):
             sr = ftp.push(out, host, port, reseed=a.reseed, on_progress=_on_progress(log))
     finally:
         w.finish()
-        log.progress = None
     log(f"ftp: {sr.uploaded} uploaded, {sr.skipped} unchanged, {sr.kept} seed files kept")
 
 
@@ -532,12 +437,7 @@ def _copy_sd(a, out, log):
     log.events.step("send")
     log(f"sd: copying {out}/sd and {out}/sd-seed to {dest}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
-    log.progress = PushProgress("sd") if a.guided_run else None
-    try:
-        rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m),
-                                on_progress=_on_progress(log))
-    finally:
-        log.progress = None
+    rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m), on_progress=_on_progress(log))
     log(f"sd: {rep.uploaded} copied, {rep.skipped} unchanged, {rep.kept} seed files kept (the card's own)")
 
 

@@ -1,10 +1,10 @@
-"""Finding the player's FINAL FANTASY VII through Steam, for the guided start (guided.py).
+"""Finding the player's FINAL FANTASY VII through Steam, for the window.
 
 steam_roots() lists the Steam folders where Steam is usually installed on this platform (Windows: the registry's
 SteamPath, then %ProgramFiles(x86)%\\Steam); find_copies() reads each one's steamapps/libraryfolders.vdf (parse_vdf,
 a small KeyValues reader), and checks steamapps/common/FINAL FANTASY VII (check.check_install) in the libraries listing
-FF7 (app 39140): a copy that can't be used is kept with the reason, and find_ff7() is the usable ones' folders. Nothing
-here is required: a player whose game is elsewhere pastes its folder.
+FF7 (app 39140): a copy that can't be used is kept with the reason. Nothing here is required: a player whose game is
+elsewhere chooses its folder.
 """
 import ntpath
 import os
@@ -220,8 +220,3 @@ def find_copies(roots: list) -> list:
             except OSError as e:
                 copies.append(Copy(game, None, f"{game} could not be read ({e.strerror or e})."))
     return sorted(copies, key=lambda c: c.install is None)   # stable: Steam's order within each
-
-
-def find_ff7(roots: list) -> list:
-    """The folders of find_copies' usable copies."""
-    return [c.path for c in find_copies(roots) if c.install]

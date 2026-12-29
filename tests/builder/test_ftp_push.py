@@ -907,3 +907,12 @@ def test_a_console_that_does_not_answer(tmp_path, console):
     with pytest.raises(ftplib.all_errors) as e:
         console.push(out)
     assert not isinstance(e.value, ftp.FtpToolError)
+
+
+def test_parse_target_spaces():
+    assert ftp.parse_target(" 192.0.2.5:5000 ") == ("192.0.2.5", 5000)
+    assert ftp.parse_target("192.0.2.5 :5000") == ("192.0.2.5", 5000)   # the host keeps no trailing space
+    assert ftp.parse_target("192.0.2.5 : 5000") == ("192.0.2.5", 5000)
+    for bad in ("192.0 .2.5:5000", "192.0.2.5", ":5000", "192.0.2.5:", "192.0.2.5:0", "192.0.2.5:5 000"):
+        with pytest.raises(ValueError):
+            ftp.parse_target(bad)

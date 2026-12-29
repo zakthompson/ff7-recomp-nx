@@ -1,9 +1,8 @@
 """What the builder keeps between runs, and how it reads what a player types: the data folder (the builds and the
-answers), last.json and the clean-up of a typed folder or address. Plain Python with no Qt, for the window (form.py)
-and the guided start (guided.py).
+answers), last.json and the clean-up of a typed folder or address. Plain Python with no Qt, for the window (form.py).
 
 --out and --work are under data_dir() (the app's own folder in the player's data), one pair per console (rule D2):
-folders(). last.json keeps the answers in 0.2.x's format, which 0.2.2's guided start still reads: "console", "ff7",
+folders(). last.json keeps the answers in 0.2.x's format, which 0.2.2 still reads: "console", "ff7",
 "target" ("sd" or "ftp"), "sd", "ftp" and "languages" (such as "en,fr").
 """
 import json

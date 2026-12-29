@@ -111,7 +111,7 @@ def ensure_lift(kit, install, work, python_cmd: list, log=print, on_progress=Non
                        "damaged; download it again")
     comma = next((m for m in manifests if "," in m), None)
     if comma:   # run_lift.py takes them as one comma-separated list
-        if frozen.is_frozen():   # the guided start's kit is unpacked under its work folder
+        if frozen.is_frozen():   # a player's kit is unpacked under its work folder
             raise KitError(f"the kit's folder path holds a ',' ({os.path.dirname(comma)}), which the lift cannot "
                            "take: put the kit or --work (the kit is unpacked there) on a path without one")
         raise KitError(f"the kit's folder path holds a ',' ({os.path.dirname(comma)}), which the lifter's "

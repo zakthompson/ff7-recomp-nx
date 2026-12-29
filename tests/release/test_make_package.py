@@ -301,7 +301,7 @@ def test_zlib_streams_finds_each_and_skips_lookalikes():
 
 def test_builder_modules_pass_the_deep_scan(tmp_path):
     """The builder's own modules, as the app carries them (source text and compiled code, zlib-compressed), hold
-    neither /Volumes/ nor a home folder: player text names no disk path (guided.py's SD-card hint)."""
+    neither /Volumes/ nor a home folder: player text names no disk path."""
     import marshal
     base = os.path.join(ROOT, "builder")
     blobs = []

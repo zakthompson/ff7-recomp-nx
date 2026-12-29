@@ -6,7 +6,7 @@ import sys
 import pytest
 
 import ff7nx_build
-from ff7nx import stage
+from ff7nx import frozen, stage
 from conftest import (COMPILE_ARGS, FAKE_LIFT_SOURCES, FINAL_ARGS, KIT_LLVM, fake_python, fakecc_calls, make_fake_kit,
                       zip_kit,
                       make_fake_llvm, tool, unrunnable, write)
@@ -64,6 +64,74 @@ def test_cli_build_and_rebuild(install, kit_dir, llvm_dir, tmp_path, capsys):
     assert "[builder] lift: cached" in out2 and f"compile: 0 compiled, {n} reused in " in out2
     sha = lambda s: next(line for line in s.splitlines() if "link: " in line).split(".text sha256 ")[1]  # noqa: E731
     assert sha(out) == sha(out2)
+
+
+NO_OPTIONS = "To build with a window, open ff7-recomp-nx (the app this program came with)."
+
+
+class _Stdin:
+    """A stdin that is a terminal or not, and that nobody may read."""
+
+    def __init__(self, terminal):
+        self.terminal = terminal
+
+    def isatty(self):
+        return self.terminal
+
+    def read(self, *a):
+        pytest.fail("stdin was read")
+
+    readline = read
+
+
+@pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "pipe"])
+@pytest.mark.parametrize("app", [False, True], ids=["source", "windows app"])
+def test_cli_no_options_points_at_the_window(terminal, app, monkeypatch, capsys):
+    """Nothing is asked and nothing waits for Enter: the window beside the program is where questions are."""
+    if app:
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(ff7nx_build, "PLATFORM", "win32")
+    monkeypatch.setattr(sys, "stdin", _Stdin(terminal))
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail(f"asked: {prompt!r}"))
+    assert ff7nx_build.main([], env={}) == 64
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.startswith(f"usage: {'ff7nx-builder' if app else 'ff7nx_build.py'} [-h]"), out.err
+    assert out.err.splitlines()[-1] == NO_OPTIONS
+    assert "error:" not in out.err
+
+
+def test_cli_refuses_a_language_it_does_not_have(capsys):
+    assert ff7nx_build.main(["--kit", "k", "--ff7", "f", "--languages", "en,xx"], env={}) == 64
+    assert "'en,xx': the languages are a comma-separated list of en, fr, de, es, ja" in lines(capsys)
+
+
+def test_cli_bad_ftp_address_shows_the_form_of_one(capsys):
+    assert ff7nx_build.main(["--push-only", "--ftp", "192.0.2.5"], env={}) == 64
+    assert "'192.0.2.5' is not HOST:PORT" in (said := lines(capsys)) and "<console-ip>:5000" in said
+
+
+def test_cli_the_apps_build_words_are_for_players(install, tmp_path, monkeypatch, capsys):
+    """A build in the frozen app (its kit zip and LLVM beside it), whose lines the window's details show: none points
+    at --kit, the repo, tools/, pip, --guest-debug or the lift's scripts (run_lift.py and the others: its steps are
+    named in words). The copy to the card shows each file. Runs the sh-script fake LLVM (Windows: shims)."""
+    app = tmp_path / "app"
+    zk = zip_kit(make_fake_kit(tmp_path), str(app / "kit" / "kit-switch2-v0.0.0-test.zip"))
+    make_fake_llvm(app)
+    monkeypatch.setattr(frozen, "app_dir", lambda: str(app))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    card = tmp_path / "card"
+    card.mkdir()
+    out = tmp_path / "out"
+    assert ff7nx_build.main(["--ff7", str(install), "--out", str(out), "--sd", str(card)], env={}) == 0
+    text = lines(capsys)
+    assert f"[builder] kit: the bundled kit {zk}" in text
+    assert (card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").is_file()
+    for dev in ("--kit", "tools/", "pip install", "repo", "Traceback", "--guest-debug", "-g", ".py"):
+        assert dev not in text, dev
+    assert "[builder] lift: step 1 of 3: " in text and "[builder] compile: " in text
+    put = "[builder] sd: put /switch/ff7-recomp-nx/ff7-recomp-nx.nro ("
+    assert put in text and put in (out / "builder.log").read_text(encoding="utf-8")
 
 
 def test_english_is_always_built():
@@ -434,8 +502,8 @@ def test_log_survives_cp1252_console(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("where", ["lift", "compile"])
 def test_cli_ctrl_c_says_stopped(where, install, kit_dir, llvm_dir, tmp_path, capsys, monkeypatch):
-    """A command-line build stopped with Ctrl-C ends as the guided start's does: "Stopped.", exit 130, no traceback;
-    builder.log says it was stopped."""
+    """A build stopped with Ctrl-C: "Stopped.", exit 130, no traceback; builder.log ends with the step it stopped, so
+    that a log sent to someone says it was stopped, not just ends."""
     def interrupted(*a, **k):
         raise KeyboardInterrupt
 
@@ -448,7 +516,8 @@ def test_cli_ctrl_c_says_stopped(where, install, kit_dir, llvm_dir, tmp_path, ca
     assert code == ff7nx_build.EXIT_STOPPED == 130
     out = capsys.readouterr()
     assert out.out.splitlines()[-1] == "Stopped." and "Traceback" not in out.out + out.err
-    assert f"[builder] {where}: stopped (Ctrl-C)" in (tmp_path / "out" / "builder.log").read_text()
+    log = (tmp_path / "out" / "builder.log").read_text().splitlines()
+    assert log[-1] == f"[builder] {where}: stopped (Ctrl-C)", log[-3:]
 
 
 # ---- S1b Task 7: the builder picks the console (rule D2) ----

@@ -42,6 +42,11 @@ OLD_VDF = r'''"LibraryFolders"
 '''
 
 
+def usable(roots):
+    """The folders of the copies that can be used."""
+    return [c.path for c in steam.find_copies(roots) if c.install]
+
+
 def test_parse_vdf_libraryfolders():
     new = steam.parse_vdf(NEW_VDF)
     assert new["libraryfolders"]["1"]["path"] == "D:\\SteamLibrary"   # one backslash: the escape is undone
@@ -71,25 +76,25 @@ def vdf_for(libs):
     return '"libraryfolders"\n{\n' + body + "}\n"
 
 
-def test_find_ff7_on_second_library(tmp_path):
+def test_usable_copy_on_second_library(tmp_path):
     root, lib2 = str(tmp_path / "Steam"), str(tmp_path / "SteamLibrary")
     write(os.path.join(root, "steamapps", "libraryfolders.vdf"),
           vdf_for([(root, ["228980"]), (lib2, ["39140", "228980"])]).encode())
     # a FF7 folder in the first library too, but Steam does not list the game there (a left-over copy): skipped
     fake_ff7(os.path.join(root, "steamapps", "common", "FINAL FANTASY VII"))
     fake_ff7(os.path.join(lib2, "steamapps", "common", "FINAL FANTASY VII"))
-    assert steam.find_ff7([root]) == [os.path.join(lib2, "steamapps", "common", "FINAL FANTASY VII")]
+    assert usable([root]) == [os.path.join(lib2, "steamapps", "common", "FINAL FANTASY VII")]
     # the same Steam folder twice (two roots, one a link to the other): found once
-    assert steam.find_ff7([root, root]) == [os.path.join(lib2, "steamapps", "common", "FINAL FANTASY VII")]
+    assert usable([root, root]) == [os.path.join(lib2, "steamapps", "common", "FINAL FANTASY VII")]
 
 
-def test_find_ff7_skips_a_folder_that_fails_the_check(tmp_path):
+def test_usable_copy_skips_a_folder_that_fails_the_check(tmp_path):
     root = str(tmp_path / "Steam")
     write(os.path.join(root, "steamapps", "libraryfolders.vdf"), vdf_for([(root, ["39140"])]).encode())
     write(os.path.join(root, "steamapps", "common", "FINAL FANTASY VII", "ff7", "resources", "ff7_1.02", "ff7_en"),
           b"another release")
-    assert steam.find_ff7([root]) == []
-    assert steam.find_ff7([str(tmp_path / "no-steam-here")]) == []
+    assert usable([root]) == []
+    assert usable([str(tmp_path / "no-steam-here")]) == []
 
 
 def test_find_copies_names_an_unusable_copy(tmp_path):
@@ -103,7 +108,7 @@ def test_find_copies_names_an_unusable_copy(tmp_path):
     good, bad = steam.find_copies([root])   # the usable one first, though Steam lists it second
     assert (good.path, good.install.root, good.reason) == (new, new, "")
     assert (bad.path, bad.install) == (old, None) and "2013 Edition" in bad.reason
-    assert steam.find_ff7([root]) == [new]
+    assert usable([root]) == [new]
 
 
 def test_find_copies_names_a_copy_that_cannot_be_read(tmp_path, monkeypatch):
@@ -119,12 +124,12 @@ def test_find_copies_names_a_copy_that_cannot_be_read(tmp_path, monkeypatch):
     assert steam.find_copies([root]) == [steam.Copy(game, None, f"{game} could not be read (Permission denied).")]
 
 
-def test_find_ff7_old_vdf_uses_the_app_manifest(tmp_path):
+def test_usable_copy_old_vdf_uses_the_app_manifest(tmp_path):
     root = str(tmp_path / "Steam")
     write(os.path.join(root, "steamapps", "libraryfolders.vdf"), OLD_VDF.encode())
     write(os.path.join(root, "steamapps", "appmanifest_39140.acf"), b'"AppState"\n{\n}\n')
     fake_ff7(os.path.join(root, "steamapps", "common", "FINAL FANTASY VII"))
-    assert steam.find_ff7([root]) == [os.path.join(root, "steamapps", "common", "FINAL FANTASY VII")]
+    assert usable([root]) == [os.path.join(root, "steamapps", "common", "FINAL FANTASY VII")]
 
 
 def test_steam_roots_windows_registry_then_default():

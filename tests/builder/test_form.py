@@ -6,7 +6,7 @@ import pytest
 
 import ff7nx_build
 from conftest import FAKE_EXE, make_data, write
-from ff7nx import check, events, form, guided, settings, steam
+from ff7nx import check, form, settings, steam
 from ff7nx.form import Answers, Field
 
 NOT_FOUND = ("The game wasn't found. In Steam, right-click FINAL FANTASY VII, choose Manage > Browse local files, "
@@ -349,16 +349,19 @@ def test_argv_is_the_command_line():
         "--push-only", "--console", "switch1", "--out", O, "--ftp", "192.0.2.20:5000", "--progress"]
 
 
-@pytest.mark.parametrize("console", ["switch1", "switch2"])
-def test_argv_matches_the_text_questions(tmp_path, console):
-    """The same options and folders as 0.2.2's guided start, so that finished work is found again."""
+@pytest.mark.parametrize("console, out, work", [("switch1", "out-switch1", "work-switch1"),
+                                                ("switch2", "out", "work")])
+def test_argv_of_02s_answers(tmp_path, console, out, work):
+    """The options and folders 0.2.2 built with, so that finished work is found again."""
     (tmp_path / "card").mkdir()
     saved = {"console": console, "ff7": str(tmp_path), "target": "sd", "sd": str(tmp_path / "card"),
              "languages": "en,fr"}
     dd = str(tmp_path / "dd")
     a = form.first_answers(saved, [])
     built = form.argv(a, *settings.folders(dd, a.console))
-    assert built == guided._argv(saved, dd, os.path) + [events.OPTION]
+    assert built == ["--console", console, "--ff7", str(tmp_path), "--out", os.path.join(dd, out),
+                     "--work", os.path.join(dd, work), "--languages", "en,fr", "--sd", str(tmp_path / "card"),
+                     "--progress"]
 
 
 def test_argv_is_taken_by_the_builder(tmp_path):
