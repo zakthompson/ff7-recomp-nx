@@ -64,6 +64,8 @@ def clean_path(s, platform, home):
 
 def clean_address(s):
     """A console's FTP address as typed ("ftp://" and a final slash allowed) as "HOST:PORT"; None when it is none."""
+    if "\0" in s:   # no name holds one, and the system calls raise on it
+        return None
     try:
         host, port = ftp.parse_target(re.sub(r"^ftp://", "", s.strip(), flags=re.I).rstrip("/"))
     except ValueError:

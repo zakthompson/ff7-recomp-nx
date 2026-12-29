@@ -1,0 +1,149 @@
+"""What the window (window.py) does off its own thread, and how the answers come back: whatever reads a disk or the
+network, since a pulled card, a sleeping drive or a console that is off can hold a call for seconds. The threads are
+daemons that nobody waits for, so that a call that never returns doesn't hold the window's end either.
+"""
+import dataclasses
+import logging
+import os
+import threading
+
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+
+from . import check, form, ftp, settings, steam
+
+CONNECT_SECONDS = 5
+NO_CHECK = "This folder can't be checked. Choose another one."
+NO_FOLDER = "The builder can't make its folder {path} ({why}). Make sure that the disk isn't full or write-protected."
+
+log = logging.getLogger("ff7nx.window")
+
+
+class Post(QObject):
+    """Has the window's thread make a call, from any thread. After close() nothing is called any more."""
+    _calls = Signal(object)
+
+    def __init__(self):
+        super().__init__()
+        self._open, self._lock = True, threading.Lock()
+        self._calls.connect(self._call, Qt.ConnectionType.QueuedConnection)
+
+    def __call__(self, what, *args):
+        with self._lock:   # so that no thread is in Qt once close() is back
+            if self._open:
+                self._calls.emit((what, args))
+
+    def _call(self, call):
+        if self._open:
+            call[0](*call[1])
+
+    @property
+    def is_open(self) -> bool:
+        return self._open
+
+    def close(self):
+        with self._lock:
+            self._open = False
+
+
+def off_thread(post, work, then):
+    """then(work()) with work on a thread of its own; None when it failed in a way nobody foresaw (the log says how)."""
+    def run():
+        try:
+            answer = work()
+        except Exception:
+            log.exception("a job of the window failed")
+            answer = None
+        post(then, answer)
+
+    threading.Thread(target=run, name="window's job", daemon=True).start()
+
+
+class Checks:
+    """The checks of one field: one at a time, off the window's thread. Only the answer to the newest question is told;
+    a question that comes while a check runs waits for its end, and takes the place of one that waits already."""
+
+    def __init__(self, post, told):
+        self._post, self._told = post, told
+        self._asked, self._work, self._running = 0, None, False
+        self._typing = QTimer(singleShot=True, timeout=self._go)
+
+    def ask(self, work, wait=0):
+        """wait: ms in which a newer question may still come."""
+        self._asked, self._work = self._asked + 1, work
+        self._typing.start(wait)
+
+    def drop(self):
+        self._asked, self._work = self._asked + 1, None
+        self._typing.stop()
+
+    @property
+    def busy(self) -> bool:
+        return self._running or self._work is not None
+
+    def _go(self):
+        if self._running or self._work is None:
+            return
+        work, self._work, self._running = self._work, None, True
+        asked = self._asked
+        off_thread(self._post, work, lambda answer: self._came(asked, answer))
+
+    def _came(self, asked, answer):
+        self._running = False
+        if not self._typing.isActive():
+            self._go()
+        if asked == self._asked:
+            self._told(answer or form.Field(False, NO_CHECK))
+
+
+# ---- the work ----
+def get_ready(dd, a, send_only):
+    """Before a run: (why it can't start, why there may be too little space, the builder's command line)."""
+    try:
+        settings.save(dd, {**dataclasses.asdict(a), "ff7": form.typed_path(a.ff7), "sd": form.typed_path(a.sd),
+                           "ftp": settings.clean_address(a.ftp)})
+    except (OSError, ValueError) as e:   # only the next start misses them
+        log.warning("the answers could not be saved: %s", e)
+    out, work = settings.folders(dd, a.console)
+    try:
+        os.makedirs(out, exist_ok=True)   # dd too. builder.log goes there, whatever happens
+    except OSError as e:
+        log.warning("%s could not be made: %s", out, e)
+        return NO_FOLDER.replace("{path}", out).replace("{why}", e.strerror or str(e)), "", []
+    short = ""
+    if not send_only:
+        try:
+            short = form.check_space(a, check.check_install(form.typed_path(a.ff7)), out)
+        except (check.InputError, OSError, ValueError) as e:   # the builder will say why
+            log.warning("the space was not checked: %s", e)
+    return "", short, form.argv(a, out, work, send_only)
+
+
+def answers(address) -> bool:
+    """Whether the console at address (settings.clean_address's) lets the builder in."""
+    try:
+        ftp.connect(*ftp.parse_target(address), timeout=CONNECT_SECONDS).close()
+    except (OSError, EOFError, ftp.ftplib.Error) as e:
+        log.info("the console doesn't answer: %s", e)
+        return False
+    return True
+
+
+def first_folder(field, places) -> str:
+    """Where a folder dialog starts: at the folder in its field, else the first of places that is there."""
+    return next((p for p in (form.typed_path(field), *places) if p and os.path.isdir(p)), "")
+
+
+def game_places(platform, copies) -> list:
+    home = os.path.expanduser("~")
+    roots = steam.steam_roots(platform, os.environ, home)
+    return [*(os.path.dirname(c.path) for c in copies), *(os.path.join(r, "steamapps", "common") for r in roots), home]
+
+
+def card_places(platform) -> list:
+    """Where the system puts its removable drives. Windows has no folder for them: WINDOWS_DRIVES."""
+    if platform == "win32":
+        return []
+    if platform == "darwin":
+        return ["/Volumes"]
+    user = os.path.basename(os.path.expanduser("~"))
+    return [f"/run/media/{user}", f"/media/{user}", "/media", os.path.expanduser("~")]

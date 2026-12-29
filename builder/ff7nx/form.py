@@ -16,6 +16,7 @@ FOUND = "✓ Found in Steam"
 USABLE = "✓ This is the right version"
 NOT_FOUND = ("The game wasn't found. In Steam, right-click FINAL FANTASY VII, choose Manage > Browse local files, "
              "then choose that folder here.")
+NOT_CHOSEN = "Choose the folder of the game. Steam has it in {path}."
 NO_CARD = "Choose the SD card."
 CARD_GONE = "The SD card isn't in this computer, or it has another name now."
 OWN_FOLDER = "Choose the SD card, not the builder's own folder."
@@ -71,15 +72,20 @@ def _same_folder(a, b):
 def check_game(path: str, copies: list) -> Field:
     """The game's field. It reads the whole exe: call it off the window's thread."""
     path = typed_path(path)
-    if not path:   # Steam's copies can't be used (the first one's reason names it), or there is none
-        reason = copies[0].reason if copies and not any(c.install for c in copies) else ""
-        return Field(False, reason or NOT_FOUND)
+    if not path:
+        usable = next((c for c in copies if c.install), None)
+        if usable:
+            return Field(False, NOT_CHOSEN.replace("{path}", usable.path))
+        # Steam's copies can't be used (the first one's reason names it), or there is none
+        return Field(False, copies[0].reason if copies else NOT_FOUND)
     try:
         check.check_install(path)
     except check.InputError as e:
         return Field(False, str(e))
     except OSError as e:
         return Field(False, f"{path} could not be read ({e.strerror or e}).")
+    except ValueError:   # a name that is no text (half a character, which last.json can hold)
+        return Field(False, f"{path.encode(errors='replace').decode()} could not be read.")
     found = any(c.install and _same_folder(path, c.path) for c in copies)
     return Field(True, FOUND if found else USABLE)
 
@@ -93,8 +99,11 @@ def check_target(a: Answers, out: str) -> Field:
         return Field(False, NO_CARD)
     if not os.path.isdir(path):
         return Field(False, CARD_GONE)
-    if sdcopy.inside(path, out):
-        return Field(False, OWN_FOLDER)
+    try:
+        if sdcopy.inside(path, out):
+            return Field(False, OWN_FOLDER)
+    except OSError:   # pulled out just now
+        return Field(False, CARD_GONE)
     try:
         names = {n.casefold() for n in os.listdir(path)}
     except OSError:   # a card the system won't let us list: the copy says why

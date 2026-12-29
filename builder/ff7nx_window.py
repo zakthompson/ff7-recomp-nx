@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""ff7-recomp-nx: the builder with a window (ff7nx/window.py), which runs the command-line builder (ff7nx_build.py).
+
+usage: ff7nx_window.py                    open the window
+       ff7nx_window.py --self-test FILE   check that the window works on this computer, without showing one and without
+                                          the network: a line PASS <name> or FAIL <name>: <why> for each check in FILE
+Exit codes: 0; 1 a failed check, no Qt, or a window that is open already; 64 usage.
+
+A program with a window may have no console: it never reads stdin or writes to stdout, and stderr is used only where
+there is one. What goes wrong is in <data folder>/window.log, started anew each time.
+"""
+import logging
+import os
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from ff7nx import form, frozen, runner, settings, steam, updates  # noqa: E402
+from ff7nx.version import BUILDER_VERSION  # noqa: E402
+
+NO_QT = "The builder's window can't open: PySide6 (Qt) is missing ({why})."
+ALREADY_OPEN = "The builder is already open."
+SELF_TEST_SECONDS = 20
+log = logging.getLogger("ff7nx.window")
+
+
+def _complain(text):
+    if sys.stderr:
+        print(text, file=sys.stderr)
+
+
+def _start_log(dd):
+    """window.log; a window that can't write it opens all the same."""
+    log.setLevel(logging.INFO)
+    log.propagate = False   # the last resort of a logger is stderr
+    try:
+        handler = logging.FileHandler(os.path.join(dd, "window.log"), mode="w", encoding="utf-8",
+                                      errors="backslashreplace")   # a path may be no valid text
+    except OSError:
+        handler = logging.NullHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+    log.addHandler(handler)
+    return handler
+
+
+def _catch(window):
+    """An exception in a slot goes to window.log, and doesn't leave the window waiting for what will never come."""
+    from PySide6.QtCore import QTimer
+
+    def unforeseen(kind, error, trace):
+        log.critical("not foreseen", exc_info=(kind, error, trace))
+        QTimer.singleShot(0, window, lambda: window.recover(f"{kind.__name__}: {error}"))
+
+    sys.excepthook = unforeseen
+    threading.excepthook = lambda a: log.critical("not foreseen", exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+
+
+def _find_copies():
+    return steam.find_copies(steam.steam_roots(sys.platform, os.environ, os.path.expanduser("~")))
+
+
+def _make_runner(argv, *calls):
+    return runner.Runner([*frozen.builder_cmd(), *argv], *calls)
+
+
+def _check_update():
+    return updates.check(BUILDER_VERSION, log=log.info)
+
+
+def _open():
+    from PySide6.QtCore import QLockFile, Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from ff7nx import window
+
+    app = QApplication.instance() or QApplication(["ff7-recomp-nx"])
+    dd = settings.data_dir(sys.platform, os.environ, os.path.expanduser("~"))
+    try:
+        os.makedirs(dd, exist_ok=True)
+    except OSError:
+        pass   # Build says so
+    lock = QLockFile(os.path.join(dd, "window.lock"))
+    lock.setStaleLockTime(0)   # it is held as long as the window is open; one that a dead program left doesn't count
+    if not lock.tryLock(0) and lock.error() == QLockFile.LockError.LockFailedError:
+        QMessageBox(QMessageBox.Icon.Information, window.TITLE, ALREADY_OPEN).exec()
+        return 1
+    handler = _start_log(dd)
+    hooks = sys.excepthook, threading.excepthook
+    try:
+        log.info("ff7-recomp-nx builder %s on %s", BUILDER_VERSION, sys.platform)
+        win = window.MainWindow(dd, sys.platform, _find_copies, _make_runner, _check_update)
+        _catch(win)
+        app.commitDataRequest.connect(win.session_ends, Qt.ConnectionType.DirectConnection)
+        win.show()
+        return app.exec()
+    finally:
+        sys.excepthook, threading.excepthook = hooks
+        log.removeHandler(handler)
+        handler.close()
+        lock.unlock()
+
+
+# ---- the self-test -----------------------------------------------------------------------------------------------
+def _window_opens():
+    """The whole window, drawn, after its threads have brought it their answers."""
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+
+    from ff7nx import window
+
+    app = QApplication.instance() or QApplication(["ff7-recomp-nx"])
+    errors, hook = [], sys.excepthook
+    sys.excepthook = lambda kind, error, trace: errors.append(error)
+    try:
+        with tempfile.TemporaryDirectory() as dd:
+            win = window.MainWindow(dd, sys.platform, lambda: [], None, lambda: None)
+            end = time.monotonic() + SELF_TEST_SECONDS
+            while win.form.game_note.accessibleName() != form.NOT_FOUND and not errors:
+                if time.monotonic() > end:
+                    raise RuntimeError("the window's threads don't answer")
+                app.processEvents()
+                time.sleep(0.01)
+            drawn = not win.grab().isNull()
+            win.close()
+    finally:
+        sys.excepthook = hook
+    if errors:
+        raise errors[0]
+    if not drawn:
+        raise RuntimeError("nothing was drawn")
+
+
+# (name, check): a check returns when all is well, else it raises with the reason
+SELF_TESTS = [("the window opens", _window_opens)]
+
+
+def self_test(path) -> int:
+    code = 0
+    try:
+        with open(path, "w", encoding="utf-8", errors="backslashreplace") as f:
+            for name, test in SELF_TESTS:
+                try:
+                    test()
+                    line = f"PASS {name}"
+                except Exception as e:
+                    line, code = f"FAIL {name}: {' '.join(str(e).split()) or type(e).__name__}", 1
+                print(line, file=f, flush=True)
+    except OSError as e:
+        _complain(f"{path} could not be written: {e}")
+        return 1
+    return code
+
+
+def main(argv) -> int:
+    if argv[:1] == ["--self-test"]:
+        if len(argv) != 2:
+            _complain("usage: ff7nx_window.py --self-test FILE")
+            return 64
+        return self_test(argv[1])
+    try:
+        import PySide6.QtWidgets  # noqa: F401
+    except ImportError as e:
+        _complain(NO_QT.replace("{why}", str(e)))
+        return 1
+    return _open()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

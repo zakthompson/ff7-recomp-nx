@@ -28,7 +28,7 @@ def test_clean_path_and_drive_root():
 @pytest.mark.parametrize("typed, out", [
     ("192.0.2.20:5000", "192.0.2.20:5000"), (" ftp://192.0.2.20:5000/ ", "192.0.2.20:5000"),
     ("FTP://192.0.2.20 : 5000", "192.0.2.20:5000"), ("", None), ("192.0.2.20", None), ("192.0.2.20:0", None),
-    ("192.0.2.20:²", None),
+    ("192.0.2.20:²", None), ("192.0.2.20\0:5000", None), ("a\0b:5000", None),
 ])
 def test_clean_address(typed, out):
     assert settings.clean_address(typed) == out

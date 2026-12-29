@@ -74,6 +74,14 @@ def test_nothing_found():
     assert form.check_game("  ", []) == Field(False, NOT_FOUND)
 
 
+def test_an_empty_field_while_steam_has_the_game(tmp_path):
+    g = game(tmp_path / "g")
+    copies = [usable(g), steam.Copy("B", None, "why")]
+    text = f"Choose the folder of the game. Steam has it in {g}."
+    assert form.check_game("", copies) == Field(False, text)
+    assert form.check_game(" ", copies) == Field(False, text)
+
+
 def test_unusable_steam_copy_is_named(tmp_path):
     root = tmp_path / "FINAL FANTASY VII"
     write(str(root / "ff7_en.exe"), b"2013 edition exe")
@@ -91,6 +99,20 @@ def test_a_folder_that_cannot_be_read(monkeypatch):
 
     monkeypatch.setattr(check, "check_install", refuse)
     assert form.check_game("G", []) == Field(False, "G could not be read (Permission denied).")
+
+
+def test_a_folder_whose_name_is_no_text():
+    """A lone surrogate, which last.json can hold: the system calls refuse it with a ValueError on some systems."""
+    field = form.check_game("/x\ud800", [])
+    assert not field.ok and field.text
+
+
+def test_a_name_the_system_calls_refuse(monkeypatch):
+    def refuse(path):
+        raise UnicodeEncodeError("utf-8", path, 1, 2, "surrogates not allowed")
+
+    monkeypatch.setattr(check, "check_install", refuse)
+    assert form.check_game("G", []) == Field(False, "G could not be read.")
 
 
 # ---- the target -----------------------------------------------------------------------------------------------
@@ -118,6 +140,22 @@ def test_the_builders_own_folder(tmp_path):
     for sd in ("out", os.path.join("out", "sd")):
         assert form.check_target(Answers(sd=str(tmp_path / sd)), str(tmp_path / "out")) == \
             Field(False, "Choose the SD card, not the builder's own folder.")
+
+
+def test_a_card_that_cannot_be_listed(tmp_path, monkeypatch):
+    def refuse(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(form.os, "listdir", refuse)
+    assert form.check_target(Answers(sd=str(tmp_path)), str(tmp_path / "out")) == Field(True, "")
+
+
+def test_a_card_pulled_during_the_check(tmp_path, monkeypatch):
+    def gone(path, folder):
+        raise OSError(21, "The device is not ready")
+
+    monkeypatch.setattr(form.sdcopy, "inside", gone)
+    assert form.check_target(Answers(sd=str(tmp_path)), str(tmp_path / "out")) == Field(False, GONE)
 
 
 @pytest.mark.parametrize("address", ["", "192.0.2.20", "192.0.2.20:x", "my console:5000"])

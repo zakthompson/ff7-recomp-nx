@@ -3,7 +3,8 @@
 # of a tier, never stops at the first failure, prints a pass/fail table, exits 1 if any failed.
 # usage: bash tools/nx_check.sh [--fast | --full]
 #   --fast (default)  the guest-cast lint (must report 0 findings), pytest tests/lint tests/nx tests/builder tests/release
-#                     tests/launcher, tools/test_guest_mem.sh, tools/test_nx_pure.sh, tools/test_launcher.sh (the launcher core's Mac
+#                     tests/launcher, tests/builder/gui (the builder's window, without a screen, in the venv of
+#                     tools/nx/gui_venv.sh; SKIPPED without it), tools/test_guest_mem.sh, tools/test_nx_pure.sh, tools/test_launcher.sh (the launcher core's Mac
 #                     harness, ASan/UBSan), tools/test_audio_mix.sh (the null output's two
 #                     mix sources, f32->s16), tools/test_trail.sh (FF7_TRAIL's slots and file), tools/test_ffnx_abi.sh, tools/run_pcrecomp_selftests.sh, tools/test_mods.sh,
 #                     tests/nx/test_setup_guard.sh (setup.sh's unexported-work guard, scratch repos),
@@ -165,6 +166,10 @@ LINT_PATHS=(external/pcrecomp/runtime/win32hle external/pcrecomp/runtime/recomp3
 step lint            "$PY" tools/lint_guest_casts.py "${LINT_PATHS[@]}"
 step pytest          "$PY" -m pytest -q -rs tests/lint tests/nx tests/builder tests/release tests/launcher
 grep '^SKIPPED \[' "$LOGS/pytest.log" | sed 's/^/    | /'
+# the builder's window, in its own venv: the first one has no Qt, so that the rest is known to work without it
+if [ -x "$FF7_NX_STORE/venv-gui/bin/python3" ]; then
+  step pytest_gui    "$FF7_NX_STORE/venv-gui/bin/python3" -m pytest -q -rs tests/builder/gui
+else skipped pytest_gui "$FF7_NX_STORE/venv-gui missing: bash tools/nx/gui_venv.sh"; fi
 PYTEST_SKIPS="$(sed -nE 's/^.*[ ,]([0-9]+) skipped.* in [0-9.]+s.*$/\1/p' "$LOGS/pytest.log" | tail -n 1)"
 step test_guest_mem  bash tools/test_guest_mem.sh
 step test_paths      bash tools/test_paths.sh
