@@ -35,6 +35,27 @@ def lift_python_cmd() -> list:
     return [sys.executable, "--run-script"] if is_frozen() else [sys.executable]
 
 
+def builder_cmd() -> list:
+    """The command-line builder as the window starts it. Frozen, it is another program of the same package: beside the
+    window's on macOS (Contents/MacOS), in the package's files/ on Windows and Linux (the window's sys._MEIPASS)."""
+    if not is_frozen():
+        return [sys.executable, os.path.join(_REPO, "builder", "ff7nx_build.py")]
+    folder = os.path.dirname(os.path.realpath(sys.executable)) if sys.platform == "darwin" else sys._MEIPASS
+    return [os.path.join(folder, "ff7nx-builder.exe" if sys.platform == "win32" else "ff7nx-builder")]
+
+
+def system_env(env) -> dict:
+    """env for a program that is not this app. Frozen on Linux, PyInstaller puts the app's libraries first in
+    LD_LIBRARY_PATH and keeps what was there in LD_LIBRARY_PATH_ORIG (unset when nothing was): a system program that
+    loads the app's libraries may not start."""
+    env = dict(env)
+    if is_frozen() and sys.platform.startswith("linux"):
+        env.pop("LD_LIBRARY_PATH", None)
+        if "LD_LIBRARY_PATH_ORIG" in env:
+            env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")
+    return env
+
+
 def selftest_data() -> str:
     """The folder of SELFTEST_FILES: in the frozen app's bundle, or the repo's tests/builder/data/nro."""
     if is_frozen():

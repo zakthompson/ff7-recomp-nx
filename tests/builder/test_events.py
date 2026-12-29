@@ -411,11 +411,14 @@ def test_a_child_that_says_the_disk_is_full(step, said, steam_install, tmp_path,
 # ---- no child reads the builder's stdin ----
 def test_every_child_gets_an_empty_stdin():
     """With --progress a thread waits for the end of the stdin pipe. On Windows a child that starts with that pipe can
-    hang until the wait is over, so each start in the builder's code says stdin=subprocess.DEVNULL."""
+    hang until the wait is over, so each start in the builder's code says stdin=subprocess.DEVNULL. runner.py is the
+    window's side: it holds the other end of that pipe."""
     import ast
     import glob
     starts = []
     for path in glob.glob(os.path.join(ROOT, "builder", "**", "*.py"), recursive=True):
+        if os.path.basename(path) == "runner.py":
+            continue
         with open(path, encoding="utf-8") as f:
             tree = ast.parse(f.read())
         for n in ast.walk(tree):
