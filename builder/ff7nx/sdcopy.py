@@ -17,6 +17,10 @@ class SdCopyError(Exception):
     pass
 
 
+class FolderGone(SdCopyError):
+    """There is no such folder: the card isn't in."""
+
+
 def _key(path):
     return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
@@ -136,13 +140,13 @@ class _Lines(io.TextIOBase):
 
 def install_to(out: str, dest: str, reseed: bool, log, on_progress=None) -> ftp.SyncReport:
     """Copy out/sd and out/sd-seed to dest (ftp.push_out's rules over FolderConn). Each line ftp.sync prints goes to
-    log; on_progress(done, total) as in ftp.push_out. SdCopyError for a dest inside out, a dest that is not a folder, or
-    an out with nothing staged."""
+    log; on_progress(done, total) as in ftp.push_out. SdCopyError for a dest inside out, a dest that is not a folder
+    (FolderGone), or an out with nothing staged."""
     out, dest = os.path.abspath(out), os.path.abspath(dest)
     if inside(dest, out):
         raise SdCopyError(f"{dest} is inside the build's own folder {out}: choose the SD card's folder (its root)")
     if not os.path.isdir(dest):
-        raise SdCopyError(f"{dest} is not there (is the SD card in?): put the card in, or choose an existing folder")
+        raise FolderGone(f"{dest} is not there (is the SD card in?): put the card in, or choose an existing folder")
     try:
         ftp.check_staged(out)
     except ftp.FtpToolError as e:

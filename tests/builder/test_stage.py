@@ -217,3 +217,26 @@ def test_dev_build_takes_the_default_launcher():
 def test_switch1_overrides_are_known_keys():
     """A Switch 1 override whose key is not in FFNX_OVERRIDES would be silently dropped."""
     assert set(stage.FFNX_OVERRIDES_SWITCH1) <= {k for k, _ in stage.FFNX_OVERRIDES}
+
+
+@pytest.mark.parametrize("how", ["link", "copy", "no 7thHeaven.var", "test mods"])
+def test_progress_in_bytes(how, src, tmp_path):
+    """The total is known before the first file; a file counts when it is there, linked, copied or left as it was."""
+    out, seen = tmp_path / "out", []
+    if how == "no 7thHeaven.var":
+        os.remove(src.var7h)
+
+    def progress(done, total):
+        if not seen:
+            assert not (out / "sd").exists()
+        seen.append((done, total))
+
+    for _ in range(2):   # the second time every file is there
+        seen.clear()
+        go(src, tmp_path, copy=how == "copy", test_mods=how == "test mods",
+           on_progress=progress if not out.exists() else lambda *a: seen.append(a))
+        total = seen[0][1]
+        assert seen[0] == (0, total) and seen[-1] == (total, total) and seen == sorted(seen) and len(seen) > 10
+        if how != "test mods":
+            files = [os.path.join(dp, n) for dp, _, ns in os.walk(out / "sd") for n in ns]
+            assert total == sum(map(os.path.getsize, files)) and len(seen) == len(files) + 1

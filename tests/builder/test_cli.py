@@ -344,7 +344,7 @@ def staged_out(tmp_path):
 def fake_push(monkeypatch):
     calls = []
 
-    def push(out, host, port, reseed=False):
+    def push(out, host, port, reseed=False, on_progress=None):
         calls.append((out, host, port, reseed))
         print("put x.bin")
         return ff7nx_build.ftp.SyncReport(uploaded=1, skipped=0, kept=0)

@@ -45,6 +45,8 @@ and the lift's Python, --run-script when frozen, on a script in a non-ASCII fold
 (exit 0: all passed; 1: one failed). It needs no FF7 folder and writes only to a temporary folder.
 `--run-script SCRIPT ARGS...` (not in --help) runs a kit lift script as `python SCRIPT ARGS...` would: the frozen
 app is the lift's Python (ff7nx/frozen.py).
+--progress (not in --help) is for a program that runs the builder, such as its window: `@ff7nx {json}` lines on stdout
+say which step runs, how far it is and, last, why the builder ended; the end of stdin stops it (ff7nx/events.py).
 Exit codes: 0 done; 1 a build step failed; 2 the FF7 folder was refused; 3 the kit or the toolchain was refused;
 64 usage; 130 stopped with Ctrl-C ("Stopped.", no traceback).
 In the guided start, the push or copy to the card shows a progress line every few seconds instead of each file's line
@@ -65,7 +67,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ff7nx import check, consoles, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
+from ff7nx import check, consoles, events, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
 from ff7nx import lift, link, prune  # noqa: E402
@@ -86,11 +88,19 @@ def prog():
     return "ff7nx-builder" if frozen.is_frozen() else "ff7nx_build.py"
 
 
+class _UsageError(SystemExit):
+    """The usage exit (64), with its message and why (events.KINDS) for the end event."""
+
+    def __init__(self, message, kind):
+        super().__init__(EXIT_USAGE)
+        self.message, self.kind = message, kind
+
+
 class _Parser(argparse.ArgumentParser):
-    def error(self, message):
+    def error(self, message, kind="unknown"):
         self.print_usage(sys.stderr)
         print(f"{self.prog}: error: {message}", file=sys.stderr)
-        raise SystemExit(EXIT_USAGE)
+        raise _UsageError(message, kind)
 
 
 def ftp_target(s):
@@ -146,7 +156,8 @@ def parse_args(argv, env):
     p.add_argument("--jobs", type=positive, help=f"parallel compiles (default $FF7NX_JOBS, else {DEFAULT_JOBS})")
     p.add_argument("--guest-debug", action="store_true", help="keep -g in the game code's compile (changes no instructions)")
     p.add_argument("--languages", type=languages, metavar="en,fr,de,es",
-                   help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)})")
+                   help=f"the game languages staged (default {','.join(stage.DEFAULT_LANGS)}); English is always "
+                        "included")
     p.add_argument("--reseed", action="store_true",
                    help="with --sd or --ftp: overwrite the card's seed files (FFNx.toml, boosters.txt, ...)")
     p.add_argument("--llvm", metavar="DIR",
@@ -154,7 +165,8 @@ def parse_args(argv, env):
     p.add_argument("--allow-toolchain-mismatch", action="store_true",
                    help="ignored: this builder has one toolchain (accepted for old scripts)")
     p.add_argument("--copy", action="store_true", help="stage copies, never hard links into the FF7 folder")
-    a = p.parse_args(argv)
+    # --progress is taken out here (main reads it), not declared: argparse would then refuse --p, short for --push-only
+    a = p.parse_args([x for x in argv if x != events.OPTION])
     a.kit_error = a.kit_default = None
     if a.self_test:
         return a
@@ -166,7 +178,7 @@ def parse_args(argv, env):
         if sdcopy.inside(a.sd, a.out):
             p.error(f"--sd {a.sd} is inside --out {a.out}: give the SD card's folder (its root)")
         if not os.path.isdir(a.sd):
-            p.error(f"--sd {a.sd}: no such folder (is the SD card in?)")
+            p.error(f"--sd {a.sd}: no such folder (is the SD card in?)", kind="card_gone")
     if a.push_only:
         if not (a.ftp or a.sd):
             p.error("--push-only pushes a staged --out folder: it needs --ftp HOST:PORT or --sd DIR")
@@ -256,6 +268,8 @@ class Log:
         self.pending = []
         self.progress = None   # a PushProgress while the guided start pushes or copies
         self.step = None       # the step a Ctrl-C stopped (_build, _push_only), for builder.log
+        self.events = events.Events()   # --progress: main's, which writes
+        self.failure = None    # (events.KINDS' why, the failure's text) for the end event
 
     def open(self, path, mode="w"):
         self.f = open(path, mode, encoding="utf-8")
@@ -273,13 +287,17 @@ class Log:
             self._show(shown, stream)
         self.file_only(line)
 
-    @staticmethod
-    def _show(line, stream):
+    def _show(self, line, stream):
         try:
-            print(line, file=stream, flush=True)
-        except UnicodeEncodeError:   # a console that cannot show the text (cp1252): show what it can
-            enc = getattr(stream, "encoding", None) or "ascii"
-            print(line.encode(enc, errors="replace").decode(enc, errors="replace"), file=stream, flush=True)
+            try:
+                print(line, file=stream, flush=True)
+            except UnicodeEncodeError:   # a console that cannot show the text (cp1252): show what it can
+                enc = getattr(stream, "encoding", None) or "ascii"
+                print(line.encode(enc, errors="replace").decode(enc, errors="replace"), file=stream, flush=True)
+        except OSError:
+            if not self.events.on:
+                raise
+            events.reader_gone()
 
     def file_only(self, line):
         """line to builder.log only (kept for it until it opens)."""
@@ -293,13 +311,24 @@ class Log:
         for line in str(msg).splitlines() or [""]:
             self._out("[builder] " + line, sys.stdout)
 
-    def fail(self, code, step, err):
+    def fail(self, code, step, err, kind="unknown"):
+        self.failure = kind, str(err)   # first: on a full disk the lines below may not get into builder.log
         lines = str(err).splitlines() or [""]
         self._out(f"[builder] {step}: refused: {lines[0]}" if code in (EXIT_INPUT, EXIT_REFUSED)
                   else f"[builder] {step}: failed: {lines[0]}", sys.stderr)
         for line in lines[1:]:
             self._out("[builder] " + line, sys.stderr)
         return code
+
+    def crashed(self, e):
+        """An error nobody expected, with --progress (without it, Python shows the traceback): the traceback, also in
+        builder.log, for the end event comes after it."""
+        self.failure = self.failure or (events.kind("", e), traceback.format_exception_only(e)[-1].strip())
+        for line in "".join(traceback.format_exception(e)).splitlines():
+            self._show("[builder] " + line, sys.stderr)
+            with contextlib.suppress(OSError):   # the log may be what failed
+                self.file_only("[builder] " + line)
+        return EXIT_BUILD
 
 
 class _LineWriter:
@@ -327,6 +356,14 @@ class _LineWriter:
 
 def _oserror(e):
     return f"{e.filename + ': ' if e.filename else ''}{e.strerror or e}"
+
+
+def _why(a, step, e):
+    """events.kind(step, e), but a card that went during the copy is looked for: what the system says then differs
+    (macOS: no permission to make the card's folder again; Windows: not ready, which is no permission too)."""
+    if step == "sd" and isinstance(e, OSError) and not os.path.isdir(a.sd):
+        return "card_gone"
+    return events.kind(step, e)
 
 
 def _interactive():
@@ -381,9 +418,10 @@ def _guided(env):
                 pass
 
 
-def main(argv=None, env=None, guided_run=False):
+def main(argv=None, env=None, guided_run=False, stdin_stops=False):
     """The builder: argv as on the command line (sys.argv[1:] by default). guided_run: argv is the guided start's
-    (its push shows progress lines, not each file; a Ctrl-C is the guided start's to say)."""
+    (its push shows progress lines, not each file; a Ctrl-C is the guided start's to say). stdin_stops: with
+    --progress, the end of stdin stops this process (the program's own start; never a test that calls main)."""
     env = os.environ if env is None else env
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["--run-script"]:   # the lift's "python" (frozen.lift_python_cmd): before argparse, hidden
@@ -393,36 +431,79 @@ def main(argv=None, env=None, guided_run=False):
         return frozen.run_script(argv[1:])
     if not argv and _interactive():
         return _guided(env)
+    log = Log()
+    try:
+        if events.OPTION in argv:
+            return _run_with_events(argv, env, log, stdin_stops)
+        return _run(argv, env, log, guided_run)
+    finally:
+        log.close()
+
+
+def _run_with_events(argv, env, log, stdin_stops):
+    """_run with --progress: the event lines beside the log's, and the end event last, whichever way it ends."""
+    for stream in (sys.stdout, sys.stderr):   # the reader reads UTF-8, on Windows too
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    log.events = events.Events(sys.stdout)
+    try:
+        if stdin_stops:
+            events.stop_at_end_of_input()
+        try:
+            code = _run(argv, env, log)
+        except Exception as e:
+            code = log.crashed(e)
+        if stdin_stops:   # the reader may close stdin once it has read the end
+            events.no_more_stops()
+    except KeyboardInterrupt:   # before or after what _run catches, or the reader is gone
+        code = EXIT_STOPPED
+    with contextlib.suppress(OSError):   # a full disk: nothing may come after the end event
+        log.close()
+    ends = {EXIT_OK: ("ok", ""), EXIT_STOPPED: ("stopped", "Stopped.")}
+    why, message = ends.get(code) or log.failure or ("unknown", "")
+    with contextlib.suppress(KeyboardInterrupt):   # the reader is gone
+        log.events.end(code, why, message)
+    return code
+
+
+def _run(argv, env, log, guided_run=False):
     try:
         a = parse_args(argv, env)
     except SystemExit as e:   # argparse: usage errors (64) and --help (0)
+        if isinstance(e, _UsageError):
+            log.failure = e.kind, e.message
         return e.code
     a.guided_run = guided_run
-    log = Log()
     log(f"builder: ff7nx-builder {BUILDER_VERSION}")   # the log's first line; the kit's version follows at "kit:"
     try:
         if a.self_test:
-            return EXIT_BUILD if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log, console=a.console) else EXIT_OK
+            if selftest.run(env, llvm=a.llvm, kit=a.kit, log=log, console=a.console):
+                log.failure = "unknown", "the self-test failed"
+                return EXIT_BUILD
+            return EXIT_OK
         return _push_only(a, log) if a.push_only else _build(a, env, log)
     except KeyboardInterrupt:   # Ctrl-C on the command line: said as the guided start says it, no traceback
         log.file_only(f"[builder] {log.step + ': ' if log.step else ''}stopped (Ctrl-C)")   # the log's last line
         if guided_run:
             raise   # the guided start says it on the screen (and on Windows waits for Enter)
-        print("\nStopped.", flush=True)
+        log._show("\nStopped.", sys.stdout)
         return EXIT_STOPPED
-    finally:
-        log.close()
+
+
+def _on_progress(log):
+    """What a step calls with (done, total): None without --progress, when nothing needs counting."""
+    return log.events.progress if log.events.on else None
 
 
 def _push(a, out, log):
     host, port = a.ftp
+    log.events.step("send")
     log(f"ftp: pushing {out}/sd and {out}/sd-seed to {host}:{port}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
     w = _LineWriter(log)
     log.progress = PushProgress("ftp") if a.guided_run else None
     try:
         with contextlib.redirect_stdout(w):
-            sr = ftp.push(out, host, port, reseed=a.reseed)
+            sr = ftp.push(out, host, port, reseed=a.reseed, on_progress=_on_progress(log))
     finally:
         w.finish()
         log.progress = None
@@ -431,11 +512,13 @@ def _push(a, out, log):
 
 def _copy_sd(a, out, log):
     dest = os.path.abspath(a.sd)
+    log.events.step("send")
     log(f"sd: copying {out}/sd and {out}/sd-seed to {dest}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
     log.progress = PushProgress("sd") if a.guided_run else None
     try:
-        rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m))
+        rep = sdcopy.install_to(out, dest, a.reseed, log=lambda m: log("sd: " + m),
+                                on_progress=_on_progress(log))
     finally:
         log.progress = None
     log(f"sd: {rep.uploaded} copied, {rep.skipped} unchanged, {rep.kept} seed files kept (the card's own)")
@@ -479,11 +562,11 @@ def _push_only(a, log):
         log.step = step
         raise
     except BUILD_ERRORS as e:
-        return log.fail(EXIT_BUILD, step, e)
+        return log.fail(EXIT_BUILD, step, e, _why(a, step, e))
     except OSError as e:
-        return log.fail(EXIT_BUILD, step, _oserror(e))
-    except EOFError:
-        return log.fail(EXIT_BUILD, step, "the FTP server closed the connection")
+        return log.fail(EXIT_BUILD, step, _oserror(e), _why(a, step, e))
+    except EOFError as e:
+        return log.fail(EXIT_BUILD, step, "the FTP server closed the connection", _why(a, step, e))
     log(f"done in {time.time() - t0:.0f}s: {out}")
     return EXIT_OK
 
@@ -502,23 +585,24 @@ def _build(a, env, log):
     try:
         inst = check.check_install(a.ff7)
     except check.InputError as e:
-        return log.fail(EXIT_INPUT, "check", e)
+        return log.fail(EXIT_INPUT, "check", e, events.kind("check", e))
     except OSError as e:
-        return log.fail(EXIT_INPUT, "check", f"{_oserror(e)}: the FF7 folder could not be read")
+        return log.fail(EXIT_INPUT, "check", f"{_oserror(e)}: the FF7 folder could not be read",
+                        events.kind("check", e))
     log(f"check: {inst.exe} is the Steam 1.02 exe (SHA-1 {inst.sha1[:12]}); data {inst.data} ({inst.layout} layout)")
 
     # kit
     if a.kit_error:
-        return log.fail(EXIT_REFUSED, "kit", a.kit_error)
+        return log.fail(EXIT_REFUSED, "kit", a.kit_error, events.kind("kit", a.kit_error))
     if a.kit_default:
         log(f"kit: the bundled kit {a.kit}" if frozen.is_frozen()
             else f"kit: --kit not given: the package's {a.kit}")
     try:
         kit = kitmod.open_kit(a.kit, work, log=log, console=a.want)
     except KitError as e:
-        return log.fail(EXIT_REFUSED, "kit", e)
+        return log.fail(EXIT_REFUSED, "kit", e, events.kind("kit", e))
     except OSError as e:
-        return log.fail(EXIT_REFUSED, "kit", f"{_oserror(e)}: the kit could not be read")
+        return log.fail(EXIT_REFUSED, "kit", f"{_oserror(e)}: the kit could not be read", events.kind("kit", e))
     if kit.console_note:
         log(f"kit: {kit.console_note}")
     refused = kitmod.console_mismatch(kit, a.want) if a.want else None
@@ -535,9 +619,10 @@ def _build(a, env, log):
     try:
         tc = toolchain.find_toolchain(env, a.llvm)
     except toolchain.ToolchainError as e:
-        return log.fail(EXIT_REFUSED, "toolchain", e)
+        return log.fail(EXIT_REFUSED, "toolchain", e, events.kind("toolchain", e))
     except OSError as e:
-        return log.fail(EXIT_REFUSED, "toolchain", f"{_oserror(e)}: the LLVM folder could not be read")
+        return log.fail(EXIT_REFUSED, "toolchain", f"{_oserror(e)}: the LLVM folder could not be read",
+                        events.kind("toolchain", e))
     linker = "ld.lld" if tc.ld_flavour == "lld" else "GNU ld"
     log(f"toolchain: LLVM {tc.llvm_version} (clang, {linker}) from {tc.llvm_dir}")
     if a.allow_toolchain_mismatch:
@@ -547,19 +632,22 @@ def _build(a, env, log):
 
     # from here on, the build writes
     step = "lift"
+    log.events.step("translate")
     try:
         os.makedirs(out, exist_ok=True)
         if not log.f:
             log.open(os.path.join(out, "builder.log"))
         try:
-            gen = lift.ensure_lift(kit, inst, work, PYTHON_CMD, log=log)
+            gen = lift.ensure_lift(kit, inst, work, PYTHON_CMD, log=log, on_progress=_on_progress(log))
         except (toolchain.ToolchainError, KitError) as e:   # the lift's Python packages; a kit without manifests
-            return log.fail(EXIT_REFUSED, "lift", e)
+            return log.fail(EXIT_REFUSED, "lift", e, events.kind("lift", e))
 
         step = "compile"
+        log.events.step("build")
         obj_dir = guest.obj_dir_for(work, lift.lift_key(inst.sha1, kit), kit, tc, a.guest_debug)
         log(f"compile: {a.jobs} jobs ({a.jobs_from}), objects in {obj_dir}")
-        rep = guest.compile_guest(kit, tc, gen, obj_dir, a.jobs, a.guest_debug, log=log)
+        rep = guest.compile_guest(kit, tc, gen, obj_dir, a.jobs, a.guest_debug, log=log,
+                                  on_progress=lambda done, total: log.events.progress(done, total + 1))   # and the link
         if a.guest_debug:
             how = " (with -g: --guest-debug)"
         else:   # the --guest-debug hint is for developers: a player's package doesn't say it
@@ -570,15 +658,17 @@ def _build(a, env, log):
         lr = link.link_nro(kit, tc, rep.objs, work)
         log(f"link: {lr.seconds:.0f}s, .text sha256 {lr.text_sha256}")
         log(f"nro: {lr.nro} ({os.path.getsize(lr.nro)} bytes{'' if lr.changed else ', the same as the last build'})")
+        log.events.progress(rep.compiled + 1, rep.compiled + 1)
 
         step = "stage"
+        log.events.step("prepare")
         if getattr(a.languages, "english_added", False):   # the default (stage.DEFAULT_LANGS) is a plain tuple
             log("stage: English is added to the languages: the game does not start without its files")
         sd = os.path.join(kit.root, "sd")
         src = stage.StageSources(install=inst, nro=lr.nro, shaders=os.path.join(sd, "shaders"), misc=sd,
                                  var7h=os.path.join(sd, "7thHeaven.var"))
         stage.stage_sd(src, out, console=kit.console, languages=a.languages, copy=a.copy, kit_version=kit.version,
-                       log=lambda m: log(m if m.startswith("stage:") else "stage: " + m))
+                       on_progress=_on_progress(log), log=lambda m: log(m if m.startswith("stage:") else "stage: " + m))
 
         if a.sd:
             step = "sd"
@@ -593,11 +683,11 @@ def _build(a, env, log):
         log.step = step
         raise
     except BUILD_ERRORS as e:
-        return log.fail(EXIT_BUILD, step, e)
+        return log.fail(EXIT_BUILD, step, e, _why(a, step, e))
     except OSError as e:   # a file the build reads or writes; the FTP connection (refused, timed out, reset)
-        return log.fail(EXIT_BUILD, step, _oserror(e))
-    except EOFError:   # ftplib: the server closed the connection
-        return log.fail(EXIT_BUILD, step, "the FTP server closed the connection")
+        return log.fail(EXIT_BUILD, step, _oserror(e), _why(a, step, e))
+    except EOFError as e:   # ftplib: the server closed the connection
+        return log.fail(EXIT_BUILD, step, "the FTP server closed the connection", _why(a, step, e))
     # the build succeeded: the kits and objects it did not use go (each logged; one that cannot is left, no error)
     prune.prune_work(work, kit.root, obj_dir, log=lambda m: log("work: " + m))
     log(f"done in {time.time() - t0:.0f}s: {out}")
@@ -609,4 +699,4 @@ def _build(a, env, log):
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()   # first: a kit lifter's multiprocessing child (spawn) is this app
-    sys.exit(main())
+    sys.exit(main(stdin_stops=True))

@@ -15,16 +15,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from .kit import compile_cmd
-from .toolchain import blocked, package_dir
+from .toolchain import SIGKILL, blocked, package_dir
 from .util import tail
 
 WINDOWS = os.name == "nt"
-SIGKILL = 9   # -SIGKILL: a compiler the system killed (macOS's Gatekeeper, memory pressure), when not the builder
 TASKKILL_TIMEOUT = 10
 
 
 class CompileError(Exception):
     """A guest compile failed; the message holds the compiler's last lines."""
+
+
+class CompilerBlocked(CompileError):
+    """The system refused to run the compiler, or killed it."""
 
 
 def _kill_tree(p):
@@ -67,7 +70,10 @@ def guest_sources(gen_dir):
     return sorted(glob.glob(os.path.join(glob.escape(gen_dir), "recomp_*.c")))
 
 
-def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda m: None) -> CompileReport:
+def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda m: None,
+                  on_progress=None) -> CompileReport:
+    """The objects of gen_dir's sources, those missing in obj_dir compiled now. on_progress(done, total) counts these:
+    (0, total) at once, then after each."""
     t0 = time.time()
     srcs = guest_sources(gen_dir)
     if not srcs:
@@ -88,6 +94,8 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     running = set()   # the compilers running now: a Ctrl-C (or any exception here) kills them, not waits for them
     killed = set()    # the compilers this run killed: their signal is not the system's
     step = max(1, len(todo) // 10)
+    if on_progress:
+        on_progress(0, len(todo))
 
     def one(src, obj):
         if stop.is_set():
@@ -138,6 +146,8 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
                 compiled += 1
                 if compiled % step == 0 and compiled < len(todo):
                     log(f"compile: {compiled}/{len(todo)}")
+                if on_progress:
+                    on_progress(compiled, len(todo))
             elif stop.is_set():
                 for g in futures:
                     g.cancel()
@@ -156,8 +166,9 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     finally:   # the queued compiles never start; the running ones end now (each removes its x.o.tmp)
         pool.shutdown(wait=True, cancel_futures=True)
     if failures:
-        raise CompileError(_failed(*failures[0][:3])
-                           + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
+        why = CompilerBlocked if failures[0][1] in (None, -SIGKILL) else CompileError   # None: it didn't start
+        raise why(_failed(*failures[0][:3])
+                  + f"\n{compiled} objects were compiled before it stopped; they are kept for the next run")
     return CompileReport(objs=objs, compiled=compiled, reused=reused, seconds=time.time() - t0)
 
 

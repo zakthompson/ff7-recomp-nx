@@ -12,6 +12,7 @@ import subprocess
 import time
 
 from . import frozen
+from .compile import _kill_tree
 from .kitformat import LIFT, KitError
 from .toolchain import ToolchainError
 
@@ -65,15 +66,20 @@ def _run(python_cmd, script, args, env, log, what):
     except OSError as e:
         raise LiftError(f"{label} could not be started: {e.strerror}") from None
     with p:
-        for line in p.stdout:
-            log("lift: | " + line.rstrip("\n"))
+        try:
+            for line in p.stdout:
+                log("lift: | " + line.rstrip("\n"))
+        except BaseException:   # a stop (--progress) that reached the builder alone; a terminal's goes to both
+            _kill_tree(p)
+            raise
     if p.returncode != 0:
         raise LiftError(f"{label} failed (exit {p.returncode}); its output is above. The unfinished lift is removed "
                         "by the next run")
 
 
-def ensure_lift(kit, install, work, python_cmd: list, log=print) -> str:
+def ensure_lift(kit, install, work, python_cmd: list, log=print, on_progress=None) -> str:
     """<work>/lift/<key>/recomp, lifted now unless it is there; each lift script runs as python_cmd + [script, ...].
+    on_progress(done, total) counts the scripts: (0, 3) before the first, never for a lift that is there.
     ToolchainError when python_cmd (from source) lacks capstone or pefile (with the pip line), LiftError when a lift
     script fails."""
     key = lift_key(install.sha1, kit)
@@ -122,14 +128,22 @@ def ensure_lift(kit, install, work, python_cmd: list, log=print) -> str:
         log(f"lift: no symlinks here: {EXE_NAME} is a copy of the exe for the lift")
     # the kit stays as its manifest says: no __pycache__ written into it
     env = dict(os.environ, PCRECOMP=os.path.join(lt, "pcrecomp"), PYTHONDONTWRITEBYTECODE="1")
+    def done(n):
+        if on_progress:
+            on_progress(n, len(STEPS))
+
     t0 = time.time()
+    done(0)
     _run(python_cmd, os.path.join(tools, "run_lift.py"),
          ["lift", exe, catalog, out, "--chunk-bytes", str(CHUNK_BYTES), "--manifests", ",".join(manifests)], env, log,
          f"lifting {install.exe} (as {EXE_NAME}) with the kit's lifter and its {len(manifests)} FFNx manifests")
+    done(1)
     _run(python_cmd, os.path.join(tools, "gen_retn_table.py"), [],
          dict(env, FF7_CATALOG=catalog, FF7_EXE=exe, FF7_RETN_OUT=os.path.join(out, "recomp_retn.c")), log,
          "the callee-pop table (gen_retn_table.py)")
+    done(2)
     _run(python_cmd, os.path.join(tools, "gen_extents.py"), [out], env, log, "the function extents (gen_extents.py)")
+    done(3)
     os.unlink(exe)
     os.rename(tmp, final)
     log(f"lift: done in {time.time() - t0:.0f}s ({recomp})")

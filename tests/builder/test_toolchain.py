@@ -7,9 +7,9 @@ import pytest
 
 from conftest import EXE, fake_ld, make_fake_llvm, tool, unrunnable, write
 from ff7nx import toolchain
-from ff7nx.compile import CompileError, compile_guest
+from ff7nx.compile import CompileError, CompilerBlocked, compile_guest
 from ff7nx.kit import open_kit
-from ff7nx.toolchain import ToolchainError, compare, find_toolchain
+from ff7nx.toolchain import ToolBlocked, ToolchainError, compare, find_toolchain
 
 
 @pytest.fixture
@@ -150,3 +150,35 @@ def test_killed_clang_elsewhere_has_no_xattr_hint(tmp_path, kit_dir, llvm_dir, m
     with pytest.raises(CompileError) as e:
         compile_guest(kit, tc, str(gen), str(tmp_path / "obj"), 1, False)
     assert "signal 9" in str(e.value) and "xattr" not in str(e.value)
+
+
+@pytest.mark.parametrize("error,code,kind", [
+    (PermissionError(13, "Permission denied"), None, ToolBlocked), (OSError(22, "a virus"), None, ToolBlocked),
+    (None, -9, ToolBlocked),
+    (OSError(8, "Exec format error"), None, ToolchainError),   # not a program: a damaged package
+    (None, -6, ToolchainError), (None, 1, ToolchainError),     # a library it needs is missing
+])
+def test_a_refused_llvm_is_told_from_an_incomplete_one(error, code, kind, tmp_path, monkeypatch):
+    llvm = make_fake_llvm(tmp_path)
+
+    def run(cmd, **kw):
+        if error:
+            raise error
+        return subprocess.CompletedProcess(cmd, code, stdout="", stderr="")
+
+    monkeypatch.setattr("ff7nx.toolchain.subprocess.run", run)
+    with pytest.raises(ToolchainError) as e:
+        find_toolchain({}, llvm)
+    assert type(e.value) is kind
+
+
+@pytest.mark.parametrize("error,code,kind", [
+    (PermissionError(13, "Permission denied"), None, CompilerBlocked), (None, -9, CompilerBlocked),
+    (None, -11, CompileError), (None, 1, CompileError)])   # a crash of clang's own, an error in the code
+def test_a_blocked_compiler_is_told_from_a_failed_one(error, code, kind, tmp_path, kit_dir, llvm_dir, monkeypatch):
+    kit, tc = open_kit(kit_dir, str(tmp_path / "work")), find_toolchain({}, llvm_dir)
+    write(str(tmp_path / "gen" / "recomp_0000.c"), b"int f;\n")
+    monkeypatch.setattr("ff7nx.compile.subprocess.Popen", fake_popen(code, error))
+    with pytest.raises(CompileError) as e:
+        compile_guest(kit, tc, str(tmp_path / "gen"), str(tmp_path / "obj"), 1, False)
+    assert type(e.value) is kind

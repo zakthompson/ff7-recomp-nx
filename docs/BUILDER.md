@@ -59,6 +59,17 @@ ff7nx-builder --self-test --console switch1
   compiling a sample, ld.lld linking it, the NRO writer, the kit, and the builder running a lift script itself. It
   prints PASS or FAIL for each of its six checks and writes only to a temporary folder.
 - `--version`: the builder's version.
+- `--progress` (not in `--help`): for a program that runs the builder. Its stdout, in UTF-8, then also has lines
+  `@ff7nx {json}`:
+  - `{"event": "step", "step": S}`: a step begins. S is `translate`, `build`, `prepare` or `send` (once for each of
+    `--sd` and `--ftp`, not at all without one; the only step with `--push-only`).
+  - `{"event": "progress", "step": S, "done": n, "total": n}`: how far it is, in scripts (`translate`), objects and the
+    link (`build`) or bytes (`prepare`, `send`). A step whose work is all done already may have none.
+  - `{"event": "end", "code": n, "kind": K, "message": "..."}`: always the last line, with the exit code and the log's
+    failure text. K is `ok`, `stopped`, `game`, `package`, `blocked`, `disk_full`, `card_full`, `card_gone`,
+    `card_refused`, `unreachable`, `disconnected` or `unknown`.
+
+  Keep the builder's stdin open: its end stops the build, as Ctrl-C does. The wording of the other lines may change.
 
 Exit codes: 0 done; 1 a build step failed (or a self-test check did); 2 the FF7 folder was refused; 3 the kit or the
 compiler was refused; 64 a usage error; 130 the build was stopped with Ctrl-C ("Stopped."). Every step logs a

@@ -1,0 +1,573 @@
+"""--progress: the `@ff7nx {json}` lines a window reads (builder/ff7nx/events.py) in a build on a fake kit, install and
+LLVM: the steps, how far they are, and at the end why it ended. What stops a build (the end of stdin, a reader that is
+gone) is tested on the builder as a program of its own: it signals its own process."""
+import errno
+import ftplib
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+import ff7nx_build
+from conftest import (FAKE_EXE, FAKE_LIFT_SOURCES, FAKE_RUN_LIFT, ROOT, fakecc_calls, make_fake_kit, sha1, write)
+from ff7nx import check, events, frozen, ftp, sdcopy
+from ff7nx.check import check_install
+from ff7nx.compile import CompileError, CompilerBlocked, compile_guest
+from ff7nx.kit import open_kit
+from ff7nx.kitformat import KitError
+from ff7nx.lift import LiftError, ensure_lift
+from ff7nx.toolchain import ToolBlocked, ToolchainError, find_toolchain
+from test_cache import _ended
+
+ODD = "L'été 日本 (x)"
+
+
+def oserror(code):
+    return OSError(code, os.strerror(code))
+
+
+# ---- why a build ended ----
+@pytest.mark.parametrize("step,exc,kind", [
+    ("check", check.InputError("no game"), "game"),
+    ("check", oserror(errno.EIO), "unknown"),
+    ("kit", KitError("damaged"), "package"),
+    ("kit", oserror(errno.ENOSPC), "disk_full"),
+    ("toolchain", ToolchainError("no clang"), "package"),
+    ("toolchain", ToolBlocked("clang could not be run"), "blocked"),
+    ("lift", KitError("no manifests"), "package"),
+    ("lift", ToolchainError("no capstone"), "unknown"),   # a source run's Python, not llvm/
+    ("lift", LiftError("exit 1"), "unknown"),
+    ("lift", oserror(errno.ENOSPC), "disk_full"),
+    ("compile", CompilerBlocked("signal 9"), "blocked"),
+    ("compile", CompileError("exit 1"), "unknown"),
+    ("compile", oserror(errno.ENOSPC), "disk_full"),
+    ("link", oserror(errno.ENOSPC), "disk_full"),
+    ("stage", oserror(errno.ENOSPC), "disk_full"),
+    ("stage", oserror(errno.ENOENT), "unknown"),
+    ("stage", oserror(errno.EACCES), "unknown"),
+    ("sd", oserror(errno.ENOSPC), "card_full"),
+    ("sd", oserror(errno.ENOENT), "card_gone"),
+    ("sd", oserror(errno.EIO), "card_gone"),
+    ("sd", oserror(errno.ENXIO), "card_gone"),
+    ("sd", oserror(errno.ENODEV), "card_gone"),
+    ("sd", sdcopy.FolderGone("not there"), "card_gone"),
+    ("sd", sdcopy.SdCopyError("inside the build's own folder"), "unknown"),
+    ("sd", oserror(errno.EPERM), "card_refused"),
+    ("sd", oserror(errno.EACCES), "card_refused"),
+    ("ftp", ftp.ConnectFailed("Connection refused"), "unreachable"),
+    ("ftp", ftplib.error_temp("452 Insufficient storage space"), "card_full"),
+    ("ftp", ftplib.error_perm("552 Exceeded storage allocation"), "card_full"),
+    ("ftp", oserror(errno.ENOSPC), "disk_full"),   # .pushed.json, on this computer
+    ("ftp", EOFError(), "disconnected"),
+    ("ftp", oserror(errno.ECONNRESET), "disconnected"),
+    ("ftp", oserror(errno.EPIPE), "disconnected"),
+    ("ftp", TimeoutError("timed out"), "disconnected"),
+    ("ftp", oserror(errno.EHOSTUNREACH), "disconnected"),
+    ("ftp", oserror(errno.ENETDOWN), "disconnected"),
+    ("ftp", ftplib.error_temp("421 Service not available, closing the connection"), "disconnected"),
+    ("ftp", ftplib.error_perm("550 Permission denied"), "unknown"),
+    ("ftp", ftp.FtpToolError("nothing staged"), "unknown"),
+    ("compile", EOFError(), "unknown"),
+    ("compile", KeyboardInterrupt(), "stopped"),
+    ("", ValueError("a bug"), "unknown"),
+])
+def test_kind(step, exc, kind):
+    assert events.kind(step, exc) == kind
+    assert kind in events.KINDS
+
+
+# ---- the lines ----
+class Clock:
+    now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class Lines(list):
+    """A stream that keeps what is written, one entry for each write that is flushed."""
+    buf = ""
+
+    def write(self, s):
+        self.buf += s
+
+    def flush(self):
+        self.append(self.buf)
+        self.buf = ""
+
+
+def test_write_and_read():
+    out = Lines()
+    obj = {"event": "end", "code": 1, "kind": "unknown", "message": f"{ODD}\n  | two lines \udce9"}
+    events.write(out, obj)
+    (line,) = out
+    assert line.startswith("@ff7nx {") and line.endswith("}\n") and line.count("\n") == 1
+    line.encode("utf-8")   # a name that isn't valid text (Linux) must not stop the line
+    assert events.read(line) == obj
+    assert events.read(line.rstrip("\n") + "\r\n") == obj
+    for other in ("[builder] check: fine", "", "@ff7nx", "@ff7nx {", "@ff7nx [1]", "@ff7nx 3", "@ff7nxt {}",
+                  "[builder] lift: | @ff7nx {}"):
+        assert events.read(other) is None, other
+
+
+def test_progress_five_a_second_and_the_last():
+    clock, out = Clock(), Lines()
+    ev = events.Events(out, clock=clock)
+    ev.step("build")
+    for i in range(1001):   # 10 s, 100 a second
+        clock.now = 100 + i / 100
+        ev.progress(i, 1000)
+    ev.progress(1000, 1000)   # said already
+    got = [events.read(line) for line in out]
+    assert got[:2] == [{"event": "step", "step": "build"},
+                       {"event": "progress", "step": "build", "done": 0, "total": 1000}]
+    assert got[-1] == {"event": "progress", "step": "build", "done": 1000, "total": 1000}
+    assert 40 <= len(got) <= 53, len(got)
+    ev.step("prepare")
+    ev.progress(1, 1)   # a new step's first is written at once
+    assert events.read(out[-1]) == {"event": "progress", "step": "prepare", "done": 1, "total": 1}
+
+
+def test_events_off_do_nothing():
+    ev = events.Events()
+    ev.step("build")
+    ev.progress(1, 2)
+    ev.end(0, "ok", "")
+    assert not ev.on
+
+
+# ---- a build in this process ----
+def run(capfd, argv, **env):
+    """main(argv + --progress): (exit code, the events, the other lines of stdout, stderr)."""
+    code = ff7nx_build.main([*map(str, argv), "--progress"], env=env)
+    cap = capfd.readouterr()
+    lines = cap.out.splitlines()
+    ev = [e for e in map(events.read, lines) if e]
+    assert events.read(lines[-1]) == ev[-1] and ev[-1]["event"] == "end", lines[-3:]
+    assert [e["event"] for e in ev].count("end") == 1
+    assert ev[-1]["code"] == code and ev[-1]["kind"] in events.KINDS
+    return code, ev, [x for x in lines if not events.read(x)], cap.err
+
+
+def build(kit, ff7, llvm, out, *extra):
+    return ["--kit", kit, "--ff7", ff7, "--llvm", llvm, "--out", out, *extra]
+
+
+def steps(ev):
+    return [e["step"] for e in ev if e["event"] == "step"]
+
+
+def progress(ev, step):
+    return [(e["done"], e["total"]) for e in ev if e["event"] == "progress" and e["step"] == step]
+
+
+def size_of(*folders):
+    return sum(os.path.getsize(os.path.join(dp, n)) for d in folders for dp, _, ns in os.walk(d) for n in ns)
+
+
+def end(code, kind, message):
+    return {"event": "end", "code": code, "kind": kind, "message": message}
+
+
+@pytest.fixture
+def card(tmp_path):
+    d = tmp_path / "card"
+    d.mkdir()
+    return d
+
+
+def test_build_events_in_order(steam_install, kit_dir, llvm_dir, tmp_path, card, capfd):
+    out = tmp_path / "out"
+    argv = build(kit_dir, steam_install, llvm_dir, out, "--sd", card)
+    code, ev, _, err = run(capfd, argv)
+    assert code == 0 and err == ""
+    assert steps(ev) == ["translate", "build", "prepare", "send"]
+    assert ev[-1] == end(0, "ok", "")
+    n = len(FAKE_LIFT_SOURCES) + 1   # and the link
+    totals = {"translate": 3, "build": n, "prepare": size_of(out / "sd"), "send": size_of(out / "sd", out / "sd-seed")}
+    for s, total in totals.items():
+        p = progress(ev, s)
+        assert p[0] == (0, total) and p[-1] == (total, total) and p == sorted(set(p)), (s, p)
+    # each step's progress comes after its own step event
+    order = [e["step"] for e in ev[:-1]]
+    assert order == sorted(order, key=["translate", "build", "prepare", "send"].index)
+
+    code, ev, _, _ = run(capfd, argv)   # everything cached, staged and on the card
+    assert code == 0 and steps(ev) == ["translate", "build", "prepare", "send"]
+    assert progress(ev, "translate") == [] and progress(ev, "build")[-1] == (1, 1)
+    assert progress(ev, "prepare")[-1] == (totals["prepare"],) * 2 and progress(ev, "send")[-1] == (totals["send"],) * 2
+
+
+def test_no_send_step_without_a_target(steam_install, kit_dir, llvm_dir, tmp_path, capfd):
+    code, ev, _, _ = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))
+    assert code == 0 and steps(ev) == ["translate", "build", "prepare"]
+
+
+def test_push_only_has_only_send_once_for_each_target(tmp_path, card, capfd, monkeypatch):
+    out = tmp_path / "out"
+    write(str(out / "sd" / "x.bin"), b"12345")
+    write(str(out / ".staged"), b"kit: v1\nconsole: switch1\nstaged: t\n")
+
+    def push(out, host, port, reseed=False, on_progress=None):
+        on_progress(0, 7)
+        on_progress(7, 7)
+        return ftp.SyncReport(uploaded=1)
+
+    monkeypatch.setattr(ff7nx_build.ftp, "push", push)
+    code, ev, _, _ = run(capfd, ["--push-only", "--out", out, "--sd", card, "--ftp", "192.0.2.20:5000"])
+    assert code == 0 and steps(ev) == ["send", "send"]
+    assert progress(ev, "send") == [(0, 5), (5, 5), (0, 7), (7, 7)]
+
+
+def test_without_progress_output_is_unchanged(steam_install, kit_dir, llvm_dir, tmp_path, card, capfd):
+    """Not an event line, and with --progress the same lines beside the events, on the screen and in the log."""
+    import re
+    out = tmp_path / "out"
+    argv = build(kit_dir, steam_install, llvm_dir, out, "--sd", card)
+    same = lambda text: re.sub(r"\b\d+s\b", "Ns", text).splitlines()   # noqa: E731  (how long a step took)
+
+    def clean():
+        shutil.rmtree(out)
+        shutil.rmtree(card)
+        card.mkdir()
+
+    assert ff7nx_build.main([str(x) for x in argv], env={}) == 0
+    plain, plain_log = capfd.readouterr(), (out / "builder.log").read_text()
+    assert "@ff7nx" not in plain.out + plain.err + plain_log
+    clean()
+    _, _, lines, err = run(capfd, argv)
+    assert same("\n".join(lines)) == same(plain.out) and err == plain.err
+    assert same((out / "builder.log").read_text()) == same(plain_log)
+
+
+def test_progress_is_hidden_and_shortens_nothing(capfd):
+    assert ff7nx_build.main(["--help"], env={}) == 0
+    text = capfd.readouterr().out
+    assert "--progress" not in text and "English is always included" in " ".join(text.split())
+    a = ff7nx_build.parse_args(["--p", "--out", "o", "--ftp", "192.0.2.20:5000"], {})   # as before: --push-only
+    assert a.push_only
+    code, ev, _, _ = run(capfd, ["--version"])
+    assert (code, ev) == (0, [end(0, "ok", "")])
+
+
+# ---- the end, for each way out ----
+def failure(log_text):
+    """The log's failure text: from the `failed:` or `refused:` line on, without the prefixes."""
+    lines = log_text.splitlines()
+    i, sep = next((i, s) for i, x in enumerate(lines) for s in (": failed: ", ": refused: ") if s in x)
+    return "\n".join([lines[i].split(sep, 1)[1]] + [x.removeprefix("[builder] ") for x in lines[i + 1:]])
+
+
+def test_end_of_a_refused_folder(kit_dir, llvm_dir, tmp_path, capfd):
+    ff7 = tmp_path / ODD
+    ff7.mkdir()
+    code, ev, _, err = run(capfd, build(kit_dir, ff7, llvm_dir, tmp_path / "out"))
+    assert code == 2 and ev == [end(2, "game", failure(err))] and str(ff7) in ev[0]["message"]
+
+
+def test_end_without_llvm(steam_install, kit_dir, tmp_path, capfd):
+    code, ev, _, err = run(capfd, build(kit_dir, steam_install, tmp_path / "nope", tmp_path / "out"))
+    assert ev == [end(3, "package", failure(err))]
+
+
+def test_end_of_a_failed_compile_keeps_its_lines(steam_install, llvm_dir, tmp_path, capfd):
+    kit = make_fake_kit(tmp_path, lift_error=True)
+    code, ev, _, err = run(capfd, build(kit, steam_install, llvm_dir, tmp_path / "out"))
+    assert steps(ev) == ["translate", "build"] and ev[-1] == end(1, "unknown", failure(err))
+    message = ev[-1]["message"].splitlines()
+    assert message[0].startswith("recomp_0001.c failed (exit 1)") and len(message) > 20
+    assert ev[-1]["message"] == failure((tmp_path / "out" / "builder.log").read_text())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a signal kill (SIGKILL) is POSIX's")
+def test_end_of_a_killed_compiler(steam_install, llvm_dir, tmp_path, capfd):
+    kit = make_fake_kit(tmp_path, extra={"lift/tools/run_lift.py": lifter("#sigkill")})
+    code, ev, _, _ = run(capfd, build(kit, steam_install, llvm_dir, tmp_path / "out"))
+    assert (code, ev[-1]["kind"]) == (1, "blocked") and "was killed by signal 9" in ev[-1]["message"]
+
+
+@pytest.mark.parametrize("argv,said,kind", [
+    ([], "the following arguments are required: ", "unknown"),
+    (["--nonsense"], "", "unknown"),
+    (["--out", "o", "--sd", "{gone}"], "--sd {gone}: no such folder (is the SD card in?)", "card_gone"),
+    (["--push-only", "--out", "o", "--sd", "{gone}"], "--sd {gone}: no such folder (is the SD card in?)", "card_gone"),
+    (["--push-only", "--out", "o"], "--push-only pushes a staged --out folder", "unknown"),
+])
+def test_end_of_a_usage_error(argv, said, kind, tmp_path, capfd):
+    gone = str(tmp_path / "gone")
+    code, ev, _, err = run(capfd, [x.replace("{gone}", gone) for x in argv])
+    assert code == 64 and len(ev) == 1 and ev[0]["kind"] == kind
+    assert ev[0]["message"].startswith(said.replace("{gone}", gone))
+    assert err.endswith(f"error: {ev[0]['message']}\n")   # the line that is printed, without the program's name
+
+
+def test_end_of_an_unexpected_error(steam_install, kit_dir, llvm_dir, tmp_path, capfd, monkeypatch):
+    def broken(*a, **k):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr(ff7nx_build.link, "link_nro", broken)
+    code, ev, _, err = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))
+    assert ev[-1] == end(1, "unknown", "ValueError: a bug")
+    assert "Traceback" in err and "Traceback" in (tmp_path / "out" / "builder.log").read_text()
+    with pytest.raises(ValueError, match="a bug"):   # without --progress: Python's own, as before
+        ff7nx_build.main([str(x) for x in build(kit_dir, steam_install, llvm_dir, tmp_path / "out")], env={})
+
+
+def test_end_when_the_log_cannot_be_written(steam_install, kit_dir, llvm_dir, tmp_path, capfd, monkeypatch):
+    """The disk is full, and so for builder.log too: the failure can't be logged, but the end event comes."""
+    def full(self, line):
+        if "compile: " in line:
+            raise oserror(errno.ENOSPC)
+
+    monkeypatch.setattr(ff7nx_build.Log, "file_only", full)
+    code, ev, _, _ = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))
+    assert ev[-1] == end(1, "disk_full", os.strerror(errno.ENOSPC))
+
+
+def test_end_when_the_card_goes(steam_install, kit_dir, llvm_dir, tmp_path, card, capfd, monkeypatch):
+    """What a system says then differs (macOS: no permission to make the folder again): the folder is looked at."""
+    def taken_out(self, *a, **k):
+        shutil.rmtree(card)
+        raise oserror(errno.EACCES)
+
+    monkeypatch.setattr(sdcopy.FolderConn, "_store", taken_out)
+    code, ev, _, _ = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out", "--sd", card))
+    assert steps(ev)[-1] == "send" and (code, ev[-1]["kind"]) == (1, "card_gone")
+
+
+def test_end_when_the_console_does_not_answer(steam_install, kit_dir, llvm_dir, tmp_path, capfd):
+    import socket
+    with socket.socket() as s:   # a port of this computer that nobody listens on, once this is closed
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    code, ev, _, err = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out", "--ftp",
+                                        f"127.0.0.1:{port}"))
+    assert steps(ev)[-1] == "send" and ev[-1] == end(1, "unreachable", failure(err))
+
+
+def test_end_of_a_stop(steam_install, kit_dir, llvm_dir, tmp_path, capfd, monkeypatch):
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ff7nx_build.guest, "compile_guest", interrupted)
+    code, ev, lines, _ = run(capfd, build(kit_dir, steam_install, llvm_dir, tmp_path / "out"))
+    assert code == 130 and ev[-1] == end(130, "stopped", "Stopped.") and lines[-1] == "Stopped."
+
+
+# ---- how far, in the steps' own code ----
+def test_lift_counts_its_scripts(kit_dir, steam_install, tmp_path):
+    seen = []
+    kit, inst = open_kit(kit_dir, str(tmp_path / "work")), check_install(str(steam_install))
+    for _ in range(2):   # the second is cached: nothing to count
+        ensure_lift(kit, inst, str(tmp_path / "work"), [sys.executable], log=lambda m: None,
+                    on_progress=lambda *a: seen.append(a))
+        assert seen == [(0, 3), (1, 3), (2, 3), (3, 3)]
+
+
+def test_compile_counts_the_objects_to_make(kit_dir, llvm_dir, tmp_path):
+    kit, tc = open_kit(kit_dir, str(tmp_path / "work")), find_toolchain({}, llvm_dir)
+    for i in range(5):
+        write(str(tmp_path / "gen" / f"recomp_{i:04d}.c"), b"int f;\n")
+    seen = []
+
+    def go():
+        seen.clear()
+        compile_guest(kit, tc, str(tmp_path / "gen"), str(tmp_path / "obj"), 2, False,
+                      on_progress=lambda *a: seen.append(a))
+        return seen
+
+    assert go() == [(i, 5) for i in range(6)]
+    os.remove(tmp_path / "obj" / "recomp_0003.o")
+    assert go() == [(0, 1), (1, 1)]
+    assert go() == [(0, 0)]
+
+
+# ---- the builder as a program: what stops it ----
+# the real __main__ block, with the checks' hash standing for the fake exe's
+DRIVER = f"""import runpy, sys
+sys.path.insert(0, {os.path.join(ROOT, 'builder')!r})
+from ff7nx import check
+check.STEAM_102_SHA1 = {sha1(FAKE_EXE)!r}
+sys.argv[0] = {os.path.join(ROOT, 'builder', 'ff7nx_build.py')!r}
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def lifter(line, count=3, only=None, before=""):
+    """The fake lift script, whose sources (or only the one numbered) hold line; before: code it runs first."""
+    text = FAKE_RUN_LIFT.format(error=False).replace("range(3)", f"range({count})")
+    where = "True" if only is None else f"i == {only}"
+    mark = "        if ERROR and i == 1:"
+    return (before + text.replace(mark, f"        if {where}:\n            f.write({line + chr(10)!r})\n{mark}")).encode()
+
+
+class Program:
+    """The builder run as a window runs it: stdin a pipe that stays open, stdout read line by line."""
+
+    def __init__(self, argv, tmp_path, **env):
+        self.err = tmp_path / "stderr.txt"
+        with open(self.err, "wb") as err:
+            self.p = subprocess.Popen([sys.executable, "-c", DRIVER, *map(str, argv), "--progress"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                      env={**os.environ, **env})
+        self.lines = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.p.kill()
+        self.p.wait()
+        for f in (self.p.stdin, self.p.stdout):
+            f.close()
+
+    def until(self, wanted):
+        """Reads lines until wanted(event) of one."""
+        for raw in self.p.stdout:
+            self.lines.append(raw.decode("utf-8"))
+            e = events.read(self.lines[-1])
+            if e and wanted(e):
+                return
+        pytest.fail(f"the builder ended first: {self.lines[-5:]} {self.err.read_text()}")
+
+    def rest(self):
+        self.lines += [raw.decode("utf-8") for raw in self.p.stdout]
+        return [e for e in map(events.read, self.lines) if e]
+
+    def ended_within(self, seconds):
+        t0 = time.monotonic()
+        code = self.p.wait(30)
+        assert time.monotonic() - t0 < seconds
+        return code
+
+
+def pids(path, seconds=10):
+    """The process ids in path, once there is one."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            with open(path) as f:
+                text = f.read()
+            if text.endswith("\n"):
+                return [int(x) for x in text.split()]
+        except OSError:
+            pass
+        time.sleep(0.05)
+    pytest.fail(f"{path}: nothing was started")
+
+
+def tmp_objects(out):
+    return [n for _, _, ns in os.walk(out / ".work" / "obj") for n in ns if n.endswith(".tmp")]
+
+
+posix = pytest.mark.skipif(sys.platform == "win32", reason="Windows: a wait isn't woken; the window ends the process")
+
+
+def test_the_program_with_stdin_open(steam_install, kit_dir, llvm_dir, tmp_path, card):
+    with Program(build(kit_dir, steam_install, llvm_dir, tmp_path / "out", "--sd", card), tmp_path) as b:
+        ev = b.rest()
+        assert b.ended_within(5) == 0
+    assert ev[-1] == end(0, "ok", "") and events.read(b.lines[-1]) == ev[-1]
+    assert b.err.read_text() == ""
+
+
+@posix
+def test_end_of_input_stops_the_build(steam_install, llvm_dir, tmp_path):
+    kit = make_fake_kit(tmp_path, extra={"lift/tools/run_lift.py": lifter("#sleep")})
+    out = tmp_path / "out"
+    with Program(build(kit, steam_install, llvm_dir, out, "--jobs", "2"), tmp_path) as b:
+        b.until(lambda e: e.get("step") == "build")
+        running = pids(os.path.join(llvm_dir, "fakecc.log.sleeping"))
+        b.p.stdin.close()
+        assert b.ended_within(5) == 130
+        ev = b.rest()
+    assert ev[-1] == end(130, "stopped", "Stopped.") and events.read(b.lines[-1]) == ev[-1]
+    assert all(_ended(pid) for pid in running) and tmp_objects(out) == []
+    assert b.err.read_text() == ""
+    assert (out / "builder.log").read_text().splitlines()[-1] == "[builder] compile: stopped (Ctrl-C)"
+
+
+# a lift script that works for 30 s; a quiet one doesn't notice by itself that nobody reads it any more
+SLOW = """import os, sys, time
+with open(os.environ["LIFT_PID"], "w") as f:
+    f.write(f"{os.getpid()}\\n")
+for i in range(600):
+    if not os.environ["QUIET"]:
+        print("line", i, flush=True)
+    time.sleep(0.05)
+"""
+
+
+@posix
+@pytest.mark.parametrize("how", ["end of input", "reader gone", "both"])
+def test_a_stop_ends_the_lift_too(how, steam_install, llvm_dir, tmp_path):
+    kit = make_fake_kit(tmp_path, extra={"lift/tools/run_lift.py": lifter("", before=SLOW)})
+    out, pid = tmp_path / "out", tmp_path / "lift.pid"
+    with Program(build(kit, steam_install, llvm_dir, out), tmp_path, LIFT_PID=str(pid),
+                 QUIET="1" if how == "end of input" else "") as b:
+        b.until(lambda e: e.get("step") == "translate")
+        running = pids(pid)
+        if how != "end of input":
+            b.p.stdout.close()
+        if how != "reader gone":
+            b.p.stdin.close()
+        if how == "end of input":
+            b.rest()
+        assert b.ended_within(5) == 130
+    assert all(_ended(p) for p in running)
+    assert b.err.read_text() == ""   # no traceback
+    assert (out / "builder.log").read_text().splitlines()[-1] == "[builder] lift: stopped (Ctrl-C)"
+
+
+@posix
+def test_a_reader_that_is_gone_stops_the_compilers(steam_install, llvm_dir, tmp_path):
+    """One compiler sleeps while the others go on: the next line that can't be written ends them all."""
+    kit = make_fake_kit(tmp_path, extra={"lift/tools/run_lift.py": lifter("#sleep", count=60, only=0)})
+    out = tmp_path / "out"
+    with Program(build(kit, steam_install, llvm_dir, out, "--jobs", "2"), tmp_path) as b:
+        b.until(lambda e: e["event"] == "progress" and e["step"] == "build" and e["done"] > 0)
+        running = pids(os.path.join(llvm_dir, "fakecc.log.sleeping"))
+        b.p.stdout.close()
+        assert b.ended_within(5) == 130
+    assert all(_ended(pid) for pid in running) and tmp_objects(out) == []
+    assert len([c for c in fakecc_calls(llvm_dir, "clang") if "-c" in c]) < 60
+    assert b.err.read_text() == ""
+
+
+def test_events_carry_any_path(kit_dir, llvm_dir, tmp_path):
+    """Whatever the encoding of the console is (Windows: the ANSI code page)."""
+    ff7 = tmp_path / ODD
+    ff7.mkdir()
+    with Program(build(kit_dir, ff7, llvm_dir, tmp_path / "out"), tmp_path, PYTHONUTF8="0",
+                 PYTHONIOENCODING="cp1252") as b:
+        (e,) = b.rest()
+        assert b.ended_within(5) == 2
+    assert e["kind"] == "game" and str(ff7) in e["message"]
+    assert e["message"] in b.err.read_text(encoding="utf-8")
+
+
+def test_main_in_process_leaves_stdin_and_signals_alone(capfd):
+    import signal
+    before, n = signal.getsignal(signal.SIGINT), threading.active_count()
+    run(capfd, ["--version"])
+    assert signal.getsignal(signal.SIGINT) is before and threading.active_count() == n
+
+
+# ---- the hints a player reads ----
+def test_player_texts_send_nobody_to_a_terminal(monkeypatch):
+    from ff7nx import toolchain
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    denied = toolchain.blocked("clang", None, PermissionError(1, "Operation not permitted"), "/pkg").splitlines()
+    midrun = toolchain.blocked("clang", -9, None, "/pkg", midrun=True).splitlines()
+    assert denied[1:] == ["macOS stopped the compiler. Open System Settings > Privacy & Security, allow it there, then "
+                          "press Build again."]
+    assert midrun[1:] == ["The system stopped the compiler: it may have run short of memory. Close other programs and "
+                          "press Build again."]
+    assert frozen.is_frozen()
+    monkeypatch.delattr(sys, "frozen")   # from source: as before
+    assert "xattr" in toolchain.blocked("clang", -9, None, "/pkg", midrun=True)

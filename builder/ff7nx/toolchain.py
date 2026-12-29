@@ -11,6 +11,7 @@ fallback linker, spec 9): its --version says which.
 A frozen app's messages name no repo path (a player has no repo): where a source run points at fetch_llvm.py, the
 package's says its llvm/ folder is missing or incomplete, to unzip the whole package again.
 """
+import errno
 import os
 import re
 import subprocess
@@ -27,10 +28,20 @@ QUARANTINE_HINT = ('macOS blocked it (a download from the internet, not notarise
 MIDRUN_HINT = ('macOS may have blocked it, or the system ran short of memory (try fewer --jobs). If macOS blocked it '
                '(a download from the internet, not notarised), clear the quarantine on the package folder, then run '
                'the builder again: xattr -dr com.apple.quarantine "{folder}"')
+# the frozen app's words for the two: a player reads them in the window, and has no use for a command
+PLAYER_QUARANTINE_HINT = ("macOS stopped the compiler. Open System Settings > Privacy & Security, allow it there, then "
+                          "press Build again.")
+PLAYER_MIDRUN_HINT = ("The system stopped the compiler: it may have run short of memory. Close other programs and "
+                      "press Build again.")
+SIGKILL = 9   # -SIGKILL: a tool the system killed (macOS's Gatekeeper, memory pressure), when not the builder
 
 
 class ToolchainError(Exception):
     """The LLVM cannot be used (or the lift's Python lacks a package); the message says why and what to do."""
+
+
+class ToolBlocked(ToolchainError):
+    """The LLVM is there, but the system refused to run it, or killed it."""
 
 
 @dataclass
@@ -62,27 +73,36 @@ def package_dir(tc: Toolchain) -> str:
     return app if os.path.abspath(tc.llvm_dir).startswith(app + os.sep) else tc.llvm_dir
 
 
+def _hint(midrun, folder):
+    if frozen.is_frozen():
+        return PLAYER_MIDRUN_HINT if midrun else PLAYER_QUARANTINE_HINT
+    return (MIDRUN_HINT if midrun else QUARANTINE_HINT).format(folder=folder)
+
+
 def blocked(what: str, code: Optional[int], err: Optional[OSError], folder: str, midrun: bool = False) -> str:
-    """Why a tool did not run: "<what> could not be run (...)" or "<what> was killed by signal N", with the macOS
-    quarantine hint on its own line where that may be the cause (SIGKILL or EPERM on macOS). midrun: the tool was
+    """Why a tool did not run: "<what> could not be run (...)" or "<what> was killed by signal N", with what to do about
+    macOS's quarantine on its own line where that may be the cause (SIGKILL or EPERM on macOS). midrun: the tool was
     killed during a long run (the compile), where memory pressure is the likelier cause of a SIGKILL."""
     msg = (f"{what} could not be run ({err.strerror or err})" if err is not None
            else f"{what} was killed by signal {-code}")
     if sys.platform == "darwin" and isinstance(err, PermissionError):
-        msg += "\n" + QUARANTINE_HINT.format(folder=folder)
-    elif sys.platform == "darwin" and code == -9:
-        msg += "\n" + (MIDRUN_HINT if midrun else QUARANTINE_HINT).format(folder=folder)
+        msg += "\n" + _hint(False, folder)
+    elif sys.platform == "darwin" and code == -SIGKILL:
+        msg += "\n" + _hint(midrun, folder)
     return msg
 
 
 def _version(cmd, folder):
-    """(the first line of `cmd --version`, all of its output); ToolchainError when it does not run."""
+    """(the first line of `cmd --version`, all of its output); ToolchainError when it does not run: ToolBlocked, unless
+    the file is no program (ENOEXEC; Windows' error 193 is the same) or it broke off by itself (a missing library)."""
     try:
         r = subprocess.run([cmd, "--version"], capture_output=True, text=True, errors="replace")
     except OSError as e:
-        raise ToolchainError(blocked(cmd, None, e, folder)) from None
+        why = ToolchainError if e.errno in (errno.ENOEXEC, errno.ENOENT) else ToolBlocked
+        raise why(blocked(cmd, None, e, folder)) from None
     if r.returncode < 0:
-        raise ToolchainError(blocked(cmd, r.returncode, None, folder))
+        why = ToolBlocked if r.returncode == -SIGKILL else ToolchainError
+        raise why(blocked(cmd, r.returncode, None, folder))
     if r.returncode != 0:
         raise ToolchainError(f"{cmd} --version failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
     return r.stdout

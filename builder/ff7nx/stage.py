@@ -122,8 +122,9 @@ class Copier:
     # said whatever the reason: another volume, but also a permission error or a FAT/exFAT card (EXDEV, EACCES, EINVAL)
     COPY_NOTE = "stage: copying (the files can't be linked there)"
 
-    def __init__(self, log=print, copy=False):
+    def __init__(self, log=print, copy=False, on_file=lambda size: None):
         self.copy = copy   # force copies: no hard link shares an inode with the install
+        self.on_file = on_file   # called with a file's size once file() is done with it, linked, copied or unchanged
         self.copied = self.unchanged = 0
         self.bytes = 0
         self.linked = 0
@@ -135,6 +136,10 @@ class Copier:
         """dst is src afterwards: a hard link when one can be made, else a copy (said once)."""
         st = os.stat(src)
         self.bytes += st.st_size
+        self._file(src, dst, st)
+        self.on_file(st.st_size)
+
+    def _file(self, src, dst, st):
         try:
             d = os.stat(dst)
             linked = (d.st_ino, d.st_dev) == (st.st_ino, st.st_dev)
@@ -186,13 +191,33 @@ class Copier:
         self.copied += 1
 
     def tree(self, src, dst, skip_top=()):
-        for dirpath, dirnames, filenames in os.walk(src):
-            rel = os.path.relpath(dirpath, src)
-            if rel == ".":
-                dirnames[:] = [d for d in dirnames if d not in skip_top]
-            dirnames.sort()
-            for n in sorted(filenames):
-                self.file(os.path.join(dirpath, n), os.path.join(dst, rel, n) if rel != "." else os.path.join(dst, n))
+        for path, rel in tree_files(src, skip_top):
+            self.file(path, os.path.join(dst, rel))
+
+
+def tree_files(src, skip_top=()):
+    """(path, path relative to src) of each file under src, but not in its folders skip_top."""
+    for dirpath, dirnames, filenames in os.walk(src):
+        rel = os.path.relpath(dirpath, src)
+        if rel == ".":
+            dirnames[:] = [d for d in dirnames if d not in skip_top]
+        dirnames.sort()
+        for n in sorted(filenames):
+            yield os.path.join(dirpath, n), os.path.join(rel, n) if rel != "." else n
+
+
+class _Progress:
+    """Calls on_progress(done, total) in bytes for the files given: (0, total) at once, then after each. The few small
+    files that the builder writes itself are not counted."""
+
+    def __init__(self, files, on_progress):
+        self.on_progress, self.done = on_progress, 0
+        self.total = sum(os.stat(f).st_size for f in files)
+        self.add(0)
+
+    def add(self, n):
+        self.done = min(self.done + n, self.total)   # --test-mods' files come on top
+        self.on_progress(self.done, self.total)
 
 
 @dataclass
@@ -247,9 +272,9 @@ SEED_PATHS = ("ff7-recomp-nx/game/FFNx.toml", "ff7-recomp-nx/boosters.txt", "ff7
 
 
 def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print,
-             kit_version=None):
+             kit_version=None, on_progress=None):
     """Write out/sd/ (builder-owned) and out/sd-seed/ (seed-only) for `console` (switch2 or switch1); see the module's
-    doc."""
+    doc. on_progress(done, total): the bytes of the files that are linked or copied, (0, total) before the first."""
     _console(console)
     tag, set_name = consoles.get(console).shader_tag, consoles.get(console).shader_set
     marker = os.path.join(out, MARKER)
@@ -259,7 +284,7 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
     steam = "Is this the FINAL FANTASY VII (Steam 2026) install folder?"
     exe = _need(inst.exe, "the 1.02 US exe (ff7_en)", steam)
     data = _need(inst.data, "the game's data folder (data)", steam)
-    cfg = _need(os.path.join(os.path.dirname(inst.data), "ff7input.cfg"), "the pad configuration (ff7input.cfg)", steam)
+    cfg = _need(inst.cfg, "the pad configuration (ff7input.cfg)", steam)
     build = consoles.get(console).dev_build
     _need(src.nro, "the game NRO", _hint(f"build it first: {build}", "the link wrote none: run the build again"))
     shaders, misc = src.shaders, src.misc
@@ -284,6 +309,13 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
         if os.path.lexists(stale):
             os.unlink(stale)
             log(f"stage: removed {stale} from sd/ (seed-only now: sd-seed/)")
+    tables = [os.path.join(misc, n) for n in sorted(os.listdir(misc))
+              if n.startswith("FFNx.") and n.endswith(".toml") and n != "FFNx.toml"]
+    var7h = src.var7h if src.var7h and os.path.isfile(src.var7h) else None
+    if on_progress:
+        c.on_file = _Progress([src.nro, exe, cfg, *(path for path, _ in tree_files(data, skip_langs)),
+                               *(os.path.join(shaders, n) for n in shader_files), *tables, template,
+                               *([var7h] if var7h else [])], on_progress).add
     c.file(src.nro, os.path.join(sd, *NRO_DIR.split("/"), NRO_NAME))
     c.file(exe, os.path.join(game, "ff7_en.exe"))
     c.file(cfg, os.path.join(game, "ff7input.cfg"))
@@ -299,13 +331,12 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
                 f"from {staged_shaders} (not {consoles.get(console).title}'s)")
     for n in shader_files:
         c.file(os.path.join(shaders, n), os.path.join(game, "shaders", n))
-    for n in sorted(os.listdir(misc)):
-        if n.startswith("FFNx.") and n.endswith(".toml") and n != "FFNx.toml":
-            c.file(os.path.join(misc, n), os.path.join(game, n))
+    for path in tables:
+        c.file(path, os.path.join(game, os.path.basename(path)))
     # M4a-R10: FFNx's pristine template (the launcher resets FFNx.toml from it), and the 7th Heaven catalogue seed
     c.file(template, os.path.join(game, "FFNx.template.toml"))
-    if src.var7h and os.path.isfile(src.var7h):
-        c.file(src.var7h, os.path.join(root, "mods", "7thHeaven.var"))
+    if var7h:
+        c.file(var7h, os.path.join(root, "mods", "7thHeaven.var"))
     else:
         log(f"stage: no 7thHeaven.var ({src.var7h or 'none given'}): mods/7thHeaven.var is not staged")
     # the game's save folder (C:\FF7\save): FFNx changes into it at the menu. Empty, so a sync (files only) never sends
