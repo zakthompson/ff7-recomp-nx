@@ -512,6 +512,38 @@ def test_end_when_the_card_goes(steam_install, kit_dir, llvm_dir, tmp_path, card
     assert steps(ev)[-1] == "send" and (code, ev[-1]["kind"]) == (1, "card_gone")
 
 
+@pytest.mark.parametrize("then, kind", [("another device", "card_gone"), ("not ready", "card_gone"),
+                                        ("the same", "card_refused")])
+@pytest.mark.parametrize("push_only", [False, True])
+def test_end_when_the_card_leaves_its_empty_folder(then, kind, push_only, steam_install, kit_dir, llvm_dir, tmp_path,
+                                                   card, capfd, monkeypatch):
+    """For a moment after an eject macOS still has the folder, on its own disk and not writable. "The same": a folder
+    of the computer's own disk that can't be written to."""
+    out, real, gone = tmp_path / "out", os.stat, []
+    if push_only:
+        write(str(out / "sd" / "x.bin"), b"12345")
+        write(str(out / ".staged"), b"kit: v1\nconsole: switch1\nstaged: t\n")
+
+    def stat(path, *a, **k):
+        st = real(path, *a, **k)
+        if gone and path == str(card):
+            if then == "not ready":
+                raise oserror(errno.EACCES)
+            if then == "another device":
+                return os.stat_result([st.st_mode, st.st_ino, st.st_dev + 1, *st[3:10]])
+        return st
+
+    def taken_out(self, *a, **k):
+        gone.append(True)
+        raise oserror(errno.EACCES)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(sdcopy.FolderConn, "_store", taken_out)
+    code, ev, _, _ = run(capfd, ["--push-only", "--out", out, "--sd", card] if push_only else
+                         build(kit_dir, steam_install, llvm_dir, out, "--sd", card))
+    assert steps(ev)[-1] == "send" and (code, ev[-1]["kind"]) == (1, kind)
+
+
 def test_end_when_the_console_does_not_answer(steam_install, kit_dir, llvm_dir, tmp_path, capfd):
     import socket
     with socket.socket() as s:   # a port of this computer that nobody listens on, once this is closed

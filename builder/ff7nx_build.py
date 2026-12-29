@@ -330,12 +330,24 @@ def _work(a):
     return os.path.abspath(a.work) if a.work else os.path.join(os.path.abspath(a.out), ".work")
 
 
+def _device(folder):
+    """The device that folder is on (on Windows the volume's number); None when there is no such folder, or no card in
+    the drive."""
+    try:
+        return os.stat(folder).st_dev if os.path.isdir(folder) else None
+    except OSError:
+        return None
+
+
 def _why(a, step, e):
     """events.kind(step, e), but what the error may not say is looked for: a card that went during the copy (macOS: no
     permission to make the card's folder again; Windows: not ready, which is no permission too), and a disk that is full
-    for the programs that a step runs (DISK_FULL_BELOW)."""
-    if step == "sd" and isinstance(e, OSError) and not os.path.isdir(a.sd):
-        return "card_gone"
+    for the programs that a step runs (DISK_FULL_BELOW). A card that went may leave its empty folder for a moment, on
+    the computer's own disk: another device than at the copy's start (_copy_sd)."""
+    if step == "sd" and isinstance(e, OSError):
+        there = _device(a.sd)
+        if there is None or there != a.sd_device:
+            return "card_gone"
     kind = events.kind(step, e)
     if step in events.CHILD_STEPS and kind != "disk_full":
         with contextlib.suppress(OSError):
@@ -434,6 +446,7 @@ def _push(a, out, log):
 
 def _copy_sd(a, out, log):
     dest = os.path.abspath(a.sd)
+    a.sd_device = _device(a.sd)   # before anything is copied: _why compares
     log.events.step("send")
     log(f"sd: copying {out}/sd and {out}/sd-seed to {dest}"
         + (" (--reseed: the card's seed files are overwritten)" if a.reseed else ""))
