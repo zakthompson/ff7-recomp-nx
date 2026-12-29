@@ -68,7 +68,8 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ff7nx import check, consoles, events, frozen, ftp, guided, sdcopy, selftest, stage, toolchain  # noqa: E402
+from ff7nx import check, consoles, events, frozen, ftp, guided, sdcopy, selftest, settings, stage  # noqa: E402
+from ff7nx import toolchain  # noqa: E402
 from ff7nx import compile as guest  # noqa: E402
 from ff7nx import kit as kitmod  # noqa: E402
 from ff7nx import lift, link, prune  # noqa: E402
@@ -113,7 +114,7 @@ def ftp_target(s):
         return ftp.parse_target(s)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{s!r} is not HOST:PORT (the console's FTP server, such as "
-                                         f"{guided.FTP_EXAMPLE})") from None
+                                         f"{settings.FTP_EXAMPLE})") from None
 
 
 class Languages(tuple):
@@ -178,7 +179,7 @@ def parse_args(argv, env):
     if a.reseed and not (a.ftp or a.sd):
         p.error("--reseed overwrites the card's seed files during the push: it needs --sd DIR or --ftp HOST:PORT")
     if a.sd and PLATFORM == "win32":
-        a.sd = guided.drive_root(a.sd)   # "E:" alone is the drive's current folder, not the card's root
+        a.sd = settings.drive_root(a.sd)   # "E:" alone is the drive's current folder, not the card's root
     if a.sd:
         if sdcopy.inside(a.sd, a.out):
             p.error(f"--sd {a.sd} is inside --out {a.out}: give the SD card's folder (its root)")

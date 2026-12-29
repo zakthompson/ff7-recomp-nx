@@ -18,10 +18,8 @@ import posixpath
 import re
 
 from . import check, consoles, ftp, sdcopy, stage, steam
+from .settings import FTP_EXAMPLE, LAST, clean_path, data_dir, drive_root, folders, save
 
-APP = "ff7-recomp-nx"
-LAST = "last.json"
-FTP_EXAMPLE = "<console-ip>:5000"
 DEFAULT_LANGUAGES = "en"
 LANGUAGE_NAMES = {"en": "English", "fr": "French", "de": "German", "es": "Spanish", "ja": "Japanese"}
 CONSOLE_ANSWERS = {"1": "switch1", "2": "switch2"}
@@ -29,41 +27,6 @@ CONSOLE_ANSWERS = {"1": "switch1", "2": "switch2"}
 
 def _pm(platform):
     return ntpath if platform == "win32" else posixpath
-
-
-def data_dir(platform, env, home) -> str:
-    """Where the guided start keeps its builds and answers: %LOCALAPPDATA%\\ff7-recomp-nx (Windows),
-    ~/Library/Application Support/ff7-recomp-nx (macOS), $XDG_DATA_HOME or ~/.local/share, /ff7-recomp-nx (others)."""
-    if platform == "win32":
-        base = steam._env(env, "LOCALAPPDATA") or ntpath.join(home, "AppData", "Local")
-        return ntpath.join(base, APP)
-    if platform == "darwin":
-        return posixpath.join(home, "Library", "Application Support", APP)
-    xdg = steam._env(env, "XDG_DATA_HOME")
-    base = xdg if xdg and posixpath.isabs(xdg) else posixpath.join(home, ".local", "share")
-    return posixpath.join(base, APP)
-
-
-def drive_root(s):
-    """A bare Windows drive ("E:", which means that drive's current folder) as its root ("E:\\"); else s."""
-    return s + "\\" if re.fullmatch(r"[A-Za-z]:", s) else s
-
-
-def clean_path(s, platform, home):
-    """A folder as typed or pasted: spaces around it, quotes ("..." or '...', and PowerShell's & '...') and, outside
-    Windows, a Terminal drag and drop's backslash escapes and a leading ~ taken off. A bare drive (E:) is its root."""
-    s = s.strip()
-    if s.startswith("& "):
-        s = s[2:].strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        s = s[1:-1].strip()
-    if platform == "win32":
-        return drive_root(s)
-    if s == "~" or s.startswith("~/"):
-        s = home + s[1:]
-    if "\\" in s and not os.path.exists(s):
-        s = re.sub(r"\\(.)", r"\1", s)
-    return s
 
 
 def _yes(ask, say, prompt):
@@ -149,12 +112,6 @@ def _ask_console(ask, say, last=None):
             return last
 
 
-def _folders(dd, pm, console):
-    """The console's --out and --work under dd (D2): out, work for Switch 2; out-switch1, work-switch1 for Switch 1."""
-    suffix = "" if console == "switch2" else f"-{console}"
-    return pm.join(dd, "out" + suffix), pm.join(dd, "work" + suffix)
-
-
 def _ask_ftp(ask, say, console):
     say(f"On your {_title(console)}, start the FTP server app (such as ftpd): its screen shows the address to type "
         "here.")
@@ -230,17 +187,8 @@ def _load(path, say):
     return d
 
 
-def _save(dd, answers):
-    os.makedirs(dd, exist_ok=True)
-    path = os.path.join(dd, LAST)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(answers, f, indent=1)
-    os.replace(tmp, path)
-
-
 def _argv(answers, dd, pm):
-    out, work = _folders(dd, pm, answers["console"])
+    out, work = folders(dd, answers["console"], pm.join)
     argv = ["--console", answers["console"], "--ff7", answers["ff7"], "--out", out, "--work", work,
             "--languages", answers["languages"]]
     return argv + (["--sd", answers["sd"]] if answers["target"] == "sd" else ["--ftp", answers["ftp"]])
@@ -279,10 +227,10 @@ def run_guided(ask, say, platform, env, home) -> list:
                 changed = True
             if last["target"] == "sd" and not os.path.isdir(last["sd"]):
                 say(f"{last['sd']} is not there now (is the SD card in?). Put the card in, or choose another folder.")
-                last["sd"] = _ask_folder(ask, say, platform, home, _folders(dd, pm, last["console"])[0])
+                last["sd"] = _ask_folder(ask, say, platform, home, folders(dd, last["console"], pm.join)[0])
                 changed = True
             if changed:
-                _save(dd, last)
+                save(dd, last)
             return _argv(last, dd, pm)
         say("")
     console = _ask_console(ask, say, last["console"] if last else None)
@@ -291,13 +239,13 @@ def run_guided(ask, say, platform, env, home) -> list:
     say("")
     answers = {"console": console, "ff7": _ask_ff7(ask, say, platform, env, home)}
     say("")
-    target, where = _ask_target(ask, say, platform, home, _folders(dd, pm, console)[0], console)
+    target, where = _ask_target(ask, say, platform, home, folders(dd, console, pm.join)[0], console)
     answers.update(target=target, **{target: where})
     say("")
     answers["languages"] = _ask_languages(ask, say)
     say("")
     _first_build_note(say, dd)
-    _save(dd, answers)
+    save(dd, answers)
     return _argv(answers, dd, pm)
 
 
