@@ -56,13 +56,24 @@ START_ENVIRONMENT = "/proc/self/environ"   # Linux: this process's environment a
 QT_PATHS = ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH")   # what PyInstaller's pyi_rth_pyside6.py sets
 
 
+def forget_qt_paths() -> None:
+    """Takes QT_PATHS, which PyInstaller set for the package's Qt, out of this process's environment: a Qt program that
+    the window opens would get them and load the package's plugins. Only once the QApplication stands: it has read them
+    by then, and Qt loads what it needs later from the folders it has noted (QCoreApplication.libraryPaths)."""
+    if is_frozen():
+        for name in QT_PATHS:
+            os.environ.pop(name, None)
+
+
 def system_env(env) -> dict:
     """env, this process's environment, for a program that is not this app. Frozen on Linux, PyInstaller changes it:
     - LD_LIBRARY_PATH has the app's libraries first, and what was there is in LD_LIBRARY_PATH_ORIG (unset when nothing
       was): a system program that loads the app's libraries may not start;
-    - QT_PATHS name the app's folders alone: the desktop's Qt programs, a file manager or a browser's helper, would load
-      the app's older plugins. What the player had set (some systems need it) is kept nowhere but by the system.
-    Elsewhere env comes back as it is: the window starts no other program there itself, it asks Qt to open things."""
+    - QT_PATHS name the app's folders alone, until forget_qt_paths: the desktop's Qt programs, a file manager or a
+      browser's helper, would load the app's older plugins. What the player had set (some systems need it) is kept
+      nowhere but by the system.
+    Elsewhere env comes back as it is. The only other program that the window starts there itself is macOS's caffeinate,
+    which none of this concerns; to open things it asks Qt."""
     env = dict(env)
     if is_frozen() and sys.platform.startswith("linux"):
         env.pop("LD_LIBRARY_PATH", None)

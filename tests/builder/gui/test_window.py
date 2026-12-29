@@ -1446,6 +1446,31 @@ def test_the_program_without_any_stream(tmp_path):
     assert file.read_text(encoding="utf-8") == "PASS the window opens (offscreen)\n"
 
 
+@pytest.mark.parametrize("packaged", [True, False])
+def test_opened_programs_dont_get_the_packages_qt(packaged, tmp_path):
+    """The package's start puts its Qt's folders into the environment, and a browser or a file window that is opened
+    gets it. They go once Qt has read them; Qt still finds there what it loads later (here a kind of picture). From
+    source they are the player's own, and stay."""
+    from PySide6.QtCore import QLibraryInfo
+    real, plugins = QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath), tmp_path / "plugins"
+    shutil.copytree(os.path.join(real, "imageformats"), plugins / "imageformats")
+    code = """if True:
+        import os, sys
+        os.environ["QT_PLUGIN_PATH"], os.environ["QML2_IMPORT_PATH"] = sys.argv[1:]
+        import ff7nx_window
+        sys.frozen = %r
+        app = ff7nx_window._application()
+        left = [n for n in ("QT_PLUGIN_PATH", "QML2_IMPORT_PATH") if n in os.environ]
+        for path in app.libraryPaths()[1:]:
+            app.removeLibraryPath(path)   # so that the picture's reader can only come from the variable's folder
+        from PySide6.QtGui import QImageReader
+        print(left, b"jpeg" in [bytes(f.data()) for f in QImageReader.supportedImageFormats()], len(app.libraryPaths()))
+    """
+    r = child(code % packaged, tmp_path, str(plugins), str(tmp_path / "qml"))
+    left = [] if packaged else ["QT_PLUGIN_PATH", "QML2_IMPORT_PATH"]
+    assert (r.returncode, r.stdout, r.stderr) == (0, f"{left} True 1\n", "")
+
+
 def test_without_qt(tmp_path):
     code = ("import sys; sys.modules['PySide6'] = None; import ff7nx_window; sys.exit(ff7nx_window.main([]))")
     r = child(code, tmp_path)

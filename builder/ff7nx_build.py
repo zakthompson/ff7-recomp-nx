@@ -79,7 +79,7 @@ BUILD_ERRORS = (lift.LiftError, guest.CompileError, link.LinkError, stage.StageE
 # MB), so a disk that was full a moment ago has that much free again
 DISK_FULL_BELOW = 200 << 20
 # a copy to the card that found no room lacked it on this computer when less than this is free here: only the copy's
-# record and the log grow here (.pushed.json, builder.log: at most a few MB). With more, a big file didn't fit on the card
+# record and the log grow here (.pushed.json, builder.log: a few MB at most). With more, a big file didn't fit the card
 OWN_FULL_BELOW = 16 << 20
 PLATFORM = sys.platform   # where --sd's bare drive is its root (tests set it)
 NO_OPTIONS = "To build with a window, open ff7-recomp-nx (the app this program came with)."
@@ -345,9 +345,9 @@ def _device(folder):
 def _why(a, step, e):
     """events.kind(step, e), but what the error may not say is looked for: a card that went during the copy (macOS: no
     permission to make the card's folder again; Windows: not ready, which is no permission too), and a disk that is full
-    for the programs that a step runs (DISK_FULL_BELOW), or on this computer and not on the card (OWN_FULL_BELOW). A card
-    that went may leave its empty folder for a moment, on the computer's own disk: another device than at the copy's start
-    (_copy_sd)."""
+    for the programs that a step runs (DISK_FULL_BELOW), or on this computer and not on the card (OWN_FULL_BELOW). A
+    card that went may leave its empty folder for a moment, on the computer's own disk: another device than at the
+    copy's start (_copy_sd)."""
     if step == "sd" and isinstance(e, OSError):
         there = _device(a.sd)
         if there is None or there != a.sd_device:

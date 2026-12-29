@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 from . import consoles, frozen
 from .check import Install
+from .util import Progress
 
 NRO_NAME = "ff7-recomp-nx.nro"
 NRO_DIR = "switch/ff7-recomp-nx"          # sdmc:/switch/ff7-recomp-nx/ff7-recomp-nx.nro
@@ -206,20 +207,6 @@ def tree_files(src, skip_top=()):
             yield os.path.join(dirpath, n), os.path.join(rel, n) if rel != "." else n
 
 
-class _Progress:
-    """Calls on_progress(done, total) in bytes for the files given: (0, total) at once, then after each. The few small
-    files that the builder writes itself are not counted."""
-
-    def __init__(self, files, on_progress):
-        self.on_progress, self.done = on_progress, 0
-        self.total = sum(os.stat(f).st_size for f in files)
-        self.add(0)
-
-    def add(self, n):
-        self.done = min(self.done + n, self.total)   # --test-mods' files come on top
-        self.on_progress(self.done, self.total)
-
-
 @dataclass
 class StageSources:
     install: Install
@@ -312,10 +299,10 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
     tables = [os.path.join(misc, n) for n in sorted(os.listdir(misc))
               if n.startswith("FFNx.") and n.endswith(".toml") and n != "FFNx.toml"]
     var7h = src.var7h if src.var7h and os.path.isfile(src.var7h) else None
-    if on_progress:
-        c.on_file = _Progress([src.nro, exe, cfg, *(path for path, _ in tree_files(data, skip_langs)),
-                               *(os.path.join(shaders, n) for n in shader_files), *tables, template,
-                               *([var7h] if var7h else [])], on_progress).add
+    if on_progress:   # without the few small files that are written here, and --test-mods', which come on top
+        files = [src.nro, exe, cfg, *(path for path, _ in tree_files(data, skip_langs)),
+                 *(os.path.join(shaders, n) for n in shader_files), *tables, template, *([var7h] if var7h else [])]
+        c.on_file = Progress((os.stat(f).st_size for f in files), on_progress).add
     c.file(src.nro, os.path.join(sd, *NRO_DIR.split("/"), NRO_NAME))
     c.file(exe, os.path.join(game, "ff7_en.exe"))
     c.file(cfg, os.path.join(game, "ff7input.cfg"))

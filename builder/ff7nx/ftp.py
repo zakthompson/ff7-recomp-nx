@@ -22,6 +22,8 @@ import time
 import uuid
 from dataclasses import dataclass
 
+from .util import Progress
+
 DEFAULT_PORT = 1337
 
 
@@ -286,7 +288,7 @@ def _unchanged(conn, remote, size, mtime):
 FILE_COST = 2 << 20
 
 PUSHED_NAME = ".pushed.json"
-MAX_CARDS = 8   # the cards that .pushed.json remembers. It is written anew after each file, and each card adds some 260 kB
+MAX_CARDS = 8   # that .pushed.json remembers: it is written anew after each file, and each card adds some 260 kB
 CARD_ID = "/ff7-recomp-nx/card-id.txt"   # on the card: which card this is, and that nobody else wrote to it since
 
 
@@ -504,29 +506,16 @@ def mv(conn, src, dst):
     print(f"mv {_abs(src)} -> {_abs(dst)}")
 
 
-class _Progress:
-    """Calls on_progress(done, total) over out/sd/ and out/sd-seed/, in bytes and FILE_COST for each file: (0, total) at
-    once, then per block and file."""
-
-    def __init__(self, out, on_progress):
-        self.on_progress, self.done = on_progress, 0
-        self.total = sum(os.stat(os.path.join(dirpath, name)).st_size + FILE_COST
-                         for folder in ("sd", "sd-seed")
-                         for dirpath, _, filenames in os.walk(os.path.join(out, folder)) for name in filenames)
-        self.add(0)
-
-    def add(self, n):
-        self.done = min(self.done + n, self.total)
-        self.on_progress(self.done, self.total)
-
-
 def push_out(conn, out, pushed, reseed=False, on_progress=None):
     """The push's rules, for any conn (a console's Conn, or sdcopy's folder): out/sd/ to the SD card's root, then
     out/sd-seed/ seed-only (written only where absent on the card; reseed overwrites them); a file is skipped when
     pushed (a Pushed) says the card has it. on_progress(done, total): bytes and FILE_COST for each file, where a
     skipped or kept one counts whole. Returns the two SyncReports summed."""
     sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")
-    on_bytes = _Progress(out, on_progress).add if on_progress else None
+    on_bytes = None
+    if on_progress:
+        on_bytes = Progress((os.stat(os.path.join(dirpath, name)).st_size + FILE_COST for folder in (sd, seed)
+                             for dirpath, _, filenames in os.walk(folder) for name in filenames), on_progress).add
     rep = sync(conn, sd, "/", pushed=pushed, on_bytes=on_bytes)
     if os.path.isdir(seed):
         if reseed:

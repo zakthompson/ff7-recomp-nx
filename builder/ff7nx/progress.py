@@ -115,7 +115,8 @@ class Bar:
     @property
     def time_text(self) -> str:
         """What the window says where the time left stands: time_left, or FIRST_BUILD while a build that is translating
-        or compiling has not had one to show."""
+        or compiling has not had one to show. Reading it changes it: once it has said a time, FIRST_BUILD doesn't come
+        back."""
         left = self.time_left
         self._estimated = self._estimated or bool(left)
         if self._estimated or self.send_only or (self.step or STEPS[0]) not in ("translate", "build"):

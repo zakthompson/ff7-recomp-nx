@@ -108,14 +108,23 @@ def _lock(path):
     return None
 
 
+def _application():
+    """The QApplication. Once it stands, Qt has read the environment."""
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication(["ff7-recomp-nx"])
+    frozen.forget_qt_paths()
+    return app
+
+
 def _open():
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QMessageBox
 
     from ff7nx import window
 
-    app = QApplication.instance() or QApplication(["ff7-recomp-nx"])
+    app = _application()
     if sys.platform != "darwin":   # there the app's own is shown
         app.setWindowIcon(QIcon(frozen.icon()))
     dd = settings.data_dir(sys.platform, os.environ, os.path.expanduser("~"))
@@ -167,11 +176,10 @@ def _window_opens():
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")   # Qt ends the program when it finds no screen
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QPixmap
-    from PySide6.QtWidgets import QApplication
 
     from ff7nx import window
 
-    app = QApplication.instance() or QApplication(["ff7-recomp-nx"])
+    app = _application()
     _check_look(app.platformName(), app.style().name())
     if QPixmap(frozen.icon()).isNull():
         raise RuntimeError(f"no icon: {frozen.icon()}")

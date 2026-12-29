@@ -1777,8 +1777,8 @@ change must not lose:
   copy in the package would break them. A new Qt version needs the lists made again (`docs/RELEASING.md`).
 - **Other programs get their environment back** (`frozen.system_env`, frozen on Linux): PyInstaller puts the app's
   libraries in `LD_LIBRARY_PATH` and its Qt in `QT_PLUGIN_PATH` and `QML2_IMPORT_PATH`, which would break `xdg-open` and
-  what it starts. The builder is started with `PYINSTALLER_RESET_ENVIRONMENT`: it is a program of its own, not a worker
-  of the window.
+  what it starts. The two for Qt go on every system once the QApplication stands (`frozen.forget_qt_paths`). The
+  builder is started with `PYINSTALLER_RESET_ENVIRONMENT`: it is a program of its own, not a worker of the window.
 - **The window reads only `--progress`'s event lines** (`ff7nx/events.py`, `docs/BUILDER.md`), never the log's wording.
   The end event is always last, whichever way the builder ends.
 - **Stopping** (`ff7nx/runner.py`, `events.py`): the builder's stdin stays open, and its end stops the build, so a window
