@@ -1761,6 +1761,20 @@ still open for the stops themselves:
 - mod texture loads on field entry (about 270-365 ms);
 - battle entry's time that no timer accounts for yet.
 
+## Release 0.2.2 (2026-12-29)
+
+- **Published** 2026-12-29 as `nx-v0.2.2` (annotated, on 9193b07), no candidate: mod files read in place, the player's saves kept apart from the mods', handheld battles on Switch 1 at 1280x720 in RGB10A2.
+  The console tests: `docs/NX_CONSOLE_QUEUE.md`.
+- **What went wrong on the way:**
+  - The last test failed: an `.iro` mod that was on could not be updated, nor removed or trimmed, in any release since 0.1.0. **Horizon neither renames nor deletes a file that is open anywhere in the
+    program** (fs result 0xE02), where a Mac does both without a word. Two places in the launcher (the menu sounds' load and the conflict check) loaded the mod overlay and never unloaded it, so every
+    enabled archive stayed open. Whoever loads the overlay now unloads it before letting go of its mutex (`ModOverlay`, `src/launcher/core/mod_info.hpp`), and an update waits for a reader. The tag was
+    moved to the fix and the draft's files replaced: possible only because nothing was published yet.
+  - Two of the full check's steps failed on a busy Mac and passed when repeated. Both were the checks' own, fixed after the release. `m3_hotkeys`: the Mac stopped the program for 77 ms while the test
+    imitated a worn stick's bounce, so the bounce came late enough to be a click of its own. `movie_files`: quickboot said "in the field" 6 s into it, with the opening open but not yet started; it now
+    waits for the opening and skips it.
+  - GitHub had no free Mac again: the package job started on the second run, the signing job on the fifth.
+
 ## Release 0.2.1 (2026-12-26)
 
 - **Published** 2026-12-26 as `nx-v0.2.1` (annotated, on 9d54698), no candidate: upstream's changes 2.0.40 to 2.0.74 (`docs/UPSTREAM_SYNC.md`). The console test: `docs/NX_CONSOLE_QUEUE.md`.

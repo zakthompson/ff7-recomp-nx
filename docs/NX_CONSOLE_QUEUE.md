@@ -60,6 +60,15 @@ package was run through the guided start for Switch 1, pushing to an FTP server 
 Play, a state saved and loaded with the stick hotkeys, auto battle on and off, Neo Bahamut's ground, clean exits. The maintainer waived the Switch 2 session, so **Neo Bahamut's ground has not been seen on
 Switch 2 (Vulkan)**. The Windows package was not run by hand.
 
+**Release 0.2.2 was published on 2026-12-29** (`nx-v0.2.2` on 9193b07), with no candidate. Tested with the tester's own mods:
+- Switch 1, test builds before the release: faster loads and the one-time clean-up (2026-12-27), the player's saves (2026-12-27, 0.2.1-34-gb09fee8), handheld battles at
+  1280x720 (2026-12-28, 0.2.1-39-ge725747; no difference seen).
+- Switch 2: the first draft (416ade1) failed the last test: `.iro` mods that were on could not be updated. The fixed build (9193b07) passed on 2026-12-28: both updates, the clean-up, field and battle,
+  clean exits.
+
+**Not seen on a console:** the `.iro` fix on Switch 1 (the same launcher code), 1280x720 battles with the picture stretched, and that size with `FF7_BATTLE_RES` unset (the test had it set to `alt`).
+The PC packages were not run by hand.
+
 ### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
 
 Status: **done** (run 2026-12-19; result: the working note `analysis-q-s1c-1`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes
