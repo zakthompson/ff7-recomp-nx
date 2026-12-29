@@ -44,7 +44,7 @@ There's nothing else to install.
 2. Open `ff7-recomp-nx`:
    - **Windows:** double-click `ff7-recomp-nx.exe`. If you see "Windows protected your PC", choose More info, then Run
      anyway.
-   - **macOS:** double-click the app.
+   - **macOS:** double-click the app. If macOS asks to let it use your local network or a removable drive, choose Allow.
    - **Linux:** double-click `ff7-recomp-nx`, or run `./ff7-recomp-nx` in a terminal from the unzipped folder.
 3. Fill in the window:
    - **Your game:** it is usually found in Steam. If not, press **Browse…**.
@@ -127,8 +127,8 @@ The quick menu's Speed line and the Speed hotkey can also switch 3x on and off (
 
 Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues/new?template=bug_report.yml). Say which
 console you have, what happened and which mods you use, and attach the `/ff7-recomp-nx/logs` folder from your SD card. If
-the build failed, attach `builder.log` instead: press **Open the log's folder** in the builder
-([where the builder keeps its files](docs/BUILDER.md#where-the-builder-keeps-its-files)).
+the build failed, attach `builder.log` instead: if the builder shows **Open the log's folder**, press it; else see
+[where the builder keeps its files](docs/BUILDER.md#where-the-builder-keeps-its-files).
 
 If the game crashes, turn on Debug mode first (Settings > Troubleshooting), and play until it happens again.
 
