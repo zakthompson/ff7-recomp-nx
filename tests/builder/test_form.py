@@ -194,6 +194,18 @@ def test_game_on_another_drive(space, monkeypatch):
     assert space.check(Answers(console="switch2", target="ftp", languages=("en", "fr"))) == pc(6, "4.0")
 
 
+def test_a_rebuild_on_another_drive_has_its_copy_already(space, monkeypatch):
+    monkeypatch.setattr(form, "_device", lambda p: 1 if p == space.install.data else 2)
+    space.free["pc"] = 4 * GB
+    staged = space.dd / "out" / "sd" / "ff7-recomp-nx" / "game"
+    staged.mkdir(parents=True)
+    assert space.check() == pc(5, "4.0")   # a game folder without its data is no copy
+    (staged / "data").mkdir()
+    assert space.check() == ""
+    space.free["pc"] = GB
+    assert space.check() == pc(2, "1.0")
+
+
 def test_device_of_a_folder_not_yet_made(tmp_path):
     assert form._device(str(tmp_path / "a" / "b")) == os.stat(tmp_path).st_dev
 

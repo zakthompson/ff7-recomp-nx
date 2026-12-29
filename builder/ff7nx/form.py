@@ -136,7 +136,9 @@ def check_space(a: Answers, install, out: str, usage=shutil.disk_usage) -> str:
     try:
         game = _data_size(install.data, a.languages)
         need = GB if os.path.isdir(os.path.join(work, "lift")) else 2 * GB
-        if _device(install.data) != _device(out):   # another drive: copied into out, not linked
+        # on another drive the data is copied into out, not linked; once it is there, a rebuild copies no second one
+        staged = check._path(os.path.join(out, "sd"), [*stage.GAME_DIR.split("/"), "data"], True)
+        if not staged and _device(install.data) != _device(out):
             need += game
         parent = out
         while not os.path.isdir(parent) and os.path.dirname(parent) != parent:
