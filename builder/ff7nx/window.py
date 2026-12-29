@@ -136,6 +136,7 @@ class MainWindow(QWidget):
         f.licences.clicked.connect(lambda: open_url(QUrl.fromLocalFile(frozen.app_dir())))
         self.building.cancel.clicked.connect(self._cancel)
         self.end.retry.clicked.connect(self._retry)
+        self.end.build_again.clicked.connect(self._build_again)
         self.end.back.clicked.connect(self._back)
         self.end.open_log.clicked.connect(self._open_log)
 
@@ -250,6 +251,7 @@ class MainWindow(QWidget):
         self.target.setEnabled(idle)
         self.form.build.setEnabled(idle and form.ready(self.answers(), self._game or no, self._target or no))
         self.end.retry.setEnabled(idle and (self._target or no).ok)
+        self.end.build_again.setEnabled(idle)
         self.end.back.setEnabled(idle)
         self._post.later(0, self._fit)   # the notes may have grown
 
@@ -303,6 +305,9 @@ class MainWindow(QWidget):
     # ---- before a run ----
     def _build(self):
         self._prepare(self.answers(), False)
+
+    def _build_again(self):
+        self._prepare(self._run.answers, False)
 
     def _retry(self):
         """Only the send again, of what the last run built, to where the fields say now."""
@@ -363,13 +368,14 @@ class MainWindow(QWidget):
 
     def _say_busy(self, text):
         self.form.busy.say(text)
+        self.end.busy.say(text)
         self._refresh()
 
     def _idle(self):
         """Nothing runs and nothing gets ready: the page is the player's again."""
         self._prep = None
         self._say_busy("")
-        (self.form.build if self.stack.currentWidget() is self.form else self.end.retry).setFocus()
+        self.stack.currentWidget().default.setFocus()
 
     # ---- the run ----
     def _start(self, a, send_only, argv):
@@ -385,6 +391,7 @@ class MainWindow(QWidget):
         self._show(page)
         page.setFocus()   # no button has it: not Cancel, which a second Return would press, and no ring on another
         self.form.busy.say("")
+        self.end.busy.say("")
         self._runner = self._make_runner(argv, lambda event: self._post(self._event, run, event), run.lines.append,
                                          lambda end: self._post(self._ended, run, end))
         self._runner.start()
@@ -426,11 +433,13 @@ class MainWindow(QWidget):
         self.end.title.say(said.title)
         self.end.text.say(said.text)
         self.end.retry.setVisible(said.retry)
+        self.end.build_again.setVisible(said.again)
         self.end.open_log.setVisible(said.log)
         self._move_target(self.end if said.retry else self.form)
-        self.end.set_default(self.end.retry if said.retry else self.end.back)
+        default = self.end.retry if said.retry else self.end.build_again if said.again else self.end.back
+        self.end.set_default(default)
         self._show(self.end)
-        (self.end.retry if said.retry and self.end.retry.isEnabled() else self.end.back).setFocus()
+        (default if default.isEnabled() else self.end.back).setFocus()
 
     def _back(self):
         self._move_target(self.form)

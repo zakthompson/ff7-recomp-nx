@@ -2,7 +2,8 @@
 
 The child's stdout and stderr are one stream: its event lines (events.py) go to on_event, all others, without the
 newline, to on_line. on_end gets the end event, exactly once, after the process has ended and the last line is read: the
-builder's own, or one made here when it ended without one. All three are called from one thread, the reader's (but see start()).
+builder's own, or one made here when it ended without one. All three are called from one thread, the reader's
+(but see start()).
 
 No part of a build may stay behind, whichever way it ends:
 - stop() asks as Ctrl-C does (POSIX: SIGINT to the build's process group; Windows, where there is no such signal without

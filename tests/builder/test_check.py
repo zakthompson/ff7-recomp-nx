@@ -117,6 +117,48 @@ def test_check_spaces_and_unicode(tmp_path):
     assert check_install(str(root)).layout == "steam"
 
 
+def test_the_short_text_is_beside_the_full_one():
+    e = InputError("the full text", "the short one")
+    assert (str(e), e.short) == ("the full text", "the short one")
+    assert InputError("the full text").short == ""
+
+
+NOT_HERE = ("The game isn't in this folder. In Steam, right-click FINAL FANTASY VII, choose Manage > Browse local "
+            "files, then choose that folder here.")
+MISSING = ("Some of the game's files are missing. In Steam, open the game's Properties > Installed Files, choose "
+           "\"Verify integrity of game files\", then come back here.")
+SHORT = {
+    "empty": NOT_HERE,
+    "damaged": "The game's file ff7_en was damaged while it was copied. Copy the game again.",
+    "2013": "This is the 2013 edition, the older Steam version. The builder needs the current Steam release.",
+    "other": ("This isn't the current Steam release of the game. Other releases, such as GOG's, don't work yet."),
+    "no data": MISSING,
+    "incomplete": MISSING,
+    "no pad": "The game's file ff7input.cfg is missing. Is this the folder that Steam has the game in?",
+}
+
+
+@pytest.mark.parametrize("what", SHORT)
+def test_the_windows_short_texts(steam_install, what):
+    """Said beside the field that shows the path, so none repeats it."""
+    exe = steam_install / "ff7" / "resources" / "ff7_1.02" / "ff7_en"
+    data = steam_install / "ff7" / "workingdir" / "data"
+    if what == "empty":
+        exe.unlink()
+    elif what in ("damaged", "2013", "other"):
+        exe.write_bytes({"damaged": b"text mode copy", "2013": b"2013 edition exe", "other": b"another"}[what])
+    elif what == "no data":
+        shutil.rmtree(data)
+    elif what == "incomplete":
+        os.remove(data / "field" / "char.lgp")
+    else:
+        os.remove(data.parent / "ff7input.cfg")
+    with pytest.raises(InputError) as e:
+        check_install(str(steam_install))
+    assert e.value.short == SHORT[what]
+    assert str(steam_install) in str(e.value) and str(steam_install) not in e.value.short
+
+
 @pytest.mark.skipif(not os.environ.get("FF7_INSTALL"), reason="FF7_INSTALL is not set (the real install)")
 def test_check_real_install(monkeypatch):
     # the real hash is under test here, not the fake exe's
@@ -139,3 +181,5 @@ def test_check_unreadable_exe_refused(steam_install):
     finally:
         exe.chmod(0o644)
     assert f"{exe} could not be read" in str(e.value) and "\n" not in str(e.value)
+    assert e.value.short == ("The game's file ff7_en can't be read (Permission denied). Check its permissions, and "
+                             "that its drive is connected.")

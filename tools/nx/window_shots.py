@@ -33,19 +33,15 @@ LONG = "/Games/" + "a folder with a long name/" * 6 + "FINAL FANTASY VII"
 ADDRESS = "192.0.2.20:5000"
 FILLED = form.Answers(ff7=GAME, console="switch1", sd=CARD, ftp=ADDRESS, languages=("en", "fr"))
 WIFI = dataclasses.replace(FILLED, target="ftp")
-OLD = (f"{GAME} is FINAL FANTASY VII - 2013 Edition, the older Steam version. The builder needs the current Steam "
-       "release.")
 HALF = f"The game's data folder {LONG}/ff7/workingdir/data is incomplete. Missing: {', '.join(check.REQUIRED)}."
-OTHER = (f"{LONG}/ff7/resources/ff7_1.02/ff7_en (SHA-1 {'0123456789' * 4}) is not the Steam 1.02 release this builder "
-         "is made for. Other releases, such as GOG's, are not supported yet: no hash for them is known. If this is a "
-         "GOG copy, please report its SHA-1.")
 LOG = """[builder] translate: 97 scripts
 [builder] compile: recomp_0100.c
 [builder] compile: recomp_0101.c
 [builder] compile: 412 of 806 files, 0 reused""".splitlines() * 6
 HINT = ("macOS stopped the compiler. Open System Settings > Privacy & Security, allow it there, then press Build "
         "again.")
-SPACE = "There isn't enough space on this computer: about 5 GB is needed, 3.9 GB is free."
+SPACE = form._short("this computer", 5 * form.GB, 3.9 * form.GB)
+BOTH = f"{SPACE} {form._short('the SD card', 4 * form.GB, 1.2 * form.GB)}"
 
 
 class Box(QMessageBox):
@@ -144,18 +140,25 @@ class Studio:
         win._ended(win._run, {"event": "end", "code": 1, "kind": kind, "message": message})
         self.settle(0.1)
         self.shoot(name, win)
+        return win
 
 
 def pictures(s):
     no_card = form.Field(False, form.NO_CARD)
     s.shoot("first-start", s.window(target=no_card))
     s.shoot("game-not-found", s.window(form.Answers(ff7=""), form.Field(False, form.NOT_FOUND), no_card))
-    s.shoot("game-old-edition", s.window(FILLED, form.Field(False, OLD)))
-    s.shoot("game-incomplete", s.window(dataclasses.replace(FILLED, ff7=LONG), form.Field(False, HALF)))
-    s.shoot("game-other-release", s.window(dataclasses.replace(FILLED, ff7=LONG), form.Field(False, OTHER)))
+    for name, why in (("old-edition", check.OLD_EDITION), ("incomplete", check.FILES_MISSING),
+                      ("other-release", check.OTHER_RELEASE), ("not-here", check.NOT_HERE),
+                      ("damaged", check.DAMAGED), ("no-pad-file", check.NO_PAD),
+                      ("unreadable", check.UNREADABLE.replace("{why}", "Permission denied")),
+                      ("silent-drive", jobs.DRIVE_SILENT)):
+        s.shoot(f"game-{name}", s.window(FILLED, form.Field(False, why)))
+    s.shoot("game-steams-is-unusable", s.window(form.Answers(), form.Field(False, form.NOT_USABLE.replace(
+        "{path}", GAME).replace("{why}", check.FILES_MISSING)), no_card))
     s.shoot("game-not-chosen", s.window(form.Answers(), form.Field(False, form.NOT_CHOSEN.replace("{path}", GAME)),
                                         no_card))
     s.shoot("card-gone", s.window(FILLED, target=form.Field(False, form.CARD_GONE)))
+    s.shoot("card-silent", s.window(FILLED, target=form.Field(False, jobs.CARD_SILENT)))
     s.shoot("card-odd", s.window(FILLED, target=form.Field(True, form.ODD_CARD)))
     s.shoot("address-wrong", s.window(dataclasses.replace(WIFI, ftp="192.0.2"),
                                       target=form.Field(False, form.BAD_ADDRESS)))
@@ -168,12 +171,16 @@ def pictures(s):
     s.shoot("checking-space", win)
     s.question("question-space", win,
                lambda: win._ask(window.SHORT_TITLE, SPACE, window.ANYWAY, window.GO_BACK))
+    s.question("question-space-both", win,
+               lambda: win._ask(window.SHORT_TITLE, BOTH, window.ANYWAY, window.GO_BACK))
     win._say_busy(window.CONNECTING)
     s.shoot("trying-the-console", win)
     s.question("question-no-answer", win, lambda: win._connected(win._prep, WIFI, [], False))
     s.question("cannot-make-folder", win, lambda: win._ask(
         window.NO_FOLDER_TITLE, jobs.NO_FOLDER.replace("{path}", LONG).replace("{why}", "Permission denied"), None,
         "OK"))
+    s.question("cannot-start-silent-drive", win, lambda: win._ask(
+        window.NO_FOLDER_TITLE, jobs.DRIVE_SILENT, None, "OK"))
     s.shoot("building-start", s.run(FILLED, "translate", 0))
     win = s.run(dataclasses.replace(FILLED, console="switch2"), "build", 51, "About 10 minutes left in this step")
     s.shoot("building", win)
@@ -195,8 +202,13 @@ def pictures(s):
     s.end("end-stopped", FILLED, "stopped")
     s.end("end-stopped-copying", FILLED, "stopped", step="send")
     s.end("end-game", FILLED, "game", HALF, step="translate")
-    for kind in ("package", "disk_full"):
-        s.end(f"end-{kind.replace('_', '-')}", FILLED, kind)
+    s.end("end-package", FILLED, "package")
+    win = s.end("end-disk-full", FILLED, "disk_full")
+    win._prep = object()
+    win._say_busy(window.SPACE)
+    s.settle(0.1)
+    s.shoot("end-building-again", win)
+    s.end("end-card-gone-early", FILLED, "card_gone", step="translate")
     s.end("end-blocked", FILLED, "blocked", HINT)
     s.end("end-unknown", FILLED, "unknown", f"link: ld.lld failed with exit code 1 on {LONG}/work/obj/recomp_0100.o")
     s.end("end-card-full", FILLED, "card_full", step="send")
@@ -210,7 +222,7 @@ def pictures(s):
     big = s.app.font()
     big.setPointSizeF(font.pointSizeF() * 2)
     s.app.setFont(big)
-    s.shoot("large-text", s.window(FILLED, form.Field(False, OLD)))
+    s.shoot("large-text", s.window(FILLED, form.Field(False, check.OLD_EDITION)))
     s.shoot("large-text-building", s.run(FILLED, "build", 51, "About 10 minutes left in this step"))
     s.app.setFont(font)
 

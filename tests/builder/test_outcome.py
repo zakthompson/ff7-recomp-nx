@@ -45,18 +45,20 @@ def test_package():
 def test_blocked(platform):
     hint = ("macOS stopped the compiler. Open System Settings > Privacy & Security, allow it there, then press Build "
             "again.")
-    assert describe("blocked", hint, platform=platform) == outcome.Outcome(BUILD, hint, retry=False, log=True)
+    assert describe("blocked", hint, platform=platform) == outcome.Outcome(
+        BUILD, hint, retry=False, log=True, again=True)
 
 
 def test_blocked_on_windows():
     assert describe("blocked", "clang was killed", platform="win32") == outcome.Outcome(
         BUILD, "Your antivirus or Windows stopped a part of this program. Allow it there, then press Build again.",
-        retry=False, log=True)
+        retry=False, log=True, again=True)
 
 
 def test_disk_full():
     text = "This computer's disk is full. Make some space and press {} again: the finished work is kept."
-    assert describe("disk_full") == outcome.Outcome(BUILD, text.format("Build"), retry=False, log=True)
+    assert describe("disk_full") == outcome.Outcome(
+        BUILD, text.format("Build"), retry=False, log=True, again=True)
     assert describe("disk_full", step="send") == outcome.Outcome(SD, text.format("Try"), retry=True, log=True)
 
 
@@ -69,7 +71,8 @@ def test_card_gone():
     text = "The SD card can't be reached any more. Put it back in, then press {} again."
     assert describe("card_gone", step="send") == outcome.Outcome(SD, text.format("Try"), retry=True, log=True)
     # the builder's own check of --sd, before any step: there is no Try again then
-    assert describe("card_gone", step="") == outcome.Outcome(BUILD, text.format("Build"), retry=False, log=True)
+    assert describe("card_gone", step="") == outcome.Outcome(
+        BUILD, text.format("Build"), retry=False, log=True, again=True)
 
 
 UNREACHABLE = ("The console doesn't answer. Check that its FTP app is open, that the address is the one it shows, and "
@@ -112,7 +115,7 @@ WRONG = "Something went wrong. Press {} again; if it happens again, the log has 
 
 def test_unknown():
     assert describe("unknown", "the link failed (exit 1)\nld: more") == outcome.Outcome(
-        BUILD, WRONG.format("Build") + "\n\nthe link failed (exit 1)", retry=False, log=True)
+        BUILD, WRONG.format("Build") + "\n\nthe link failed (exit 1)", retry=False, log=True, again=True)
     assert describe("unknown", "odd {again}", "send", "ftp") == outcome.Outcome(
         FTP, WRONG.format("Try") + "\n\nodd {again}", retry=True, log=True)
     assert describe("unknown", "", "send") == outcome.Outcome(SD, WRONG.format("Try"), retry=True, log=True)
@@ -125,7 +128,7 @@ NOT_ALLOWED = "The system stopped a part of this program. Allow it, then press {
 def test_blocked_without_a_next_step(platform):
     message = "/opt/x/llvm/bin/clang could not be run (Permission denied)"
     assert describe("blocked", message, platform=platform) == outcome.Outcome(
-        BUILD, NOT_ALLOWED.format("Build") + "\n\n" + message, retry=False, log=True)
+        BUILD, NOT_ALLOWED.format("Build") + "\n\n" + message, retry=False, log=True, again=True)
     assert describe("blocked", message, "send", platform=platform).text == NOT_ALLOWED.format("Try") + "\n\n" + message
 
 
@@ -141,7 +144,8 @@ def test_card_refused_elsewhere(platform):
     text = "The SD card can't be written to. Check that it isn't locked or read-only, then press {} again."
     assert describe("card_refused", "E:\\switch: Access is denied\nmore", "send", platform=platform) == outcome.Outcome(
         SD, text.format("Try") + "\n\nE:\\switch: Access is denied", retry=True, log=True)
-    assert describe("card_refused", "", "build", platform=platform).text == text.format("Build")
+    refused = describe("card_refused", "", "build", platform=platform)
+    assert refused.text == text.format("Build") and refused.again
 
 
 HINT = "The system stopped the compiler: it may have run short of memory. Close other programs and press Build again."
@@ -155,7 +159,7 @@ def test_the_words_match_the_buttons(kind, step, platform):
         o = describe(kind, HINT if kind == "blocked" else "why", step, target, platform)
         assert o.title and o.text
         assert o.retry or "Try again" not in o.text
-        assert not o.retry or "Build again" not in o.text
+        assert o.again == ("Build again" in o.text) and not (o.again and o.retry)
 
 
 @pytest.mark.parametrize("end", [
@@ -163,8 +167,8 @@ def test_the_words_match_the_buttons(kind, step, platform):
     {"kind": ["game"], "message": ["x"], "code": "1"}, {"kind": "unknown", "message": " \n "}, {"kind": "game"},
 ])
 def test_an_odd_end(end):
-    assert outcome.describe(end, "", "sd", "linux") == outcome.Outcome(BUILD, WRONG.format("Build"), retry=False,
-                                                                       log=True)
+    assert outcome.describe(end, "", "sd", "linux") == outcome.Outcome(
+        BUILD, WRONG.format("Build"), retry=False, log=True, again=True)
 
 
 def test_an_odd_kind_keeps_its_message():

@@ -23,8 +23,25 @@ SKIP = frozenset(("data", "movies", "music", "music_ogg", "shaders", "mods", "di
 MAX_DEPTH = 5
 
 
+# short texts, for the window: said beside the field that shows the folder
+NOT_HERE = ("The game isn't in this folder. In Steam, right-click FINAL FANTASY VII, choose Manage > Browse local "
+            "files, then choose that folder here.")
+UNREADABLE = "The game's file ff7_en can't be read ({why}). Check its permissions, and that its drive is connected."
+DAMAGED = "The game's file ff7_en was damaged while it was copied. Copy the game again."
+OLD_EDITION = "This is the 2013 edition, the older Steam version. The builder needs the current Steam release."
+OTHER_RELEASE = "This isn't the current Steam release of the game. Other releases, such as GOG's, don't work yet."
+FILES_MISSING = ("Some of the game's files are missing. In Steam, open the game's Properties > Installed Files, choose "
+                 "\"Verify integrity of game files\", then come back here.")
+NO_PAD = "The game's file ff7input.cfg is missing. Is this the folder that Steam has the game in?"
+
+
 class InputError(Exception):
-    """The player's FF7 folder cannot be used; the message says why and what to do."""
+    """The player's FF7 folder cannot be used; the message says why and what to do, with the paths. short: the same for
+    a player who sees the folder beside it, or ""."""
+
+    def __init__(self, message, short=""):
+        super().__init__(message)
+        self.short = short
 
 
 @dataclass
@@ -120,14 +137,15 @@ def check_install(root: str) -> Install:
             uniq.append(p)
     if not uniq:
         raise InputError(f"No ff7_en game file was found under {root}. The builder needs FINAL FANTASY VII as sold "
-                         "on Steam today (ff7/resources/ff7_1.02/ff7_en).")
+                         "on Steam today (ff7/resources/ff7_1.02/ff7_en).", NOT_HERE)
     found, text_mode, is_2013, other = None, None, bool(launchers) or bool(_child(root, LAUNCHER)), None
     for p in uniq:
         try:
             sha = _sha1(p)
         except OSError as e:
             raise InputError(f"{p} could not be read ({e.strerror}). Make it readable (check its permissions, and "
-                             "that its drive is connected), then run the builder again.") from None
+                             "that its drive is connected), then run the builder again.",
+                             UNREADABLE.replace("{why}", e.strerror or str(e))) from None
         if sha == STEAM_102_SHA1:
             found = (p, sha)
             break
@@ -140,22 +158,24 @@ def check_install(root: str) -> Install:
     if found is None:
         if text_mode:
             raise InputError(f"{text_mode} is the right file, but it was damaged while being copied (sent as text). "
-                             "Copy it again.")
+                             "Copy it again.", DAMAGED)
         if is_2013:
             raise InputError(f"{root} is FINAL FANTASY VII - 2013 Edition, the older Steam version. The builder "
-                             "needs the current Steam release.")
+                             "needs the current Steam release.", OLD_EDITION)
         raise InputError(f"{other[0]} (SHA-1 {other[1]}) is not the Steam 1.02 release this builder is made for. "
                          "Other releases, such as GOG's, are not supported yet: no hash for them is known. If this "
-                         "is a GOG copy, please report its SHA-1.")
+                         "is a GOG copy, please report its SHA-1.", OTHER_RELEASE)
     if not datas:
-        raise InputError(f"The game's data folder (with field/ and menu/) was not found under {root}.")
+        raise InputError(f"The game's data folder (with field/ and menu/) was not found under {root}.",
+                         FILES_MISSING)
     data = datas[0]
     missing = _missing(data)
     if missing:
-        raise InputError(f"The game's data folder {data} is incomplete. Missing: {', '.join(missing)}.")
+        raise InputError(f"The game's data folder {data} is incomplete. Missing: {', '.join(missing)}.",
+                         FILES_MISSING)
     layout = "steam" if found[0] in steam_exes and data in steam_datas else "search"
     install = Install(root=root, exe=found[0], data=data, sha1=found[1], layout=layout)
     if not os.path.isfile(install.cfg):
         raise InputError(f"The pad configuration {install.cfg} was not found beside the game's data folder. "
-                         "Is this the FINAL FANTASY VII (Steam) folder?")
+                         "Is this the FINAL FANTASY VII (Steam) folder?", NO_PAD)
     return install

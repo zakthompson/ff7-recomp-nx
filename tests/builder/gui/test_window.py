@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QEvent, QLockFile, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QShortcut  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton  # noqa: E402
 
@@ -124,7 +125,7 @@ def test_build_turns_on_when_all_is_valid(opened, place):
 def test_a_game_that_is_none(win, place):
     win.game.setText(place.card)
     assert not win.build.isEnabled() and win.says("gameNote") == "Checking…"
-    win.until(lambda: win.says("gameNote").startswith("No ff7_en game file was found"))
+    win.until(lambda: win.says("gameNote").startswith("The game isn't in this folder."))
     assert not win.build.isEnabled()
 
 
@@ -592,7 +593,8 @@ def test_each_ending(win, kind, step):
     win.finish(kind, "the builder's words")
     said = outcome.describe(end, step, "sd", "linux")
     assert (win.says("endTitle"), win.says("endText")) == (said.title, said.text)
-    assert (win.retry.isVisible(), win.openLog.isVisible()) == (said.retry, said.log)
+    assert (win.retry.isVisible(), win.buildAgain.isVisible(), win.openLog.isVisible()) == (
+        said.retry, said.again, said.log)
     assert win.sd.isVisible() == said.retry   # the target can be changed before the next try
 
 
@@ -638,6 +640,34 @@ def test_try_again_when_the_card_is_back(win, place, monkeypatch):
     os.rename(place.card + "-out", place.card)
     win.activate()
     win.until(win.retry.isEnabled)
+
+
+@pytest.mark.parametrize("kind", ["disk_full", "blocked", "unknown", "card_gone"])
+def test_build_again(win, place, kind, monkeypatch):
+    """The ending says "press Build again": the button is there, and it is the default."""
+    first = win.begin()
+    win.finish(kind)
+    assert "Build again" in win.says("endText")
+    assert win.buildAgain.isVisible() and win.back.isVisible() and not win.retry.isVisible()
+    assert win.buildAgain.isDefault() and not win.back.isDefault()
+    assert QApplication.focusWidget() is win.buildAgain or not win.win.isActiveWindow()
+    monkeypatch.setattr(form, "check_space", lambda *a: "too little")   # the same preparations as Build's
+    win.buildAgain.click()
+    assert not win.buildAgain.isEnabled() and not win.back.isEnabled()
+    assert win.endBusy.isVisible() and win.says("endBusy") == "Checking the free space…"
+    win.until(lambda: win.question)
+    win.answer("Go back")
+    assert win.page == "end" and win.buildAgain.isEnabled() and not win.endBusy.isVisible()
+    win.buildAgain.click()
+    win.until(lambda: win.question)
+    win.answer("Build anyway")
+    assert win.page == "building" and len(win.runners) == 2 and win.runner.argv == first.argv
+    win.finish("ok", code=0)
+    assert not win.buildAgain.isVisible() and win.back.isDefault()
+
+
+def test_a_held_return_does_not_build_again_and_again(win):
+    assert not [k for k in win.win.findChildren(QShortcut) if k.autoRepeat()]
 
 
 def test_a_runner_that_ends_as_it_starts(win):
@@ -1089,9 +1119,9 @@ def test_long_paths_do_not_widen_the_window(win, place):
     path = "/" + "x" * 900 + "/" + "a folder/" * 50
     win.game.setText(path)
     win.sd.setText(path)
-    win.until(lambda: win.says("gameNote").startswith("No ff7_en") and win.says("targetNote") == GONE)
+    win.until(lambda: win.says("gameNote").startswith("The game isn't") and win.says("targetNote") == GONE)
+    win.gameNote.say(f"{path} could not be read.")
     assert page.minimumSizeHint().width() == before
-    assert path[:900] in win.says("gameNote")
 
 
 def test_very_large_text(opened, place, app):

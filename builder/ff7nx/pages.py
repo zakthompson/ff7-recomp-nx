@@ -96,7 +96,8 @@ class Page(QScrollArea):
         self.box = QVBoxLayout(self.body)
         self.setWidget(self.body)
         for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            QShortcut(QKeySequence(key), self, self._return, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            QShortcut(QKeySequence(key), self, self._return, context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+                      autoRepeat=False)   # held down, it would start a build that fails at once again and again
 
     def _return(self):
         focus = QApplication.focusWidget()
@@ -270,9 +271,13 @@ class EndPage(Page):
         self.target_place = QVBoxLayout()   # the TargetBox, when the run can be tried again
         self.open_log = button("Open the &log's folder", "openLog")
         self.back = button("B&ack", "back")
+        self.build_again = button("&Build again", "buildAgain")
         self.retry = button("&Try again", "retry")
+        self.retry.hide()   # one of the two at most: the window's least width counts what is not hidden
+        self.busy = Note("endBusy")   # under the buttons, so that they stay where they are
         self.box.addWidget(self.title)
         self.box.addWidget(self.text)
         self.box.addLayout(self.target_place)
-        self.box.addLayout(_row(self.open_log, None, self.back, self.retry))
+        self.box.addLayout(_row(self.open_log, None, self.back, self.build_again, self.retry))
+        self.box.addWidget(self.busy)
         self.box.addStretch()

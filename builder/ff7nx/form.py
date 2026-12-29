@@ -4,6 +4,8 @@ answers make. Plain Python with no Qt, so that it is tested without one.
 A folder may come from a file dialog or be typed into its field: every rule here reads it through typed_path(), so what
 is checked is what is built. The answers are kept by settings.py.
 """
+import contextlib
+import logging
 import math
 import os
 import shutil
@@ -17,6 +19,7 @@ USABLE = "✓ This is the right version"
 NOT_FOUND = ("The game wasn't found. In Steam, right-click FINAL FANTASY VII, choose Manage > Browse local files, "
              "then choose that folder here.")
 NOT_CHOSEN = "Choose the folder of the game. Steam has it in {path}."
+NOT_USABLE = "Steam has the game in {path}, but it can't be used. {why}"
 NO_CARD = "Choose the SD card."
 CARD_GONE = "The SD card isn't in this computer, or it has another name now."
 OWN_FOLDER = "Choose the SD card, not the builder's own folder."
@@ -24,6 +27,7 @@ ODD_CARD = "This doesn't look like a Switch's SD card, but you can use it."
 BAD_ADDRESS = "Type the address the FTP app on your console shows, such as 192.0.2.20:5000."
 CARD_FOLDERS = ("switch", "atmosphere")   # a Switch's SD card holds one of them
 GB, MB = 10 ** 9, 10 ** 6   # as the systems and the cards' makers count
+log = logging.getLogger("ff7nx.window")
 
 
 @dataclass
@@ -70,18 +74,22 @@ def _same_folder(a, b):
 
 
 def check_game(path: str, copies: list) -> Field:
-    """The game's field. It reads the whole exe: call it off the window's thread."""
+    """The game's field. It reads the whole exe: call it off the window's thread. What is too long to be said there,
+    with the paths that a bug report needs, goes to the window's log."""
     path = typed_path(path)
     if not path:
         usable = next((c for c in copies if c.install), None)
         if usable:
             return Field(False, NOT_CHOSEN.replace("{path}", usable.path))
         # Steam's copies can't be used (the first one's reason names it), or there is none
+        if copies and copies[0].short:   # an empty field doesn't show which folder it is about
+            return Field(False, NOT_USABLE.replace("{path}", copies[0].path).replace("{why}", copies[0].short))
         return Field(False, copies[0].reason if copies else NOT_FOUND)
     try:
         check.check_install(path)
     except check.InputError as e:
-        return Field(False, str(e))
+        log.info("the game can't be used: %s", e)
+        return Field(False, e.short or str(e))
     except OSError as e:
         return Field(False, f"{path} could not be read ({e.strerror or e}).")
     except ValueError:   # a name that is no text (half a character, which last.json can hold)
@@ -132,17 +140,18 @@ def _data_size(data, languages):
 
 def _short(where, need, free):
     # what is free is cut, not rounded: it never reads as enough
-    return (f"There isn't enough space on {where}: about {math.ceil(need / GB)} GB is needed, "
-            f"{math.floor(free / (GB // 10)) / 10:.1f} GB is free.")
+    return (f"About {math.ceil(need / GB)} GB is needed on {where}, {math.floor(free / (GB // 10)) / 10:.1f} GB is "
+            "free.")
 
 
 def check_space(a: Answers, install, out: str, usage=shutil.disk_usage) -> str:
-    """"" or why there is too little room, on this computer (said first) or on the SD card. install: check.Install of
-    the game. A measurement that fails never stops a build: "". usage: shutil.disk_usage (tests give their own)."""
+    """"" or where there is too little room: on this computer, on the SD card, or both. install: check.Install of the
+    game. A measurement that fails says nothing. usage: shutil.disk_usage (tests give their own)."""
     out = os.path.abspath(out)
     # the console's work folder is beside its out (settings.folders)
     work = settings.folders(os.path.dirname(out), a.console or consoles.DEFAULT)[1]
-    try:
+    said = []
+    with contextlib.suppress(OSError):
         game = _data_size(install.data, a.languages)
         need = GB if os.path.isdir(os.path.join(work, "lift")) else 2 * GB
         # on another drive the data is copied into out, not linked; once it is there, a rebuild copies no second one
@@ -154,17 +163,15 @@ def check_space(a: Answers, install, out: str, usage=shutil.disk_usage) -> str:
             parent = os.path.dirname(parent)
         free = usage(parent).free
         if free < need:
-            return _short("this computer", need, free)
+            said.append(_short("this computer", need, free))
         card = typed_path(a.sd) if a.target == "sd" else ""
         if card and os.path.isdir(card):
             has_game = check._path(card, stage.GAME_DIR.split("/"), True)
             need = 200 * MB + (0 if has_game else game)
             free = usage(card).free
             if free < need:
-                return _short("the SD card", need, free)
-    except OSError:
-        return ""
-    return ""
+                said.append(_short("the SD card", need, free))
+    return " ".join(said)
 
 
 def ready(a: Answers, game: Field, target: Field) -> bool:

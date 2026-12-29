@@ -179,10 +179,12 @@ def _read(path):
 
 @dataclass
 class Copy:
-    """A FF7 folder Steam has: install when it can be used, else None and the reason why not."""
+    """A FF7 folder Steam has: install when it can be used, else None and the reason why not. short: that
+    reason without the path (check.InputError's), or ""."""
     path: str
     install: check.Install | None
     reason: str
+    short: str = ""
 
 
 def find_copies(roots: list) -> list:
@@ -214,7 +216,7 @@ def find_copies(roots: list) -> list:
             try:
                 copies.append(Copy(game, check.check_install(game), ""))
             except check.InputError as e:
-                copies.append(Copy(game, None, str(e)))
+                copies.append(Copy(game, None, str(e), e.short))
             except OSError as e:
                 copies.append(Copy(game, None, f"{game} could not be read ({e.strerror or e})."))
     return sorted(copies, key=lambda c: c.install is None)   # stable: Steam's order within each

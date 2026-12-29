@@ -2,7 +2,7 @@
 that says what to do, and which buttons go with them. Plain Python with no Qt, so that it is tested without one.
 
 The window offers Try again, which only sends what is built, after a failure or a stop in the send step, and Build again
-everywhere else: the sentences name the button that is there.
+where another try before that step may help: the sentences name the button that is there.
 """
 from dataclasses import dataclass
 
@@ -39,6 +39,7 @@ class Outcome:
     text: str
     retry: bool   # Try again: only the send is repeated
     log: bool     # the button that opens the log's folder, for a bug report
+    again: bool = False   # Build again: the text says to press it
 
 
 def describe(end: dict, step: str, target: str, platform: str) -> Outcome:
@@ -67,7 +68,7 @@ def describe(end: dict, step: str, target: str, platform: str) -> Outcome:
     elif kind == "blocked" and platform == "win32":
         text = WINDOWS_BLOCKED
     elif kind == "blocked" and "press Build again" in message:   # the message is a hint that says what to do
-        text = message.replace("press Build again", f"press {again}")
+        text = message.replace("press Build again", "press {again}")
     elif kind == "blocked" and message:
         text, detail = BLOCKED, message
     elif kind == "card_refused" and platform == "darwin":
@@ -80,6 +81,7 @@ def describe(end: dict, step: str, target: str, platform: str) -> Outcome:
         text = TEXTS[kind]
     else:   # unknown, or a kind that came without its words
         text, detail, log = WRONG, first, True
+    build_again = not retry and "{again}" in text
     text = text.replace("{again}", again)   # not format(): a message may hold braces
     title = NOT_SENT[target] if sending else "The build didn't finish"
-    return Outcome(title, f"{text}\n\n{detail}" if detail else text, retry, log)
+    return Outcome(title, f"{text}\n\n{detail}" if detail else text, retry, log, build_again)

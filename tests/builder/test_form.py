@@ -14,6 +14,7 @@ NOT_FOUND = ("The game wasn't found. In Steam, right-click FINAL FANTASY VII, ch
 BAD_ADDRESS = "Type the address the FTP app on your console shows, such as 192.0.2.20:5000."
 GONE = "The SD card isn't in this computer, or it has another name now."
 ODD_CARD = "This doesn't look like a Switch's SD card, but you can use it."
+OLD = "This is the 2013 edition, the older Steam version. The builder needs the current Steam release."
 Usage = collections.namedtuple("Usage", "total used free")
 GB, MB = 10 ** 9, 10 ** 6
 
@@ -87,10 +88,25 @@ def test_unusable_steam_copy_is_named(tmp_path):
     write(str(root / "ff7_en.exe"), b"2013 edition exe")
     with pytest.raises(check.InputError) as e:
         check.check_install(str(root))
-    copy = steam.Copy(str(root), None, str(e.value))
-    assert "2013 Edition" in copy.reason
-    assert form.check_game("", [copy]) == Field(False, copy.reason)
-    assert form.check_game(str(root), [copy]) == Field(False, copy.reason)
+    copy = steam.Copy(str(root), None, str(e.value), e.value.short)
+    assert "2013 Edition" in copy.reason and str(root) not in copy.short
+    # the field is empty, so the folder is named
+    assert form.check_game("", [copy]) == Field(False, f"Steam has the game in {root}, but it can't be used. {OLD}")
+    assert form.check_game("", [steam.Copy("B", None, "B can't be read.")]) == Field(False, "B can't be read.")
+
+
+def test_a_game_that_cannot_be_used(tmp_path, monkeypatch, caplog):
+    """The short text beside the field, which shows the path; the full one in the window's log, for a bug report."""
+    write(str(tmp_path / "ff7_en.exe"), b"2013 edition exe")
+    caplog.set_level("INFO", "ff7nx.window")
+    assert form.check_game(str(tmp_path), []) == Field(False, OLD)
+    assert f"{tmp_path} is FINAL FANTASY VII - 2013 Edition" in caplog.text
+
+    def without(path):
+        raise check.InputError("only a full text")
+
+    monkeypatch.setattr(check, "check_install", without)
+    assert form.check_game("G", []) == Field(False, "only a full text")
 
 
 def test_a_folder_that_cannot_be_read(monkeypatch):
@@ -197,11 +213,11 @@ def space(tmp_path, monkeypatch):
 
 
 def pc(need, free):
-    return f"There isn't enough space on this computer: about {need} GB is needed, {free} GB is free."
+    return f"About {need} GB is needed on this computer, {free} GB is free."
 
 
 def card(need, free):
-    return f"There isn't enough space on the SD card: about {need} GB is needed, {free} GB is free."
+    return f"About {need} GB is needed on the SD card, {free} GB is free."
 
 
 def test_enough_space(space):
@@ -264,9 +280,19 @@ def test_card_that_has_the_game(space):
     assert space.check() == card(1, "0.1")
 
 
-def test_this_computer_comes_first(space):
-    space.free.update(pc=0, card=0)
-    assert space.check() == pc(2, "0.0")
+def test_little_space_on_both(space):
+    space.free.update(pc=0, card=GB)
+    assert space.check() == f"{pc(2, '0.0')} {card(4, '1.0')}"
+
+
+def test_what_is_known_is_said(space):
+    """The card's measurement fails: this computer has too little room all the same."""
+    def usage(path):
+        if path == space.a.sd:
+            raise OSError(5, "I/O error")
+        return Usage(0, 0, 0)
+
+    assert form.check_space(space.a, space.install, space.out, usage=usage) == pc(2, "0.0")
 
 
 def test_wifi_does_not_measure_the_card(space):
