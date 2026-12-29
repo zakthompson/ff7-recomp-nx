@@ -102,6 +102,23 @@ def test_partial_object_not_reused(kit_dir, llvm_dir, tmp_path):
     assert not (obj / "recomp_0000.o.tmp").exists()
 
 
+def test_the_compilers_own_temporary_files_go(kit_dir, llvm_dir, tmp_path):
+    """clang writes x.o.tmp by way of a name of its own, which stays when it is killed. Only those go, and one that
+    can't be removed (here a folder) stops nothing."""
+    kit = open_kit(kit_dir, str(tmp_path / "work"))
+    tc = find_toolchain({}, llvm_dir)
+    g, obj = gen_dir(tmp_path), tmp_path / "obj"
+    kept = ["notes.o-f4a8c7dd.tmp.tmp", "recomp_0000.o-f4a8c7dd.tmp.tmp.txt", "recomp_0000.o-mine.tmp.tmp",
+            "recomp_0002.o-00000000.tmp.tmp"]
+    for name in ("recomp_0000.o-f4a8c7dd.tmp.tmp", "recomp_0001.o-01234567.tmp.tmp", *kept[:-1]):
+        write(str(obj / name), b"")
+    (obj / kept[-1]).mkdir()
+    for _ in range(2):   # also when there is nothing to compile
+        write(str(obj / "recomp_0243.o-f4a8c7dd.tmp.tmp"), b"")
+        compile_guest(kit, tc, str(g), str(obj), 2, False)
+        assert sorted(os.listdir(obj)) == sorted([*kept, *(f"recomp_{i:04d}.o" for i in range(3))])
+
+
 def test_reuse_counts(kit_dir, llvm_dir, tmp_path):
     kit = open_kit(kit_dir, str(tmp_path / "work"))
     tc = find_toolchain({}, llvm_dir)

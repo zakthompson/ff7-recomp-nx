@@ -105,9 +105,11 @@ def kit_folder(path, version=None, manifest=False):
 
 
 def obj_folder(path):
-    """A folder as the compile leaves it: objects and an unfinished x.o.tmp; 5 bytes."""
+    """A folder as the compile leaves it: objects, an unfinished x.o.tmp and the temporary file of a clang that was
+    killed; 5 bytes."""
     write(str(path / "recomp_0000.o"), b"123")
     write(str(path / "recomp_0001.o.tmp"), b"45")
+    write(str(path / "recomp_0002.o-f4a8c7dd.tmp.tmp"), b"")
 
 
 def test_prune_names_and_keeps(tmp_path):

@@ -286,6 +286,7 @@ def _unchanged(conn, remote, size, mtime):
 FILE_COST = 2 << 20
 
 PUSHED_NAME = ".pushed.json"
+MAX_CARDS = 8   # the cards that .pushed.json remembers. It is written anew after each file, and each card adds some 260 kB
 CARD_ID = "/ff7-recomp-nx/card-id.txt"   # on the card: which card this is, and that nobody else wrote to it since
 
 
@@ -302,7 +303,8 @@ class Pushed:
     into a folder (open_pushed; up to 0.2.2 the key was the way to the card: "<host>:<port>" or "folder:<path>").
     A file is skipped only when the card holds a file of the same size and its sha256 is the one recorded here.
     An entry is written (atomically) after that file's upload succeeded, and the one it replaces is dropped before the
-    upload; a corrupt file counts as empty."""
+    upload; a corrupt file counts as empty. The cards stand in the order of their use, and only the last MAX_CARDS stay:
+    a forgotten one is sent whole again."""
 
     def __init__(self, out, key, log=print):
         self.path = os.path.join(out, PUSHED_NAME)
@@ -325,11 +327,19 @@ class Pushed:
         return isinstance(self._all.get(key), dict)
 
     def use(self, key, entries=None):
-        """From now on the entries are key's: those given, else the ones it has."""
+        """From now on the entries are key's: those given, else the ones it has. A card is the newest then, and those
+        that are too many go; not for an address, before it is known which card is in use. Returns whether another one
+        was the newest."""
         self.key = key
-        if entries is not None or not self.knows(key):
-            self._all[key] = entries or {}
-        self.entries = self._all[key]
+        if entries is None:
+            entries = self._all[key] if self.knows(key) else {}
+        moved = next(reversed(self._all), None) != key
+        self._all.pop(key, None)
+        self._all[key] = self.entries = entries
+        if key.startswith("card:"):
+            for old in [k for k in self._all if k.startswith("card:")][:-MAX_CARDS]:
+                del self._all[old]
+        return moved
 
     def drop_addresses(self):
         """Forget the entries under every address; returns whether there were any. 0.2.2 makes them, and doesn't say on
@@ -367,7 +377,7 @@ class Pushed:
     def save(self):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self._all, f, indent=1, sort_keys=True)
+            json.dump(self._all, f, indent=1)   # not sorted: the order says which card is the newest
         os.replace(tmp, self.path)
 
 
@@ -394,8 +404,7 @@ def open_pushed(conn, out, address_key, log=print):
     old = pushed.entries
     dropped = pushed.drop_addresses()
     if pushed.knows("card:" + ident):
-        pushed.use("card:" + ident)
-        if dropped:
+        if pushed.use("card:" + ident) or dropped:
             pushed.save()
         return pushed
     if unknown:

@@ -2,9 +2,11 @@
 kit's compile.args, in a pool of `jobs` threads (FF7NX_JOBS, else 3: ruling M4a-R15).
 
 Objects are cached in <work>/obj/<lift_key>-<COMPILEVERSION>-clang<this clang's version>-<g|nog>/: each is compiled
-to x.o.tmp and renamed to x.o when the compiler succeeds, so an existing x.o is whole and is reused. The objects
-never go into an archive: the link reads them through a response file (M4a-R11, link.py).
+to x.o.tmp and renamed to x.o when the compiler succeeds, so an existing x.o is whole and is reused. What a killed
+clang left there (TEMPORARY) goes at the next compile. The objects never go into an archive: the link reads them through
+a response file (M4a-R11, link.py).
 """
+import contextlib
 import glob
 import os
 import re
@@ -56,6 +58,9 @@ class CompileReport:
 # an object cache's folder name, as obj_dir_for makes it (<sha1[:12]>-<LIFTVERSION> is the lift key)
 OBJ_DIR_NAME = re.compile(r"[0-9a-f]{12}-.+-clang[A-Za-z0-9._+-]+-(?:g|nog)")
 
+# clang's own temporary file for x.o.tmp: LLVM puts eight random hexadecimal digits before the suffix, and .tmp after it
+TEMPORARY = re.compile(r"recomp_.*\.o-[0-9a-f]{8}\.tmp\.tmp")
+
 
 def obj_dir_for(work, lift_key, kit, tc, debug):
     """The object cache: the lift, the kit's COMPILEVERSION (its headers, compile.args and the kit's LLVM) and this
@@ -70,6 +75,13 @@ def guest_sources(gen_dir):
     return sorted(glob.glob(os.path.join(glob.escape(gen_dir), "recomp_*.c")))
 
 
+def _remove_temporaries(obj_dir):
+    for name in os.listdir(obj_dir):
+        if TEMPORARY.fullmatch(name):
+            with contextlib.suppress(OSError):   # it is in nobody's way
+                os.unlink(os.path.join(obj_dir, name))
+
+
 def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda m: None,
                   on_progress=None) -> CompileReport:
     """The objects of gen_dir's sources, those missing in obj_dir compiled now. on_progress(done, total) counts
@@ -82,6 +94,7 @@ def compile_guest(kit, tc, gen_dir, obj_dir, jobs: int, debug: bool, log=lambda 
     if jobs < 1:
         raise ValueError(f"jobs must be at least 1, not {jobs}")
     os.makedirs(obj_dir, exist_ok=True)
+    _remove_temporaries(obj_dir)
     objs, todo = [], []
     for s in srcs:
         o = os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o")

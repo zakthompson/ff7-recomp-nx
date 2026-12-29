@@ -114,6 +114,38 @@ def test_sd_copy_two_cards_in_turn(out, tmp_path):
     assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 0
 
 
+def test_only_the_newest_cards_are_remembered(out, tmp_path):
+    """.pushed.json is written again for each file, so it doesn't keep every card there ever was."""
+    cards = [tmp_path / f"card {n}" for n in range(ftp.MAX_CARDS + 1)]
+
+    def go(card):
+        card.mkdir(exist_ok=True)
+        rep = sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None)
+        known = json.loads((out / ".pushed.json").read_text())
+        assert len(known) <= ftp.MAX_CARDS
+        assert "card:" + (card / "ff7-recomp-nx" / "card-id.txt").read_text().strip() in known
+        return rep.uploaded
+
+    assert [go(c) for c in cards[:-1]] == [4] * ftp.MAX_CARDS
+    assert go(cards[0]) == 0          # used again, with nothing to send: now it is the newest
+    assert go(cards[-1]) == 4         # one more than are kept
+    assert go(cards[0]) == go(cards[2]) == 0
+    assert go(cards[1]) == 2          # the oldest is forgotten: all is sent, but for the player's settings
+
+
+def test_the_card_in_use_is_not_forgotten(out, tmp_path):
+    """Up to now the ids were sorted by name, and there was no bound: the first may be the one that is in use."""
+    card = tmp_path / "card"
+    card.mkdir()
+    sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None)
+    ((mine, entries),) = json.loads((out / ".pushed.json").read_text()).items()
+    others = {f"card:{n:032x}": {} for n in range(3 * ftp.MAX_CARDS)}
+    (out / ".pushed.json").write_text(json.dumps({mine: entries, **others}))
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 0
+    known = json.loads((out / ".pushed.json").read_text())
+    assert known[mine] == entries and list(known) == [*list(others)[1 - ftp.MAX_CARDS:], mine]
+
+
 def test_sd_copy_failed_file_leaves_nothing(out, tmp_path):
     """A copy that fails half way removes its .part; the old file stays; the error names the file."""
     card = tmp_path / "card"

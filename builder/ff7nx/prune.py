@@ -7,8 +7,8 @@ Only folders the builder made are removed, never the ones this build used, never
 builder gives and its content is what the builder puts there:
   - kit/<VERSION>: named as kit.VERSION_NAME, holding the kit's VERSION file whose text is <VERSION>; an unfinished
     unpack, kit/<VERSION>.tmp, holds that VERSION file or the kit's MANIFEST.sha256 (else it is left as it is);
-  - obj/<name>: named as compile.OBJ_DIR_NAME, holding only files named *.o or *.o.tmp (the compile writes nothing
-    else there: the kit's compile.args have no -MD) and no folder.
+  - obj/<name>: named as compile.OBJ_DIR_NAME, holding only files named *.o, *.o.tmp or as compile.TEMPORARY (the
+    compile writes nothing else there: the kit's compile.args have no -MD) and no folder.
 A symlink or junction (kit/ or obj/ itself, one of their entries, or a file in one) is left as it is. A folder that
 cannot be removed (a file in use on Windows) is logged and left for the next build: never an error for the build. A
 failed or stopped build calls nothing here.
@@ -17,7 +17,7 @@ import os
 import shutil
 
 from . import kitformat as kf
-from .compile import OBJ_DIR_NAME
+from .compile import OBJ_DIR_NAME, TEMPORARY
 from .kit import VERSION_NAME
 
 TMP = ".tmp"   # kit._unpack's unfinished unpack: <VERSION>.tmp
@@ -58,11 +58,11 @@ def _kit_folder(path, name):
 
 
 def _obj_folder(path, name):
-    """Whether obj/<name> holds only the compile's files: x.o and x.o.tmp, no folder and no link."""
+    """Whether obj/<name> holds only the compile's files: x.o, x.o.tmp and clang's own, no folder and no link."""
     try:
         with os.scandir(path) as it:
-            return all(e.name.endswith((".o", ".o.tmp")) and e.is_file(follow_symlinks=False) and not _link(e.path)
-                       for e in it)
+            return all((e.name.endswith((".o", ".o.tmp")) or TEMPORARY.fullmatch(e.name))
+                       and e.is_file(follow_symlinks=False) and not _link(e.path) for e in it)
     except OSError:   # unreadable: not known to be the builder's
         return False
 

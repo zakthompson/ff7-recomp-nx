@@ -508,6 +508,36 @@ def test_end_when_the_log_cannot_be_written(steam_install, kit_dir, llvm_dir, tm
     assert ev[-1] == end(1, "disk_full", os.strerror(errno.ENOSPC))
 
 
+@pytest.mark.parametrize("where, computer, card_, kind", [
+    ("record", 0, 1 << 30, "disk_full"), ("card", 1 << 30, 0, "card_full"),
+    ("card", 0, 0, "card_full"), ("card", None, 0, "card_full"),
+    ("card", 500 << 20, 800 << 20, "card_full"),   # a big file didn't fit; its .part is gone by now
+])
+@pytest.mark.parametrize("push_only", [False, True])
+def test_end_when_there_is_no_room_in_the_copy(where, computer, card_, kind, push_only, steam_install, kit_dir,
+                                               llvm_dir, tmp_path, card, capfd, monkeypatch):
+    """The card, or this computer's own disk, where the copy's record and the log are."""
+    out = tmp_path / "out"
+    if push_only:
+        write(str(out / "sd" / "x.bin"), b"12345")
+        write(str(out / ".staged"), b"kit: v1\nconsole: switch1\nstaged: t\n")
+
+    def full(self, *a, **k):
+        raise oserror(errno.ENOSPC)
+
+    def disk_usage(path):
+        free = {str(out): computer, str(card): card_}[str(path)]
+        if free is None:
+            raise oserror(errno.EIO)
+        return types.SimpleNamespace(free=free)
+
+    monkeypatch.setattr(*{"record": (ftp.Pushed, "save"), "card": (sdcopy.FolderConn, "put")}[where], full)
+    monkeypatch.setattr(ff7nx_build.shutil, "disk_usage", disk_usage)
+    code, ev, _, _ = run(capfd, ["--push-only", "--out", out, "--sd", card] if push_only else
+                         build(kit_dir, steam_install, llvm_dir, out, "--sd", card))
+    assert steps(ev)[-1] == "send" and (code, ev[-1]["kind"]) == (1, kind)
+
+
 def test_end_when_the_card_goes(steam_install, kit_dir, llvm_dir, tmp_path, card, capfd, monkeypatch):
     """What a system says then differs (macOS: no permission to make the folder again): the folder is looked at."""
     def taken_out(self, *a, **k):
