@@ -349,6 +349,26 @@ def test_a_window_that_does_not_end_is_reported(tmp_path):
     assert all(sizes) and sizes == [b.stat().st_size for b in beats]   # it and what it started are gone
 
 
+@posix
+@pytest.mark.parametrize("number", ["empty", "gone"])
+def test_a_program_that_ends_while_it_is_stopped_is_reported_too(tmp_path, number, monkeypatch):
+    """Git's bash, played: the program's folder in /proc is there, and then its Windows number can't be read."""
+    copy, log = tmp_path / "window_check.sh", tmp_path / "log"
+    text = _read("tools", "release", "window_check.sh")
+    assert "/proc/$1/winpid" in text
+    copy.write_text(text.replace("/proc/$1", f"{tmp_path}/proc/$1"))
+    monkeypatch.setattr(sys.modules[__name__], "WINDOW_CHECK", str(copy))
+    for name in ("tasklist", "taskkill"):
+        _fake_tool(tmp_path / "bin" / name, f"open({str(log)!r}, 'a').write('called')")
+    make = "open(p, 'w').close()" if number == "empty" else "os.mkdir(p)"   # a folder: there, and cat fails
+    r = _check_window(tmp_path, "import os, time\n"
+                      f"p = os.path.join({str(tmp_path / 'proc')!r}, str(os.getpid()), 'winpid')\n"
+                      f"os.makedirs(os.path.dirname(p))\n{make}\ntime.sleep(30)\n", WINDOW_CHECK_SECONDS="2",
+                      PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    assert r.returncode == 1 and "::error::the window's self-test did not end within 2 seconds" in r.stdout, r.stderr
+    assert not log.exists()   # no number, so nothing to look for
+
+
 def test_window_check_waits_three_minutes():
     assert "${WINDOW_CHECK_SECONDS:-180}" in _read("tools", "release", "window_check.sh")
 

@@ -1,6 +1,7 @@
 """--progress: the `@ff7nx {json}` lines a window reads (builder/ff7nx/events.py) in a build on a fake kit, install and
 LLVM: the steps, how far they are, and at the end why it ended. What stops a build (the end of stdin, a reader that is
 gone) is tested on the builder as a program of its own: it signals its own process."""
+import ctypes
 import errno
 import ftplib
 import os
@@ -16,7 +17,7 @@ import pytest
 import ff7nx_build
 from conftest import (FAKE_EXE, FAKE_LIFT_SOURCES, FAKE_RUN_LIFT, ROOT, fake_ld, fakecc_calls, make_fake_kit,
                       make_fake_llvm, sha1, write)
-from ff7nx import check, events, frozen, ftp, sdcopy
+from ff7nx import check, events, frozen, ftp, outcome, sdcopy
 from ff7nx.check import check_install
 from ff7nx.compile import CompileError, CompilerBlocked, compile_guest
 from ff7nx.kit import open_kit
@@ -304,23 +305,35 @@ def killed_hint(llvm_dir):
     return toolchain.MIDRUN_HINT.format(folder=llvm_dir) if sys.platform == "darwin" else toolchain.PLAYER_MIDRUN_HINT
 
 
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
+# Windows plays only itself: its tools have other names (bin/clang.exe). Nothing is "killed" there: Windows has no
+# signals, and a program that another one ended has an exit code like a failed one's
+BLOCKED = ([("win32", "denied"), ("win32", "virus")] if sys.platform == "win32" else
+           [(p, how) for p in ("darwin", "linux") for how in ("denied", "killed")])
+
+
+def refusal(how):
+    """The error of a program that the system refuses to start, on Windows in Windows' own words."""
+    if sys.platform == "win32":
+        return ctypes.WinError({"denied": 5, "virus": 225}[how])   # ERROR_ACCESS_DENIED, ERROR_VIRUS_INFECTED
+    return PermissionError(errno.EPERM, "Operation not permitted")
+
+
+@pytest.mark.parametrize("platform,how", BLOCKED)
 @pytest.mark.parametrize("tool", ["clang", "ld.lld"])
-@pytest.mark.parametrize("how", ["denied", "killed"])
 def test_a_blocked_tool_ends_with_the_hint_alone(platform, tool, how, steam_install, kit_dir, llvm_dir, tmp_path, capfd,
                                                  monkeypatch):
     """A compiler or linker that the system refuses to start, or kills, in the frozen app's words: the sentences the
     window shows, without the compiler's output, its "  | " or how many objects there are. The log has all of it."""
     from conftest import tool as path_of
     from ff7nx import toolchain
-    real = subprocess.Popen
+    real, refused = subprocess.Popen, refusal(how)
     target = path_of(llvm_dir, tool)
 
     class Popen(real):
         def __init__(self, cmd, **kw):
             blocked = cmd[0] == target and "--version" not in cmd
-            if blocked and how == "denied":
-                raise PermissionError(errno.EPERM, "Operation not permitted")
+            if blocked and how != "killed":
+                raise refused
             super().__init__([sys.executable, "-c", "print('its output')"] if blocked else cmd, **kw)
             self.blocked = blocked
 
@@ -344,8 +357,11 @@ def test_a_blocked_tool_ends_with_the_hint_alone(platform, tool, how, steam_inst
     elif platform == "darwin":
         want = toolchain.PLAYER_QUARANTINE_HINT
     else:
-        want = f"{target} could not be run (Operation not permitted)"
+        want = f"{target} could not be run ({refused.strerror})"
     assert ev[-1] == end(1, "blocked", want)
+    if platform == "win32":   # what the window makes of it: Windows' sentence alone
+        said = outcome.describe(ev[-1], steps(ev)[-1], "sd", platform)
+        assert said.text == outcome.WINDOWS_BLOCKED.replace("{again}", "Build again") and said.log
 
 
 # ---- a disk that fills up inside a child: the builder sees only its exit code ----

@@ -16,8 +16,9 @@ the runtime, and the bundle brings it. A copy in the wrong folder is none, and w
 GitHub's machines, no test would notice. A frozen program finds a DLL in
   - the folder of the file that needs it;
   - files/ itself: PyInstaller's bootloader and its Qt hook make it known (SetDllDirectory, PATH);
-  - for what is in PySide6/, also PySide6/ and shiboken6/, which PySide6/__init__.py makes known (PATH and
-    add_dll_directory). What was loaded before that, Python and shiboken6, must do without.
+  - for what is in PySide6/, also PySide6/ and shiboken6/. PySide6/__init__.py makes them known: shiboken6/ first
+    (add_dll_directory), then it imports shiboken6, then PySide6/ (PATH). So Python, loaded before all that, must do
+    without both, and shiboken6 without PySide6/.
 
 Exit codes: 0 every import is Windows' or the bundle's; 1 one is not (or a file is no PE, or a bundle holds none);
 64 usage.

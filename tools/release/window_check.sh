@@ -31,9 +31,11 @@ family() {
 stop() {
   local windows
   if [ -r "/proc/$1/winpid" ]; then
-    windows=$(cat "/proc/$1/winpid")
-    tasklist //V //FI "PID eq $windows" || true   # its last column is the title of a message box
-    taskkill //F //T //PID "$windows" || true
+    windows=$(cat "/proc/$1/winpid" 2>/dev/null) || true   # it may end by itself just now: then there is no number
+    if [ -n "$windows" ]; then
+      tasklist //V //FI "PID eq $windows" || true   # its last column is the title of a message box
+      taskkill //F //T //PID "$windows" || true
+    fi
     kill -KILL "$1" 2>/dev/null || true
   else
     # shellcheck disable=SC2046  # one argument per process
