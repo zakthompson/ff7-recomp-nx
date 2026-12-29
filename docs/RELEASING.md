@@ -37,9 +37,13 @@ fork) and `upstream` remotes and no `gh` default sends a non-interactive `gh` to
    `taskpolicy -b bash tools/nx_check.sh --full` green (run it alone). Read its last line and every `SKIPPED` in the
    table: with `FF7_WORLDMAP_SAVE` and `FF7_WORLDMAP_PROFILE` in the environment (the script's header says what they
    name) and `build/ffmpeg-mac` there, no step is skipped.
-3. **CI is green on `nx`** (`.github/workflows/ci.yml`: the builder's and release tools' tests on `ubuntu-22.04` and
-   `windows-latest`). Until the first `windows-latest` run has passed, those tests have never run on Windows: that
-   first run is the real Windows test check, so read its log, not only its status.
+3. **CI is green on `nx`** (`.github/workflows/ci.yml`: the builder's, the window's and the release tools' tests on
+   `ubuntu-22.04` and `windows-latest`). Until the first `windows-latest` run has passed, those tests have never run on
+   Windows: that first run is the real Windows test check, so read its log, not only its status.
+   For a pull request `ci.yml` also makes the Windows and Linux packages as step 5 below does, with the kits of the
+   latest published release and that release's version, runs their self-tests and keeps each for a week as an artifact
+   (`trial-package-<os>`, a zip that holds the package's zip): for a try on a real PC before there is a candidate. Never
+   publish one.
 4. **The public-readiness scan:** `tools/release/public_scan.py tree` finds no home path, external-volume path, LAN
    address or secret in the tracked files, no tracked file under `.superpowers/`, and none of the former in the messages
    of commits not pushed yet (run it before the push: after it they are history); `history` finds no game data or
@@ -139,30 +143,38 @@ With `<V>` the version and `<N>` the candidate's number:
    gh workflow run -R zakthompson/ff7-recomp-nx release.yml --ref nx -f tag=nx-v<V>-rc<N>
    ```
 
-   Each OS builds the frozen builder, adds LLVM and both kits, packs the zip, unzips it as a player would, runs its
-   `--self-test` once per console (`--console switch1`, `--console switch2`), and uploads it to the draft; the last
-   job adds `SHA256SUMS.txt`. Expect the five checksummed assets (the two kits and three packages) and
-   `SHA256SUMS.txt` on the draft, and every self-test PASS. The workflow only ever adds to a draft.
-6. **Check the run's logs:**
-   - **"the bundle's native libraries"** (each OS): every library listed (`.so`, `.dylib`, `.dll`, `.pyd`) is
-     covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A library that isn't (a new
-     dependency, a different Python build) gets its entry and licence text (`tools/release/licenses/package/`)
-     before the release;
-   - **"the bundle's and LLVM's minos"** (macOS): every file listed, the bundle's libraries and `llvm/bin`'s clang and
-     lld, with a minos of 14.0 or older (README.md's "macOS 14 or later"; LLVM 23.1.5's clang and lld are built for
+   Each OS freezes the window and the builder and fetches LLVM (the step "freeze": `.github/actions/freeze`, from the
+   tag). On Windows and Linux the step "package" (`.github/actions/package`) packs them with both kits, unzips the
+   package as a player would, runs the builder's `--self-test` once per console (`--console switch1`, `--console
+   switch2`) and the window's, and the job uploads the zip to the draft. On macOS the job `macos-sign` does this, with
+   the signing between. The last job adds `SHA256SUMS.txt`. Expect the five checksummed assets (the two kits and three
+   packages) and `SHA256SUMS.txt` on the draft, and every self-test PASS. The workflow only ever adds to a draft.
+6. **Check the run's logs** (the first, third, fourth and fifth are inside the step "freeze"):
+   - **"the bundle's native libraries"** (each OS): every library listed (`.so`, `.dll`, `.pyd`; on macOS every program
+     and library, whatever its name) is covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A
+     library that isn't (a new dependency, a different Python build) gets its entry and licence text
+     (`tools/release/licenses/package/`) before the release;
+   - **"the app's and LLVM's minos"** (macOS): every program and library of the app, Qt's too, and `llvm/bin`'s clang
+     and lld, with a minos of 14.0 or older (README.md's "macOS 14 or later"; LLVM 23.1.5's clang and lld are built for
      14.0). The step fails on a newer one, and on a file whose minos it cannot read;
    - **"LLVM's DLLs are Windows' own"** (Windows): `clang.exe` and `ld.lld.exe` import only Windows' DLLs, and no
-     Visual C++ runtime (`VCRUNTIME140`, `MSVCP140`), which a clean PC may lack (the step fails if one does);
-   - **"capstone's native library is bundled"** passed on each OS.
+     Visual C++ runtime (`VCRUNTIME140`, `MSVCP140`), which a clean PC may lack (the step fails if one does); and
+     **"the bundle's DLLs are its own or Windows'"**: Python and Qt need that runtime, and the package brings it;
+   - **"the libraries for X11 windows are bundled"** (Linux): every xcb and xkbcommon library that Qt's X11 plugin asks
+     for, `libxcb-cursor` above all, is in the package (the step fails if one is not);
+   - **"capstone's native library is bundled"** passed on each OS;
+   - **the window's `--self-test`**: its first line names the system's own platform, `(windows)`, `(xcb)` or `(cocoa)`;
    - the **macos-sign** job (the only job that sees the signing secrets; it runs no pip, PyInstaller or fetch_llvm):
-     **"sign the bundle and LLVM (Developer ID)"**, **"notarize the package"** and **"Gatekeeper accepts a downloaded
-     copy"**: the files signed, Apple's `"status": "Accepted"` with `"issues": null`, and `source=Notarized
-     Developer ID` for the builder, clang and lld in a quarantined copy;
+     **"sign the app (Developer ID)"**, **"notarize the app"**, **"staple the ticket to the app"** and **"Gatekeeper
+     accepts a downloaded copy"**: the files signed, Apple's `"status": "Accepted"` with `"issues": null`, `The validate
+     action worked!`, and `source=Notarized Developer ID` for the app, clang and lld in a quarantined copy;
 7. **Test the candidate:**
    - on the Switch 2, the release build's check (the launcher, Play, both quits, HOME → Close, a battle and a save, a
      mod install, 120 FPS; `docs/NX_CONSOLE_QUEUE.md` holds the current card), with nx.log read for clean exits;
    - the Windows package on a Windows PC with a real FF7: the guided start, the FTP push, then a short play;
-   - the macOS package on a Mac, unzipped from the draft (and the Gatekeeper step as the README gives it);
+   - the macOS package on a Mac, downloaded from the draft with a browser, unzipped and opened with a double-click: the
+     workflow can't test this first normal opening (macOS asks whether to open an app from the internet, and may run it
+     from a read-only copy elsewhere);
    - Linux: the workflow's self-test stands for it (the README labels Linux untested);
    - a release that carries Switch 1 (0.2.0 first) must also pass "Both consoles before publishing" (below) before it
      is published.

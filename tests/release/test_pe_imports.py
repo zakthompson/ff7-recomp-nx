@@ -1,7 +1,9 @@
-"""tools/release/pe_imports.py: the Windows package's LLVM imports only Windows' own DLLs (release.yml runs it on
-llvm/bin). Real PE files: distlib's console-script launcher (t64.exe) everywhere, and this Python on Windows."""
+"""tools/release/pe_imports.py: the Windows package's LLVM imports only Windows' own DLLs, and its bundle those and the
+ones it holds (.github/actions/freeze runs it on both). Real PE files: distlib's console-script launcher (t64.exe)
+everywhere, and this Python on Windows."""
 import importlib.util
 import os
+import shutil
 import sys
 
 import pytest
@@ -61,5 +63,48 @@ def test_not_a_pe_fails(tmp_path, capsys):
     assert f"{p}: not read as a PE file" in out and f"not part of Windows: {p} (not read)" in out, out
 
 
+@pytest.fixture
+def bundle(tmp_path, monkeypatch):
+    """A bundle whose files import what imported says, by file name."""
+    imported = {"app.exe": ["KERNEL32.dll"], "Qt6Core.dll": ["VCRUNTIME140.dll", "d3d11.dll"],
+                "QtCore.pyd": ["qt6core.DLL", "python312.dll"], "python312.dll": ["VCRUNTIME140.dll"],
+                "vcruntime140.dll": ["KERNEL32.dll"]}
+    places = {"app.exe": "", "Qt6Core.dll": "files/PySide6", "QtCore.pyd": "files/PySide6"}
+    for n in imported:
+        folder = tmp_path / "b" / places.get(n, "files")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / n).write_bytes(b"")
+    (tmp_path / "b" / "files" / "notes.txt").write_text("not read")
+    monkeypatch.setattr(pi, "imports", lambda path: (imported[os.path.basename(path)], []))
+    return tmp_path / "b"
+
+
+def test_a_bundle_may_need_what_it_holds(bundle, capsys):
+    assert pi.main(["--bundle", str(bundle)]) == 0
+    out = capsys.readouterr().out
+    assert out.count(": imports ") == 5 and "notes.txt" not in out, out
+
+
+@pytest.mark.parametrize("name", ["vcruntime140.dll", "python312.dll", "Qt6Core.dll"])
+def test_a_bundle_without_a_dll_fails(bundle, name, capsys):
+    os.remove(next(p for p in bundle.rglob(name)))
+    assert pi.main(["--bundle", str(bundle)]) == 1
+    assert "not part of Windows, and not in the bundle: " in capsys.readouterr().out
+
+
+def test_a_bundle_of_two_folders(bundle, tmp_path):
+    """PyInstaller writes the builder's program into a folder of its own."""
+    (tmp_path / "c").mkdir()
+    shutil.move(bundle / "files" / "vcruntime140.dll", tmp_path / "c" / "vcruntime140.dll")
+    assert pi.main(["--bundle", str(bundle)]) == 1
+    assert pi.main(["--bundle", str(bundle), str(tmp_path / "c")]) == 0
+
+
+def test_an_empty_bundle_fails(tmp_path, capsys):
+    assert pi.main(["--bundle", str(tmp_path)]) == 1
+    assert "holds no" in capsys.readouterr().out
+
+
 def test_usage():
     assert pi.main([]) == 64
+    assert pi.main(["--bundle"]) == 64

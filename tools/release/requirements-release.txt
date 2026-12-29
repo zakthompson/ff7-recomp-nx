@@ -1,5 +1,5 @@
 # The release's build Python packages, hash-pinned for CPython 3.12 on Windows x64, macOS arm64 and Linux x64
-# (.github/workflows/release.yml: pip install --require-hashes -r tools/release/requirements-release.txt).
+# (.github/actions/freeze: pip install --require-hashes -r tools/release/requirements-release.txt).
 # The pins are builder/ff7nx-builder.spec's header; regenerate after changing requirements-release.in:
 #   uv pip compile --universal --python-version 3.12 --generate-hashes --no-header --annotation-style line \
 #     tools/release/requirements-release.in -o tools/release/requirements-release.txt   (then put this header back)

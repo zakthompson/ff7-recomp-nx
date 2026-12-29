@@ -1,0 +1,82 @@
+# The Windows or Linux package from what .github/actions/freeze left in $RUNNER_TEMP and the two engine kits in
+# $RUNNER_TEMP/kit, unzipped as a player would and tested. release.yml and ci.yml both use it, so that what a pull
+# request tries is what a release does. (macOS: release.yml's macos-sign job.) It is given no secret and no token.
+name: pack and test the package
+description: $RUNNER_TEMP/out/ff7-recomp-nx-<version>-<os-name>.zip, its self-tests passed
+inputs:
+  os-name:
+    description: windows-x64 or linux-x64
+    required: true
+  version:
+    description: the package's version (freeze's, and both kits')
+    required: true
+outputs:
+  zip:
+    description: the package's path
+    value: ${{ steps.make.outputs.zip }}
+
+runs:
+  using: composite
+  steps:
+    - id: make
+      name: make_package.py
+      shell: bash
+      env:
+        V: ${{ inputs.version }}
+        OS_NAME: ${{ inputs.os-name }}
+      run: |
+        python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist" --llvm "$RUNNER_TEMP/llvm" \
+          --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" \
+          --version "$V" --out "$RUNNER_TEMP/out"
+        echo "zip=$RUNNER_TEMP/out/ff7-recomp-nx-$V-$OS_NAME.zip" >> "$GITHUB_OUTPUT"
+
+    # unzipped as a player would: Info-ZIP's unzip, PowerShell's Expand-Archive
+    - name: unzip (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        ZIP: ${{ steps.make.outputs.zip }}
+      run: unzip -q "$ZIP" -d "$RUNNER_TEMP/unzipped"
+    - name: unzip (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        ZIP: ${{ steps.make.outputs.zip }}
+      run: Expand-Archive -Path "$env:ZIP" -DestinationPath "$env:RUNNER_TEMP/unzipped"
+
+    - name: the unzipped package's --self-test, the builder (both consoles)
+      shell: bash
+      env:
+        PKG: ff7-recomp-nx-${{ inputs.version }}-${{ inputs.os-name }}
+      run: |
+        app="$RUNNER_TEMP/unzipped/$PKG"
+        ls -la "$app" "$app/files" "$app/files/llvm/bin" "$app/files/kit"
+        ld="$app/files/llvm/bin/ld.lld"
+        exe=""
+        if [ "$RUNNER_OS" = Windows ]; then
+          exe=.exe
+        else
+          test -L "$ld"   # a symlink still: lld picks its flavour from its name
+        fi
+        "$ld$exe" --version
+        "$app/files/ff7nx-builder$exe" --version
+        "$app/files/ff7nx-builder$exe" --self-test --console switch1
+        "$app/files/ff7nx-builder$exe" --self-test --console switch2
+
+    # on the system's own platform (Qt's names: xcb, windows): "offscreen" would open without what a real window needs
+    - name: the unzipped package's --self-test, the window (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PKG: ff7-recomp-nx-${{ inputs.version }}-${{ inputs.os-name }}
+      run: |
+        app="$RUNNER_TEMP/unzipped/$PKG"
+        QT_QPA_PLATFORM=xcb xvfb-run -a bash tools/release/window_check.sh "$app/ff7-recomp-nx" xcb
+    - name: the unzipped package's --self-test, the window (Windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        PKG: ff7-recomp-nx-${{ inputs.version }}-${{ inputs.os-name }}
+      run: |
+        app="$RUNNER_TEMP/unzipped/$PKG"
+        bash tools/release/window_check.sh "$app/ff7-recomp-nx.exe" windows

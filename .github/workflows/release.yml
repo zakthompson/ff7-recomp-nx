@@ -2,14 +2,16 @@
 #
 # Run it by hand (Actions > release > Run workflow) with an nx-v tag whose draft release already holds both engine kits,
 # kit-switch1-<V>.zip and kit-switch2-<V>.zip (built on a Mac with devkitPro: tools/nx/build_kit.sh --console switch1
-# --release and tools/nx/build_kit.sh --release). Each OS builds the frozen builder (builder/ff7nx-builder.spec) with
-# the pinned PyInstaller, adds the LLVM it runs (tools/nx/fetch_llvm.py) and the two kits, packs them
-# (tools/release/make_package.py), unzips the package as a player would and runs its --self-test once per console
-# (--console switch1, --console switch2), then uploads the zip to the draft. On macOS the package job only builds; a separate
-# job, macos-sign, which runs no third-party code before the secrets, signs the bundle and LLVM with the maintainer's
-# Developer ID, packs and notarizes the zip (secrets MACOS_CERT_P12, MACOS_CERT_PASSWORD, APPLE_API_KEY_P8,
-# APPLE_API_KEY_ID, APPLE_API_ISSUER_ID), and quarantines the unzipped copy before its self-test. The last job uploads
-# the checksums of the five assets (the two kits and three packages). The release stays a draft: publishing is a person's step.
+# --release and tools/nx/build_kit.sh --release). Each OS freezes the window and the builder
+# (builder/ff7nx-builder.spec) with the pinned PyInstaller and fetches the LLVM they run (.github/actions/freeze). On
+# Windows and Linux these and the two kits are packed (tools/release/make_package.py), unzipped as a player would,
+# tested (the builder's --self-test once per console, and the window's) and uploaded to the draft
+# (.github/actions/package; ci.yml does the same for a pull request). On macOS the package job only builds; a separate
+# job, macos-sign, which runs no third-party code before the secrets, puts the app together, signs it with the
+# maintainer's Developer ID, has it notarized, staples Apple's ticket to it (secrets MACOS_CERT_P12,
+# MACOS_CERT_PASSWORD, APPLE_API_KEY_P8, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID), packs it, and quarantines the unzipped
+# copy before its self-tests. The last job uploads the checksums of the five assets (the two kits and three packages).
+# The release stays a draft: publishing is a person's step.
 name: release
 
 on:
@@ -27,8 +29,8 @@ concurrency:
   group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
-# GH_TOKEN (contents: write) is given only to the steps that run gh: never to pip, PyInstaller, fetch_llvm or the
-# built app
+# GH_TOKEN (contents: write) is given only to the steps that run gh: never to pip, PyInstaller, fetch_llvm, the built
+# app or the actions under .github/actions, which come from the tag that is checked out
 env:
   TAG: ${{ inputs.tag }}
   GH_REPO: ${{ github.repository }}
@@ -103,54 +105,24 @@ jobs:
         include:
           - runner: windows-latest
             os_name: windows-x64
-            exe: ff7nx-builder.exe
           - runner: macos-15   # GitHub retired macos-14 (2026-12-15: "not supported"); the minos step keeps the 14.0 floor
             os_name: macos-arm64
-            exe: ff7nx-builder
           - runner: ubuntu-22.04
             os_name: linux-x64
-            exe: ff7nx-builder
     runs-on: ${{ matrix.runner }}
     env:
       V: ${{ needs.draft.outputs.version }}
-      OS_NAME: ${{ matrix.os_name }}
-      PKG: ff7-recomp-nx-${{ needs.draft.outputs.version }}-${{ matrix.os_name }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - name: freeze
+        uses: ./.github/actions/freeze
         with:
-          python-version: "3.12"
-
-      - name: the pinned PyInstaller, capstone and pefile (builder/ff7nx-builder.spec's header), hash-checked
-        run: |
-          python --version
-          python -m pip --version
-          python -m pip install --require-hashes --only-binary=:all: -r tools/release/requirements-release.txt
-
-      - name: the builder's version
-        run: |
-          printf '%s\n' '"""The builder'"'"'s own version, written by .github/workflows/release.yml from the nx-v tag."""' \
-            "BUILDER_VERSION = \"$V\"" > builder/ff7nx/version.py
-          cat builder/ff7nx/version.py
-
-      - name: LLVM
-        run: python tools/nx/fetch_llvm.py --os "$OS_NAME" --dest "$RUNNER_TEMP/llvm"
-
-      # a clean PC may lack the Visual C++ runtime (VCRUNTIME140, MSVCP140): clang and ld.lld must not need it
-      - name: LLVM's DLLs are Windows' own (tools/release/pe_imports.py)
-        if: runner.os == 'Windows'
-        run: |
-          shopt -s nullglob
-          pe=("$RUNNER_TEMP"/llvm/bin/*.exe "$RUNNER_TEMP"/llvm/bin/*.dll)
-          if [ "${#pe[@]}" -lt 2 ]; then
-            echo "::error::llvm/bin holds ${#pe[@]} PE files, not clang.exe and ld.lld.exe"
-            exit 1
-          fi
-          python tools/release/pe_imports.py "${pe[@]}"
+          os-name: ${{ matrix.os_name }}
+          version: ${{ needs.draft.outputs.version }}
 
       - name: the engine kits from the draft
         if: runner.os != 'macOS'   # macos-sign fetches its own
@@ -160,45 +132,31 @@ jobs:
           gh release download "$TAG" --pattern "kit-switch1-$V.zip" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
           ls -l "$RUNNER_TEMP/kit"
 
-      - name: PyInstaller
-        run: |
-          pyinstaller --noconfirm --distpath "$RUNNER_TEMP/dist" --workpath "$RUNNER_TEMP/pyi-work" \
-            builder/ff7nx-builder.spec
-
-      - name: capstone's native library is bundled
-        run: |
-          find "$RUNNER_TEMP/dist/ff7nx-builder/_internal" -iname '*capstone*' -type f | tee capstone.txt
-          grep -Eq '(libcapstone\.(dylib|so)|capstone\.dll)$' capstone.txt
-
-      - name: the bundle's native libraries (check them against THIRD-PARTY-NOTICES.md)
-        run: |
-          app="$RUNNER_TEMP/dist/ff7nx-builder"
-          find "$app/_internal" -type f \( -name '*.so' -o -name '*.so.*' -o -name '*.dylib' -o -iname '*.dll' \
-            -o -name '*.pyd' -o -name Python \) | sed "s|^$app/||" | sort
-
-      # README.md's "macOS 14 or later": LLVM 23.1.5's clang-23 and lld are built for 14.0. Every file is listed with
-      # its minos; one whose minos cannot be read fails the step, as does one built for a newer macOS than FLOOR.
-      - name: the bundle's and LLVM's minos (the oldest macOS they run on)
+      # README.md's "macOS 14 or later": LLVM 23.1.5's clang-23 and lld are built for 14.0. Every program and library is
+      # listed with its minos, found by content (Qt's frameworks hold libraries whose names have no suffix); one whose
+      # minos cannot be read fails the step, as does one built for a newer macOS than FLOOR.
+      - name: the app's and LLVM's minos (the oldest macOS they run on)
         if: runner.os == 'macOS'
         env:
           FLOOR: "14.0"
         run: |
-          app="$RUNNER_TEMP/dist/ff7nx-builder"
+          app="$RUNNER_TEMP/dist/ff7-recomp-nx.app"
           llvm="$RUNNER_TEMP/llvm"
-          {
-            find "$app" -type f \( -name '*.dylib' -o -name '*.so' -o -name 'Python' -o -name ff7nx-builder \)
-            find "$llvm/bin" -type f
-          } | sort | while read -r f; do
-              lc=$(otool -l "$f" 2>/dev/null || true)   # not a Mach-O file: no minos, listed as ?
+          find "$app" "$llvm" -type f -print0 | while IFS= read -r -d '' f; do
+              case "$f" in
+                "$llvm"/bin/*) ;;   # whatever they are
+                *) case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac ;;
+              esac
+              lc=$(otool -l "$f" 2>/dev/null || true)
               minos=$(awk '/LC_BUILD_VERSION/ {b=1} b && $1 == "minos" {print $2; exit}' <<< "$lc")
               [ -n "$minos" ] || minos=$(awk '/LC_VERSION_MIN_MACOSX/ {b=1} b && $1 == "version" {print $2; exit}' <<< "$lc")
               case "$f" in "$llvm"/*) name="llvm/${f#"$llvm"/}" ;; *) name="${f#"$app"/}" ;; esac
               printf '%-8s %s\n' "${minos:-?}" "$name"
-            done | tee minos.txt
-          if ! grep -q ' llvm/bin/' minos.txt; then
-            echo "::error::no file under llvm/bin was checked"
-            exit 1
-          fi
+            done | sort -k2 | tee minos.txt
+          for want in Contents/MacOS/ff7-recomp-nx Contents/MacOS/ff7nx-builder QtCore QtGui QtWidgets libqcocoa.dylib \
+                      llvm/bin/lld; do
+            grep -Eq "[ /]${want//./\\.}\$" minos.txt || { echo "::error::$want was not checked"; exit 1; }
+          done
           unknown=$(awk '$1 !~ /^[0-9]+(\.[0-9]+)*$/ {sub(/^[^ ]+ +/, ""); print}' minos.txt | tr '\n' ' ')
           if [ -n "$unknown" ]; then
             echo "::error::no minos could be read for: $unknown(check them by hand, or keep them out of the package)"
@@ -211,13 +169,16 @@ jobs:
             exit 1
           fi
 
-      # macOS: the package is signed, packed, notarized and tested by the macos-sign job, which runs none of the
-      # third-party code this job ran (pip, PyInstaller, fetch_llvm): the signing secrets never share a job with it.
-      # tar keeps the symlinks (ld.lld, the framework's links) and modes that an artifact would lose.
-      - name: the unsigned bundle and LLVM for the signing job (macOS)
+      # macOS: the app is put together, signed, notarized, packed and tested by the macos-sign job, which runs none of
+      # the third-party code this job ran (pip, PyInstaller, fetch_llvm): the signing secrets never share a job with it.
+      # tar keeps the symlinks (ld.lld, the frameworks' links) and modes that an artifact would lose. What macOS
+      # attached to the files (COPYFILE_DISABLE) stays behind: tar would add it as members of its own, ._<name>.
+      - name: the unsigned app and LLVM for the signing job (macOS)
         if: runner.os == 'macOS'
-        run: tar -C "$RUNNER_TEMP" -cf "$RUNNER_TEMP/macos-unsigned.tar" dist/ff7nx-builder llvm
-      - name: upload the unsigned bundle (macOS)
+        run: |
+          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/macos-unsigned.tar" -C "$RUNNER_TEMP/dist" ff7-recomp-nx.app \
+            -C "$RUNNER_TEMP" llvm
+      - name: upload the unsigned app (macOS)
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
@@ -226,47 +187,22 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: make_package.py
+      - id: package
+        name: package
         if: runner.os != 'macOS'
-        run: |
-          python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/dist/ff7nx-builder" \
-            --llvm "$RUNNER_TEMP/llvm" --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" \
-            --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
-
-      # unzipped as a player would: Info-ZIP's unzip, ditto (Archive Utility's engine), PowerShell's Expand-Archive
-      - name: unzip (Linux)
-        if: runner.os == 'Linux'
-        run: unzip -q "$RUNNER_TEMP/out/$PKG.zip" -d "$RUNNER_TEMP/unzipped"
-      - name: unzip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Expand-Archive -Path "$env:RUNNER_TEMP/out/$env:PKG.zip" -DestinationPath "$env:RUNNER_TEMP/unzipped"
-
-      - name: the unzipped package's --self-test
-        if: runner.os != 'macOS'
-        env:
-          EXE: ${{ matrix.exe }}
-        run: |
-          app="$RUNNER_TEMP/unzipped/$PKG"
-          ls -la "$app" "$app/llvm/bin" "$app/kit"
-          ld="$app/llvm/bin/ld.lld"
-          if [ "$OS_NAME" = windows-x64 ]; then
-            ld="$ld.exe"
-          else
-            test -L "$ld"   # a symlink still: lld picks its flavour from its name
-          fi
-          "$ld" --version
-          "$app/$EXE" --version
-          "$app/$EXE" --self-test --console switch1
-          "$app/$EXE" --self-test --console switch2
+        uses: ./.github/actions/package
+        with:
+          os-name: ${{ matrix.os_name }}
+          version: ${{ needs.draft.outputs.version }}
 
       - name: upload to the draft
         if: runner.os != 'macOS'
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.package.outputs.zip }}
         run: |
           [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$TAG is no longer a draft"; exit 1; }
-          gh release upload "$TAG" "$RUNNER_TEMP/out/$PKG.zip" --clobber
+          gh release upload "$TAG" "$ZIP" --clobber
 
   macos-sign:
     name: sign, notarize and test the macOS package
@@ -274,7 +210,6 @@ jobs:
     runs-on: macos-15
     env:
       V: ${{ needs.draft.outputs.version }}
-      OS_NAME: macos-arm64
       PKG: ff7-recomp-nx-${{ needs.draft.outputs.version }}-macos-arm64
     steps:
       - uses: actions/checkout@v4
@@ -287,34 +222,35 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: the unsigned bundle and LLVM from the package job
+      - name: the unsigned app and LLVM from the package job
         uses: actions/download-artifact@v4
         with:
           name: macos-unsigned
           path: ${{ runner.temp }}/artifact
-      # the tar comes from a job that ran third-party code: every member must sit under dist/ff7nx-builder/ or llvm/,
+      # the tar comes from a job that ran third-party code: every member must sit under ff7-recomp-nx.app/ or llvm/,
       # with no absolute path and no "..", and it is unpacked into a folder of its own (secrets are written elsewhere,
       # into fresh mktemp folders it cannot name)
       - name: unpack them
         run: |
           t="$RUNNER_TEMP/artifact/macos-unsigned.tar"
           tar -tf "$t" > members.txt
-          bad=$(grep -Ev '^(dist/ff7nx-builder|llvm)(/|$)' members.txt | head -5 || true)
+          bad=$(grep -Ev '^(ff7-recomp-nx\.app|llvm)(/|$)' members.txt | head -5 || true)
           [ -z "$bad" ] || { echo "::error::unexpected tar members: $bad"; exit 1; }
           ! grep -Eq '(^|/)\.\.(/|$)' members.txt || { echo "::error::a tar member holds .."; exit 1; }
           mkdir "$RUNNER_TEMP/in"
-          tar -C "$RUNNER_TEMP/in" -xf "$t" dist/ff7nx-builder llvm
+          tar -C "$RUNNER_TEMP/in" -xf "$t" ff7-recomp-nx.app llvm
           rm -rf "$RUNNER_TEMP/artifact"
-          # every symlink must resolve inside its own tree (ld.lld, clang, the framework's links), and no file may be a
-          # hard link: codesign writes a bundle's seal through them before make_package.py's own check runs
+          # every symlink must resolve inside its own tree (ld.lld, clang, the frameworks' links), and no file may
+          # be a hard link: make_package.py --assemble reads through them, and codesign writes through them
           in=$(realpath "$RUNNER_TEMP/in")
           find "$in" -type l | while IFS= read -r l; do
-            r=$(realpath "$l") || { echo "::error::a symlink points at nothing: $l"; exit 1; }
-            case "$r" in "$in"/dist/ff7nx-builder/*|"$in"/llvm/*) ;; *) echo "::error::$l points outside: $r"; exit 1 ;; esac
+            [ -e "$l" ] || { echo "::error::a symlink points at nothing: $l"; exit 1; }
+            r=$(realpath "$l")
+            case "$r" in "$in"/ff7-recomp-nx.app/*|"$in"/llvm/*) ;; *) echo "::error::$l points outside: $r"; exit 1 ;; esac
           done
           hl=$(find "$in" -type f -links +1 | head -5)
           [ -z "$hl" ] || { echo "::error::hard links in the hand-off: $hl"; exit 1; }
-          test -x "$RUNNER_TEMP/in/dist/ff7nx-builder/ff7nx-builder"
+          test -x "$RUNNER_TEMP/in/ff7-recomp-nx.app/Contents/MacOS/ff7-recomp-nx"
           test -L "$RUNNER_TEMP/in/llvm/bin/ld.lld"
 
       - name: the engine kits from the draft
@@ -324,10 +260,23 @@ jobs:
           gh release download "$TAG" --pattern "kit-switch1-$V.zip" --pattern "kit-switch2-$V.zip" --dir "$RUNNER_TEMP/kit"
           ls -l "$RUNNER_TEMP/kit"
 
-      # Developer ID signing: every Mach-O file of the bundle and of LLVM, hardened runtime, a secure timestamp, so that
-      # the package can be notarized and a downloaded copy opens without a Terminal step. The certificate lives in a
-      # throwaway keychain that is deleted when the step ends; the decoded .p12 only until it is imported.
-      - name: sign the bundle and LLVM (Developer ID)
+      # LLVM, the kits and the texts go into the app before it is signed: its signature covers every file in it
+      - name: make_package.py --assemble
+        run: |
+          python tools/release/make_package.py --os macos-arm64 --assemble --dist "$RUNNER_TEMP/in/ff7-recomp-nx.app" \
+            --llvm "$RUNNER_TEMP/in/llvm" --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" \
+            --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/app"
+
+      # Developer ID signing: every Mach-O file of the app, LLVM's in Contents/Resources too, then the app as a whole,
+      # hardened runtime, a secure timestamp, so that it can be notarized and a downloaded copy opens without a Terminal
+      # step. The certificate lives in a throwaway keychain that is deleted when the step ends; the decoded .p12 only
+      # until it is imported.
+      # No entitlements. The hardened runtime forbids libraries of another signer: every one here gets this signature,
+      # and the step checks that the team is the same. What else it forbids (memory that is writable and executable,
+      # DYLD_ variables) neither Python, its ctypes nor Qt's widgets needs: with this runtime and an ad-hoc signature,
+      # which has no team, both self-tests pass on a Mac with library validation alone switched off. The SD card and the
+      # local network need none outside the App Sandbox: macOS asks the player, with the texts in Info.plist.
+      - name: sign the app (Developer ID)
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -348,23 +297,28 @@ jobs:
           security import "$p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null
           rm -f "$p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kp" "$kc" >/dev/null
+          # shellcheck disable=SC2046  # one argument per keychain
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')
           [ -n "$id" ] || { echo "::error::no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
           security find-identity -v -p codesigning "$kc" | grep "$id"
 
-          app="$RUNNER_TEMP/in/dist/ff7nx-builder"
-          llvm="$RUNNER_TEMP/in/llvm"
+          app="$RUNNER_TEMP/app/ff7-recomp-nx.app"
+          main="$app/Contents/MacOS/ff7-recomp-nx"
           sign() { codesign --force --timestamp --options runtime --sign "$id" "$1"; }
-          # every regular file whose content is Mach-O (lib-dynload's .so files included), the deepest first;
-          # symlinks (ld.lld, clang, the framework's links) are left alone
-          find "$app" "$llvm" -type f -print0 | while IFS= read -r -d '' f; do
+          # every regular file whose content is Mach-O (Qt's frameworks hold some without a suffix), the deepest first.
+          # Symlinks (ld.lld, clang, the frameworks' links) are left alone, and so is the app's own program: codesign
+          # takes its path for the whole app, whose signature, the last one, is also this program's
+          find "$app" -type f ! -path "$main" -print0 | while IFS= read -r -d '' f; do
               kind=$(file -b "$f")
               case "$kind" in *Mach-O*) printf '%s\t%s\n' "$(tr -cd / <<< "$f" | wc -c)" "$f" ;; esac
             done | sort -t$'\t' -k1,1nr | cut -f2- > macho.txt
-          echo "$(wc -l < macho.txt) Mach-O files to sign"
-          for want in "^$app/ff7nx-builder\$" '/_internal/Python\.framework/Versions/[^/]*/Python$' \
-                      '/libcapstone\.dylib$' "^$llvm/bin/clang-[0-9]*\$" "^$llvm/bin/lld\$"; do
+          echo "$(wc -l < macho.txt) Mach-O files to sign, and the app"
+          for want in '/Contents/MacOS/ff7nx-builder$' '/libcapstone\.dylib$' '/libqcocoa\.dylib$' \
+                      '/Contents/Frameworks/(Python\.framework/Versions/[^/]*/Python|libpython3[.0-9]*\.dylib)$' \
+                      '/QtCore\.framework/Versions/[^/]*/QtCore$' '/QtGui\.framework/Versions/[^/]*/QtGui$' \
+                      '/QtWidgets\.framework/Versions/[^/]*/QtWidgets$' \
+                      '/Contents/Resources/llvm/bin/clang-[0-9]*$' '/Contents/Resources/llvm/bin/lld$'; do
             grep -Eq "$want" macho.txt || { echo "::error::no Mach-O file matches $want"; exit 1; }
           done
           while IFS= read -r f; do sign "$f"; done < macho.txt
@@ -372,26 +326,25 @@ jobs:
           find "$app" -type d -path '*.framework/Versions/*' -prune -print > bundles.txt
           [ -s bundles.txt ] || { echo "::error::no framework version folder found"; exit 1; }
           while IFS= read -r b; do sign "$b"; done < bundles.txt
+          sign "$app"
           while IFS= read -r f; do
             codesign --verify --strict "$f" || { echo "::error::signature check failed: $f"; exit 1; }
           done < macho.txt
           while IFS= read -r b; do
             codesign --verify --strict --deep "$b" || { echo "::error::bundle seal check failed: $b"; exit 1; }
           done < bundles.txt
-          info=$(codesign -dv --verbose=2 "$app/ff7nx-builder" 2>&1)
-          for want in 'Authority=Developer ID Application' 'flags=.*runtime' 'Timestamp='; do
-            grep -Eq "$want" <<< "$info" || { echo "::error::the builder's signature lacks $want"; exit 1; }
+          codesign --verify --deep --strict "$app" || { echo "::error::the app's seal check failed"; exit 1; }
+          team=$(codesign -dv --verbose=2 "$app" 2>&1 | grep '^TeamIdentifier=')
+          { echo "$app"; cat macho.txt; } | while IFS= read -r f; do
+            info=$(codesign -dv --verbose=2 "$f" 2>&1)
+            for want in '^Authority=Developer ID Application' 'flags=.*runtime' '^Timestamp=' "^$team\$"; do
+              grep -Eq "$want" <<< "$info" || { echo "::error::the signature of $f lacks $want"; exit 1; }
+            done
           done
 
-      - name: make_package.py
-        run: |
-          python tools/release/make_package.py --os "$OS_NAME" --dist "$RUNNER_TEMP/in/dist/ff7nx-builder" \
-            --llvm "$RUNNER_TEMP/in/llvm" --kit "$RUNNER_TEMP/kit/kit-switch1-$V.zip" \
-            --kit "$RUNNER_TEMP/kit/kit-switch2-$V.zip" --version "$V" --out "$RUNNER_TEMP/out"
-
-      # Apple's notarization of the zip players download; the job fails unless Apple accepts it. A zip cannot carry a
-      # stapled ticket: Gatekeeper looks the files up online the first time they open. No Python runs in this step.
-      - name: notarize the package
+      # Apple's notarization of the app, in a zip made for this alone; the job fails unless Apple accepts it. No Python
+      # runs in this step.
+      - name: notarize the app
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -404,31 +357,62 @@ jobs:
           sec=$(mktemp -d "$RUNNER_TEMP/notary.XXXXXXXX")
           key="$sec/notary.p8"
           trap 'rm -rf "$sec"' EXIT
+          ditto -c -k --keepParent "$RUNNER_TEMP/app/ff7-recomp-nx.app" "$RUNNER_TEMP/to-notarize.zip"
           printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
           auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
-          xcrun notarytool submit "$RUNNER_TEMP/out/$PKG.zip" "${auth[@]}" --wait --timeout 1h \
+          xcrun notarytool submit "$RUNNER_TEMP/to-notarize.zip" "${auth[@]}" --wait --timeout 1h \
             --output-format json | tee notary.json || true
           sub=$(plutil -extract id raw -o - notary.json 2>/dev/null || true)
           status=$(plutil -extract status raw -o - notary.json 2>/dev/null || true)
           [ -z "$sub" ] || xcrun notarytool log "$sub" "${auth[@]}" || true
           [ "$status" = Accepted ] || { echo "::error::notarization: ${status:-no status}"; exit 1; }
 
+      # Apple's ticket goes into the app (Contents/CodeResources, outside the signature): a player's Mac then opens it
+      # without asking Apple, offline too. Right after "Accepted" Apple may not hand the ticket out yet: a few tries.
+      - name: staple the ticket to the app
+        run: |
+          app="$RUNNER_TEMP/app/ff7-recomp-nx.app"
+          for try in 1 2 3 4 5 6; do
+            if xcrun stapler staple "$app"; then break; fi
+            [ "$try" -lt 6 ] || { echo "::error::the ticket could not be stapled"; exit 1; }
+            sleep 30
+          done
+          xcrun stapler validate "$app"
+          codesign --verify --deep --strict "$app"
+
+      - name: make_package.py --zip-app
+        run: |
+          python tools/release/make_package.py --zip-app "$RUNNER_TEMP/app/ff7-recomp-nx.app" --version "$V" \
+            --out "$RUNNER_TEMP/out"
+          unzip -Z1 "$RUNNER_TEMP/out/$PKG.zip" > names.txt
+          grep -Fxq ff7-recomp-nx.app/Contents/CodeResources names.txt \
+            || { echo "::error::the stapled ticket is not in the zip"; exit 1; }
+
       # unzipped as a player would: ditto is Archive Utility's engine
       - name: unzip
         run: ditto -x -k "$RUNNER_TEMP/out/$PKG.zip" "$RUNNER_TEMP/unzipped"
 
       # a downloaded copy, as Gatekeeper sees it: every file and folder carries a browser's quarantine flag (as Archive
-      # Utility leaves them). spctl must accept the builder, clang and lld as notarized; the self-test then runs the
-      # quarantined copy, which only proves something while assessments are enabled (the step requires it).
+      # Utility leaves them). The ticket and the seal must have come through the zip, and spctl must accept the app, and
+      # clang and lld in it, as notarized; the self-tests then run the quarantined copy, which only proves something
+      # while assessments are enabled (the step requires it).
+      # What can't be tested here: the first normal opening, a double-click in the Finder. macOS then asks the player
+      # whether to open an app from the internet, and may run it from a read-only copy elsewhere. A person tries that
+      # (docs/RELEASING.md, "Test the candidate").
       - name: Gatekeeper accepts a downloaded copy
         run: |
-          app="$RUNNER_TEMP/unzipped/$PKG"
+          app="$RUNNER_TEMP/unzipped/ff7-recomp-nx.app"
           q="0081;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
           find "$app" \( -type f -o -type d \) -exec xattr -w com.apple.quarantine "$q" {} +
-          xattr -p com.apple.quarantine "$app/ff7nx-builder"
+          xattr -p com.apple.quarantine "$app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
           spctl --status | tee spctl.txt
           grep -q 'assessments enabled' spctl.txt || { echo "::error::Gatekeeper assessments are disabled on this runner"; exit 1; }
-          for f in "$app/ff7nx-builder" "$app/llvm/bin/clang" "$app/llvm/bin/lld"; do
+          out=$(spctl --assess --type execute -vv "$app" 2>&1) || true
+          echo "$out"
+          grep -q 'source=Notarized Developer ID' <<< "$out" || { echo "::error::Gatekeeper refuses the app"; exit 1; }
+          for f in "$app/Contents/Resources/llvm/bin/clang" "$app/Contents/Resources/llvm/bin/lld"; do
             [ -e "$f" ] || { echo "::error::$f is not in the package"; exit 1; }
             # --type execute is for .app bundles ("does not seem to be an app"); a bare tool is assessed this way
             out=$(spctl --assess --type open --context context:primary-signature -vv "$f" 2>&1) || true
@@ -436,15 +420,20 @@ jobs:
             grep -q 'source=Notarized Developer ID' <<< "$out" || { echo "::error::Gatekeeper refuses $f"; exit 1; }
           done
 
-      - name: the unzipped package's --self-test
+      # the window opens on the runner's own screen session ("cocoa"), without appearing. If a runner has no such
+      # session, this fails and says so: nothing else is tried in its place
+      - name: the unzipped app's --self-test, the builder (both consoles) and the window
+        timeout-minutes: 15
         run: |
-          app="$RUNNER_TEMP/unzipped/$PKG"
-          ls -la "$app" "$app/llvm/bin" "$app/kit"
-          test -L "$app/llvm/bin/ld.lld"   # a symlink still: lld picks its flavour from its name
-          "$app/llvm/bin/ld.lld" --version
-          "$app/ff7nx-builder" --version
-          "$app/ff7nx-builder" --self-test --console switch1
-          "$app/ff7nx-builder" --self-test --console switch2
+          app="$RUNNER_TEMP/unzipped/ff7-recomp-nx.app/Contents"
+          bin="$app/MacOS"
+          ls -la "$app" "$bin" "$app/Resources" "$app/Resources/llvm/bin" "$app/Resources/kit"
+          test -L "$app/Resources/llvm/bin/ld.lld"   # a symlink still: lld picks its flavour from its name
+          "$app/Resources/llvm/bin/ld.lld" --version
+          "$bin/ff7nx-builder" --version
+          "$bin/ff7nx-builder" --self-test --console switch1
+          "$bin/ff7nx-builder" --self-test --console switch2
+          bash tools/release/window_check.sh "$bin/ff7-recomp-nx" cocoa
 
       - name: upload to the draft
         env:

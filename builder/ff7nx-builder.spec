@@ -2,7 +2,7 @@
 # PyInstaller spec of the packages' two programs: the window (ff7-recomp-nx, builder/ff7nx_window.py) and the
 # command-line builder it starts (ff7nx-builder, builder/ff7nx_build.py). The player's PC needs no Python and no Qt.
 #
-# Pinned in tools/release/requirements-release.in and .txt (.github/workflows/release.yml installs those, with hashes):
+# Pinned in tools/release/requirements-release.in and .txt (.github/actions/freeze installs those, with hashes):
 #   PyInstaller 6.22.3, pyinstaller-hooks-contrib 2026.11, on CPython 3.12 (the release: actions/setup-python 3.12)
 #   capstone==5.0.7, pefile==2024.8.26 (the lift's packages: the versions the reference lift ran with)
 #   PySide6-Essentials==6.8.3, shiboken6==6.8.3 (the window), certifi==2026.11.20 (its update check)

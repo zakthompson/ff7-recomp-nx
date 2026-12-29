@@ -1,5 +1,8 @@
 # The builder's and the release tools' tests, on Linux and Windows (the macOS run is the developer's: tools/nx_check.sh).
 # They need no devkitPro, LLVM or game: the toolchain and the kit are fakes (tests/builder/conftest.py).
+# For a pull request also the real Windows and Linux packages, made as a release makes them (.github/actions/freeze and
+# package) but with the engine kits of the latest published release, whose version they carry, then tested and kept for
+# a week as artifacts: for a try on a real PC, not for players. No secret is needed: a fork's pull request runs it all.
 name: ci
 
 on:
@@ -35,7 +38,83 @@ jobs:
           python --version
           python -m pip --version
           python -m pip install pytest==9.2.0 pyftpdlib==2.2.0 capstone==5.0.7 pefile==2024.8.26 distlib==0.4.5
+          python -m pip install PySide6-Essentials==6.8.3 certifi==2026.11.20
+      - name: the libraries that Qt loads (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libglib2.0-0 libxkbcommon0 libdbus-1-3 \
+            libfontconfig1
       - name: pytest
         env:
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q tests/builder tests/release
+        run: python -m pytest -q tests/builder tests/release --ignore=tests/builder/gui
+      # on its own: without Qt test_window.py skips itself. The import says why there is none, and a folder that only
+      # skips has no test to run, which pytest calls a failure (exit code 5)
+      - name: pytest, the window (it opens without a screen)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -c "import certifi, PySide6.QtWidgets"
+          python -m pytest -q -rs tests/builder/gui
+
+  package:
+    name: package (${{ matrix.os_name }})
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_name: windows-x64
+          - runner: ubuntu-22.04
+            os_name: linux-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # public files. "Latest" is GitHub's word for the newest release that is neither a draft nor a candidate
+      - id: kits
+        name: the engine kits of the latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ "$tag" =~ ^nx-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the latest release is $tag, not an nx-v one"; exit 1; }
+          V=${tag#nx-v}
+          gh release download "$tag" --pattern "kit-switch1-$V.zip" --pattern "kit-switch2-$V.zip" \
+            --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/kit"
+          cd "$RUNNER_TEMP/kit"
+          awk -v a="kit-switch1-$V.zip" -v b="kit-switch2-$V.zip" '$2 == a || $2 == b' SHA256SUMS.txt > ../kits.sha256
+          [ "$(wc -l < ../kits.sha256)" -eq 2 ] || { echo "::error::$tag's SHA256SUMS.txt doesn't name both kits"; exit 1; }
+          sha256sum --check --strict ../kits.sha256
+          rm SHA256SUMS.txt
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: freeze
+        uses: ./.github/actions/freeze
+        with:
+          os-name: ${{ matrix.os_name }}
+          version: ${{ steps.kits.outputs.version }}
+      - id: package
+        name: package
+        uses: ./.github/actions/package
+        with:
+          os-name: ${{ matrix.os_name }}
+          version: ${{ steps.kits.outputs.version }}
+
+      - name: keep the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-package-${{ matrix.os_name }}
+          path: ${{ steps.package.outputs.zip }}
+          retention-days: 7
+          if-no-files-found: error

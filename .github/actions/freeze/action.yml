@@ -1,0 +1,125 @@
+# The window and the builder as programs for the system it runs on, from the checked-out tree, with the LLVM they need:
+# what release.yml (all three systems) and ci.yml (Windows, Linux) do alike before they pack. release.yml checks out the
+# tag first, so a release uses the tag's copy of this file. It runs third-party code (pip, PyInstaller) and is given no
+# secret and no token.
+#
+# It leaves in $RUNNER_TEMP: dist/ (what builder/ff7nx-builder.spec's header says) and llvm/.
+name: freeze the window and the builder
+description: PyInstaller's programs in $RUNNER_TEMP/dist and their LLVM in $RUNNER_TEMP/llvm, checked
+inputs:
+  os-name:
+    description: windows-x64, macos-arm64 or linux-x64
+    required: true
+  version:
+    description: the version the programs say they have (the nx-v tag's, without nx-v)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: the pinned PyInstaller, capstone, pefile, Qt and certifi (builder/ff7nx-builder.spec's header), hash-checked
+      shell: bash
+      run: |
+        python --version
+        python -m pip --version
+        python -m pip install --require-hashes --only-binary=:all: -r tools/release/requirements-release.txt
+
+    - name: the builder's version
+      shell: bash
+      env:
+        V: ${{ inputs.version }}
+      run: |
+        cat > builder/ff7nx/version.py <<EOF
+        """The builder's own version, written by .github/actions/freeze when the package is made."""
+        BUILDER_VERSION = "$V"
+        EOF
+        cat builder/ff7nx/version.py
+
+    - name: LLVM
+      shell: bash
+      env:
+        OS_NAME: ${{ inputs.os-name }}
+      run: python tools/nx/fetch_llvm.py --os "$OS_NAME" --dest "$RUNNER_TEMP/llvm"
+
+    # a clean PC may lack the Visual C++ runtime (VCRUNTIME140, MSVCP140): clang and ld.lld must not need it
+    - name: LLVM's DLLs are Windows' own (tools/release/pe_imports.py)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        shopt -s nullglob
+        pe=("$RUNNER_TEMP"/llvm/bin/*.exe "$RUNNER_TEMP"/llvm/bin/*.dll)
+        if [ "${#pe[@]}" -lt 2 ]; then
+          echo "::error::llvm/bin holds ${#pe[@]} PE files, not clang.exe and ld.lld.exe"
+          exit 1
+        fi
+        python tools/release/pe_imports.py "${pe[@]}"
+
+    # The xcb and xkbcommon libraries: PyInstaller takes them from this machine, and leaves out in silence what isn't
+    # there; a player's Linux may lack them, and then no window opens. The rest is what Qt itself loads while it is
+    # looked through and tested, and the package leaves that to the player's system (tools/release/qt_parts.py); xvfb is
+    # the self-test's screen. The names are Ubuntu 22.04's.
+    - name: the libraries that Qt's X11 plugin loads (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render0 libxcb-render-util0 \
+          libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 libxcb-xkb1 libxkbcommon0 \
+          libxkbcommon-x11-0 libdbus-1-3 libegl1 libfontconfig1 libgl1 libglib2.0-0 libgtk-3-0 libwayland-client0 \
+          libwayland-cursor0 libwayland-egl1 libx11-xcb1 xvfb
+
+    - name: PyInstaller
+      shell: bash
+      run: |
+        pyinstaller --noconfirm --distpath "$RUNNER_TEMP/dist" --workpath "$RUNNER_TEMP/pyi-work" \
+          builder/ff7nx-builder.spec
+
+    - name: capstone's native library is bundled
+      shell: bash
+      env:
+        BUNDLE: ${{ runner.os == 'macOS' && 'ff7-recomp-nx.app' || 'ff7-recomp-nx' }}
+      run: |
+        find "$RUNNER_TEMP/dist/$BUNDLE" -iname '*capstone*' -type f | tee "$RUNNER_TEMP/capstone.txt"
+        grep -Eq '(libcapstone\.(dylib|so)|capstone\.dll)$' "$RUNNER_TEMP/capstone.txt"
+
+    # on macOS by content: Qt's frameworks hold libraries whose names have no suffix (QtCore)
+    - name: the bundle's native libraries (check them against THIRD-PARTY-NOTICES.md)
+      shell: bash
+      env:
+        BUNDLE: ${{ runner.os == 'macOS' && 'ff7-recomp-nx.app' || 'ff7-recomp-nx' }}
+      run: |
+        cd "$RUNNER_TEMP/dist/$BUNDLE"
+        if [ "$RUNNER_OS" = macOS ]; then
+          find . -type f -print0 | while IFS= read -r -d '' f; do
+            case "$(file -b "$f")" in *Mach-O*) echo "${f#./}" ;; esac
+          done | sort
+        else
+          find . -type f \( -name '*.so' -o -name '*.so.*' -o -iname '*.dll' -o -name '*.pyd' \) | sed 's|^\./||' | sort
+        fi
+
+    # each xcb and xkbcommon library that Qt's X11 plugin, or its half in lib/, asks for by name. libxcb itself is every
+    # desktop's own, and stays out
+    - name: the libraries for X11 windows are bundled (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP/dist/ff7-recomp-nx/files"
+        echo "in files/ itself:"
+        find . -maxdepth 1 -name '*.so*' | sed 's|^\./|  |' | sort
+        readelf -d PySide6/Qt/lib/libQt6XcbQpa.so.6 PySide6/Qt/plugins/platforms/libqxcb.so \
+          | sed -nE 's/.*\(NEEDED\).*\[(lib(xcb-|xkbcommon)[^]]*)\].*/\1/p' | sort -u > "$RUNNER_TEMP/xcb.txt"
+        grep -Fxq libxcb-cursor.so.0 "$RUNNER_TEMP/xcb.txt" || { echo "::error::Qt's X11 plugin was not read"; exit 1; }
+        missing=$(while IFS= read -r n; do [ -e "$n" ] || echo "$n"; done < "$RUNNER_TEMP/xcb.txt" | tr '\n' ' ')
+        [ -z "$missing" ] || { echo "::error::not in the bundle: $missing(install their packages before PyInstaller)"; exit 1; }
+
+    # the self-test can't show this: GitHub's machine has the Visual C++ runtime, a clean PC may not
+    - name: the bundle's DLLs are its own or Windows' (tools/release/pe_imports.py)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        python tools/release/pe_imports.py --bundle "$RUNNER_TEMP/dist/ff7-recomp-nx" "$RUNNER_TEMP/dist/ff7nx-builder"
