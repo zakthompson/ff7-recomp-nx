@@ -61,6 +61,7 @@ def test_parse_vdf_libraryfolders():
 def fake_ff7(game_dir):
     write(os.path.join(game_dir, "ff7", "resources", "ff7_1.02", "ff7_en"), FAKE_EXE)
     make_data(os.path.join(game_dir, "ff7", "workingdir", "data"))
+    write(os.path.join(game_dir, "ff7", "workingdir", "ff7input.cfg"))
 
 
 def vdf_for(libs):
@@ -89,6 +90,33 @@ def test_find_ff7_skips_a_folder_that_fails_the_check(tmp_path):
           b"another release")
     assert steam.find_ff7([root]) == []
     assert steam.find_ff7([str(tmp_path / "no-steam-here")]) == []
+
+
+def test_find_copies_names_an_unusable_copy(tmp_path):
+    root, lib2 = str(tmp_path / "Steam"), str(tmp_path / "SteamLibrary")
+    write(os.path.join(root, "steamapps", "libraryfolders.vdf"),
+          vdf_for([(root, ["39140"]), (lib2, ["39140"])]).encode())
+    old = os.path.join(root, "steamapps", "common", "FINAL FANTASY VII")   # the first library: the 2013 Edition
+    write(os.path.join(old, "ff7_en.exe"), b"2013 edition exe")
+    new = os.path.join(lib2, "steamapps", "common", "FINAL FANTASY VII")
+    fake_ff7(new)
+    good, bad = steam.find_copies([root])   # the usable one first, though Steam lists it second
+    assert (good.path, good.install.root, good.reason) == (new, new, "")
+    assert (bad.path, bad.install) == (old, None) and "2013 Edition" in bad.reason
+    assert steam.find_ff7([root]) == [new]
+
+
+def test_find_copies_names_a_copy_that_cannot_be_read(tmp_path, monkeypatch):
+    root = str(tmp_path / "Steam")
+    write(os.path.join(root, "steamapps", "libraryfolders.vdf"), vdf_for([(root, ["39140"])]).encode())
+    game = os.path.join(root, "steamapps", "common", "FINAL FANTASY VII")
+    fake_ff7(game)
+
+    def unreadable(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(steam.check, "check_install", unreadable)
+    assert steam.find_copies([root]) == [steam.Copy(game, None, f"{game} could not be read (Permission denied).")]
 
 
 def test_find_ff7_old_vdf_uses_the_app_manifest(tmp_path):

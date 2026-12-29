@@ -43,6 +43,7 @@ def steam_install(tmp_path):
     root = tmp_path / "FINAL FANTASY VII Steam Edition"
     write(str(root / "ff7" / "resources" / "ff7_1.02" / "ff7_en"), FAKE_EXE)
     make_data(str(root / "ff7" / "workingdir" / "data"))
+    write(str(root / "ff7" / "workingdir" / "ff7input.cfg"), b"cfg")
     return root
 
 

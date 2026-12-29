@@ -66,6 +66,23 @@ def test_cli_build_and_rebuild(install, kit_dir, llvm_dir, tmp_path, capsys):
     assert sha(out) == sha(out2)
 
 
+def test_english_is_always_built():
+    assert ff7nx_build.languages("fr") == ("en", "fr")
+    assert ff7nx_build.languages("fr,de") == ("en", "fr", "de")
+    assert ff7nx_build.languages("de,en") == ("en", "de")
+
+
+@pytest.mark.parametrize("given,added", [("fr", True), ("en,fr", False)])
+def test_cli_says_when_english_is_added(install, kit_dir, llvm_dir, tmp_path, capsys, given, added):
+    for code in ("en", "fr"):
+        write(str(install / "ff7" / "workingdir" / "data" / f"lang-{code}" / "x.bin"))
+    assert run(args(kit_dir, install, tmp_path, "--languages", given), llvm_dir) == 0
+    line = "[builder] stage: English is added to the languages: the game does not start without its files"
+    assert lines(capsys).splitlines().count(line) == added
+    data = tmp_path / "out" / "sd" / "ff7-recomp-nx" / "game" / "data"
+    assert (data / "lang-en" / "x.bin").is_file() and (data / "lang-fr" / "x.bin").is_file()
+
+
 def test_cli_bad_input_exit2_writes_nothing(kit_dir, llvm_dir, tmp_path, capsys):
     empty = tmp_path / "not-ff7"
     empty.mkdir()

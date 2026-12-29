@@ -101,12 +101,19 @@ def ftp_target(s):
                                          f"{guided.FTP_EXAMPLE})") from None
 
 
+class Languages(tuple):
+    """--languages' value: the languages staged, and whether English was added to those asked for."""
+    english_added = False
+
+
 def languages(s):
-    langs = tuple(x.strip() for x in s.split(",") if x.strip())
-    unknown = [x for x in langs if x not in stage.ALL_LANGS]
-    if not langs or unknown:
+    asked = [x.strip() for x in s.split(",") if x.strip()]
+    unknown = [x for x in asked if x not in stage.ALL_LANGS]
+    if not asked or unknown:
         raise argparse.ArgumentTypeError(f"{s!r}: the languages are a comma-separated list of "
                                          f"{', '.join(stage.ALL_LANGS)}")
+    langs = Languages(dict.fromkeys(["en", *asked]))   # English always: the game does not start without its files
+    langs.english_added = "en" not in asked
     return langs
 
 
@@ -494,10 +501,6 @@ def _build(a, env, log):
     # check: the FF7 folder
     try:
         inst = check.check_install(a.ff7)
-        cfg = os.path.join(os.path.dirname(inst.data), "ff7input.cfg")
-        if not os.path.isfile(cfg):
-            raise check.InputError(f"The pad configuration {cfg} was not found beside the game's data folder. "
-                                   "Is this the FINAL FANTASY VII (Steam) folder?")
     except check.InputError as e:
         return log.fail(EXIT_INPUT, "check", e)
     except OSError as e:
@@ -569,6 +572,8 @@ def _build(a, env, log):
         log(f"nro: {lr.nro} ({os.path.getsize(lr.nro)} bytes{'' if lr.changed else ', the same as the last build'})")
 
         step = "stage"
+        if getattr(a.languages, "english_added", False):   # the default (stage.DEFAULT_LANGS) is a plain tuple
+            log("stage: English is added to the languages: the game does not start without its files")
         sd = os.path.join(kit.root, "sd")
         src = stage.StageSources(install=inst, nro=lr.nro, shaders=os.path.join(sd, "shaders"), misc=sd,
                                  var7h=os.path.join(sd, "7thHeaven.var"))

@@ -15,6 +15,16 @@ def test_check_steam_layout_accepted(steam_install):
     assert i.sha1 == sha1(FAKE_EXE)
     assert i.exe.endswith(os.path.join("ff7_1.02", "ff7_en"))
     assert i.data.endswith(os.path.join("workingdir", "data"))
+    assert i.cfg == os.path.join(os.path.dirname(i.data), "ff7input.cfg")
+
+
+def test_missing_pad_configuration_is_refused(steam_install):
+    cfg = steam_install / "ff7" / "workingdir" / "ff7input.cfg"
+    os.unlink(cfg)
+    with pytest.raises(check.InputError) as e:
+        check.check_install(str(steam_install))
+    assert str(e.value) == (f"The pad configuration {cfg} was not found beside the game's data folder. "
+                            "Is this the FINAL FANTASY VII (Steam) folder?")
 
 
 def test_check_none_found(tmp_path):
@@ -27,6 +37,7 @@ def test_check_none_found(tmp_path):
 def test_check_search_layout_found(tmp_path):
     write(str(tmp_path / "GOG Games" / "FF7" / "ff7_en.exe"), FAKE_EXE)
     make_data(str(tmp_path / "Other" / "stuff" / "Data"))
+    write(str(tmp_path / "Other" / "stuff" / "ff7input.cfg"))
     i = check_install(str(tmp_path))
     assert i.layout == "search"
     assert i.exe.endswith("ff7_en.exe")
@@ -92,6 +103,7 @@ def test_check_case_insensitive(tmp_path):
     # one casing of the folder only (a case-sensitive filesystem would otherwise hold both field/ and FIELD/)
     os.rename(data / "field", data / "FIELD")
     write(str(data / "FIELD" / "Char.LGP"))
+    write(str(data.parent / "ff7input.cfg"))
     assert sorted(os.listdir(data / "FIELD")) == ["Char.LGP", "flevel.lgp"]
     i = check_install(str(root))
     assert i.layout == "steam"
@@ -101,6 +113,7 @@ def test_check_spaces_and_unicode(tmp_path):
     root = tmp_path / "FINAL FANTASY VII Öß Steam"
     write(str(root / "ff7" / "resources" / "ff7_1.02" / "ff7_en"), FAKE_EXE)
     make_data(str(root / "ff7" / "workingdir" / "data"))
+    write(str(root / "ff7" / "workingdir" / "ff7input.cfg"))
     assert check_install(str(root)).layout == "steam"
 
 

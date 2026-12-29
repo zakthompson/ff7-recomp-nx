@@ -1,5 +1,6 @@
-"""The builder's first input check: the player's FF7 folder. Only the Steam 1.02 exe is accepted (ruling M4a-R9);
-the search follows the launcher's GameInstall.importGame (Steam's places, then a recursive search)."""
+"""The builder's first input check, the whole of it: the player's FF7 folder (the game's exe, its data and the pad
+configuration beside them). Only the Steam 1.02 exe is accepted (ruling M4a-R9); the search follows the launcher's
+GameInstall.importGame (Steam's places, then a recursive search)."""
 import hashlib
 import os
 from dataclasses import dataclass
@@ -33,6 +34,11 @@ class Install:
     data: str
     sha1: str
     layout: str   # "steam": both found in Steam's places; "search": found by the recursive search
+
+    @property
+    def cfg(self) -> str:
+        """The pad configuration, ff7input.cfg, beside the data folder."""
+        return os.path.join(os.path.dirname(self.data), "ff7input.cfg")
 
 
 def _child(d, name):
@@ -148,4 +154,8 @@ def check_install(root: str) -> Install:
     if missing:
         raise InputError(f"The game's data folder {data} is incomplete. Missing: {', '.join(missing)}.")
     layout = "steam" if found[0] in steam_exes and data in steam_datas else "search"
-    return Install(root=root, exe=found[0], data=data, sha1=found[1], layout=layout)
+    install = Install(root=root, exe=found[0], data=data, sha1=found[1], layout=layout)
+    if not os.path.isfile(install.cfg):
+        raise InputError(f"The pad configuration {install.cfg} was not found beside the game's data folder. "
+                         "Is this the FINAL FANTASY VII (Steam) folder?")
+    return install

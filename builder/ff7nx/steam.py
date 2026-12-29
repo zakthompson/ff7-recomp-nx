@@ -1,13 +1,15 @@
 """Finding the player's FINAL FANTASY VII through Steam, for the guided start (guided.py).
 
 steam_roots() lists the Steam folders where Steam is usually installed on this platform (Windows: the registry's
-SteamPath, then %ProgramFiles(x86)%\\Steam); find_ff7() reads each one's steamapps/libraryfolders.vdf (parse_vdf, a
-small KeyValues reader), and keeps the libraries listing FF7 (app 39140) whose steamapps/common/FINAL FANTASY VII
-passes check.check_install. Nothing here is required: a player whose game is elsewhere pastes its folder.
+SteamPath, then %ProgramFiles(x86)%\\Steam); find_copies() reads each one's steamapps/libraryfolders.vdf (parse_vdf,
+a small KeyValues reader), and checks steamapps/common/FINAL FANTASY VII (check.check_install) in the libraries listing
+FF7 (app 39140): a copy that can't be used is kept with the reason, and find_ff7() is the usable ones' folders. Nothing
+here is required: a player whose game is elsewhere pastes its folder.
 """
 import ntpath
 import os
 import posixpath
+from dataclasses import dataclass
 
 from . import check
 
@@ -175,9 +177,17 @@ def _read(path):
         return None
 
 
-def find_ff7(roots: list) -> list:
-    """The FF7 folders in these Steam folders' libraries that pass check.check_install, each once."""
-    found, seen = [], set()
+@dataclass
+class Copy:
+    """A FF7 folder Steam has: install when it can be used, else None and the reason why not."""
+    path: str
+    install: check.Install | None
+    reason: str
+
+
+def find_copies(roots: list) -> list:
+    """The FF7 folders in these Steam folders' libraries, each once: the usable ones first."""
+    copies, seen = [], set()
     for root in roots:
         steamapps = check._child(root, "steamapps") if os.path.isdir(root) else None
         if not steamapps:
@@ -202,8 +212,14 @@ def find_ff7(roots: list) -> list:
                 continue
             seen.add(k)
             try:
-                check.check_install(game)
-            except (check.InputError, OSError):
-                continue
-            found.append(game)
-    return found
+                copies.append(Copy(game, check.check_install(game), ""))
+            except check.InputError as e:
+                copies.append(Copy(game, None, str(e)))
+            except OSError as e:
+                copies.append(Copy(game, None, f"{game} could not be read ({e.strerror or e})."))
+    return sorted(copies, key=lambda c: c.install is None)   # stable: Steam's order within each
+
+
+def find_ff7(roots: list) -> list:
+    """The folders of find_copies' usable copies."""
+    return [c.path for c in find_copies(roots) if c.install]
