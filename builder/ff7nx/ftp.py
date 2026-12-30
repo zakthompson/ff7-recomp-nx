@@ -10,6 +10,7 @@ name on the card only once it is whole (Conn.put), and what the card is known to
 (Pushed, open_pushed).
 """
 import calendar
+import contextlib
 import ftplib
 import hashlib
 import io
@@ -17,6 +18,8 @@ import json
 import os
 import posixpath
 import re
+import socket
+import struct
 import sys
 import time
 import uuid
@@ -64,9 +67,31 @@ def _abs(remote):
     return posixpath.normpath("/" + remote.lstrip("/")) if remote not in ("", "/") else "/"
 
 
+class ConsoleFTP(ftplib.FTP):
+    """ftplib's FTP, which closes the data connections that the server sends on with a reset. The server closes those
+    first, so its side of each stays in TIME_WAIT for a while, and the console has very little memory for sockets:
+    after 7 quick MLSD or RETR the Switch 1's sys-ftpd accepts the next data connection, but its "150" never comes, and
+    the push timed out (the server answers again after 6 to 10 s). The reset ends TIME_WAIT at once: 120 MLSD in a row
+    without a stall (measured 2026-12-29). By then all the data is read; a close before the end is an abort anyway.
+    Never for STOR: a reset could throw away what the card hasn't got yet, and there the PC closes first (120 in a row
+    without a stall too)."""
+    resets = True       # False: this server takes a reset for a broken transfer (Conn._read)
+    was_reset = False   # whether a data connection got the option since the caller last cleared this
+
+    def ntransfercmd(self, cmd, rest=None):
+        conn, size = super().ntransfercmd(cmd, rest)
+        if self.resets and cmd.split(" ")[0].upper() in ("MLSD", "NLST", "LIST", "RETR"):
+            # struct linger (on, 0 seconds): two unsigned shorts on Windows, two ints elsewhere
+            linger = struct.pack("HH" if sys.platform == "win32" else "ii", 1, 0)
+            with contextlib.suppress(OSError):   # the connection is gone already: the read says so
+                conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                self.was_reset = True
+        return conn, size
+
+
 class Conn:
     def __init__(self, host, port, user="anonymous", password="", timeout=30.0):
-        self.ftp = ftplib.FTP()
+        self.ftp = ConsoleFTP()
         feat = set()
         try:
             self.ftp.connect(host, port, timeout=timeout)
@@ -107,13 +132,27 @@ class Conn:
             self._said.add(msg)
             print(f"ftp: {msg}", file=sys.stderr)
 
+    def _read(self, read):
+        """read(), which does one listing or RETR and can be done again from its start. A server may take the reset at
+        the end (ConsoleFTP) for a broken transfer and answer 426 or the like: then this connection goes on without
+        resets, and read() is called once more. A refusal before any data has nothing to do with that."""
+        self.ftp.was_reset = False
+        try:
+            return read()
+        except REFUSED as e:
+            if not self.ftp.was_reset:
+                raise
+            self.ftp.resets = False
+            self.note(f"a transfer ended with an error ({e}): asked again, and no more resets on this connection")
+            return read()
+
     # remote metadata ------------------------------------------------------------------------
     def list_dir(self, rdir):
         """{name: (type, size, mtime or None)} via MLSD, or None if the folder is missing.
         Only with MLSD; without it, callers use stat()."""
         try:
             out = {}
-            for name, facts in self.ftp.mlsd(rdir):
+            for name, facts in self._read(lambda: list(self.ftp.mlsd(rdir))):
                 t = facts.get("type", "").lower()
                 if t in ("cdir", "pdir") or name in (".", ".."):
                     continue
@@ -202,14 +241,19 @@ class Conn:
         can_tell = _can_tell(self)
         if can_tell and not self.exists(remote):
             return None
-        blocks = []
-        try:
+
+        def read():
+            blocks = []
             self.ftp.retrbinary(f"RETR {remote}", blocks.append)
+            return b"".join(blocks)
+
+        try:
+            data = self._read(read)
         except REFUSED as e:
             if not can_tell and _none_there(e):
                 return None
             raise Unreadable(f"{remote}: {e}") from e
-        return b"".join(blocks).decode("utf-8", errors="replace")
+        return data.decode("utf-8", errors="replace")
 
     def write_text(self, remote, text, replace=True):
         """Write a small remote file, as put does."""
@@ -220,9 +264,13 @@ class Conn:
         parent = os.path.dirname(os.path.abspath(local))
         os.makedirs(parent, exist_ok=True)
         tmp = local + ".part"
-        try:
+
+        def read():
             with open(tmp, "wb") as f:
                 self.ftp.retrbinary(f"RETR {remote}", f.write)
+
+        try:
+            self._read(read)
             os.replace(tmp, local)
         except BaseException:
             if os.path.exists(tmp):

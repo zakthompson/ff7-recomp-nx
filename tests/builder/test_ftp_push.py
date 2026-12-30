@@ -28,10 +28,37 @@ pytestmark = pytest.mark.filterwarnings("ignore:write permissions assigned to an
 ID = "/ff7-recomp-nx/card-id.txt"
 
 
+SENDS = ("MLSD", "NLST", "LIST", "RETR")   # the commands whose data the server sends
+
+
+def how_closed(sock, flags=0):
+    """How the client closed its side: "reset", "closed", or None if it hasn't yet."""
+    try:
+        return None if sock.recv(1, flags) else "closed"
+    except ConnectionResetError:
+        return "reset"
+    except (BlockingIOError, TimeoutError):
+        return None
+
+
 class Data(DTPHandler):
     ac_in_buffer_size = 1024   # so that a cut comes near its byte
+    client = None   # how_closed, of a STOR
+
+    def close(self):
+        if not self._closed and self.transfer_finished:
+            console = self.cmd_channel.console
+            if not self.receive:   # the server closes first; the client's answer to that is what matters
+                self.socket.shutdown(socket.SHUT_WR)
+                self.socket.settimeout(5)
+                self.client = how_closed(self.socket)
+            console.ends.append((self.cmd, self.client))
+            if self.client == "reset" and console.dislikes_resets:
+                self._resp = ("426 Connection closed; transfer aborted.", logging.getLogger("pyftpdlib").debug)
+        super().close()
 
     def handle_read(self):
+        self.client = how_closed(self.socket, socket.MSG_PEEK)
         super().handle_read()
         cut = self.cmd_channel.console.cut
         if cut is not None and self.tot_bytes_received >= cut:
@@ -58,6 +85,9 @@ class Handler(FTPHandler):
             return self.close()
         if how == "refuse":
             return self.respond("550 refused by the test")
+        if cmd in SENDS + ("STOR",) and c.sockets is not None:
+            if len([e for e in c.ends if e[0] in SENDS and e[1] != "reset"]) >= c.sockets:
+                return   # no "150", as the console with its sockets in TIME_WAIT
         super().process_command(cmd, *args, **kw)
 
     def ftp_RETR(self, path):
@@ -74,11 +104,14 @@ class Handler(FTPHandler):
 class Console:
     """An FTP server on localhost over root. log: the commands it got, (command, path on the card). fault: None, or
     called with each command before it runs: "drop", "refuse" or None. cut: the bytes of a STOR after which
-    the connection goes."""
+    the connection goes. ends: (command, "reset" or "closed") for each whole transfer, how the client closed its data
+    connection. dislikes_resets: a reset gets 426. sockets: None, or how many data connections that the server closed
+    first, without a reset from the client, it bears before it stands still."""
 
     def __init__(self, root):
         self.root = os.path.realpath(root)
         self.log, self.fault, self.cut = [], None, None
+        self.ends, self.dislikes_resets, self.sockets = [], False, None
         auth = DummyAuthorizer()
         auth.add_anonymous(self.root, perm="elradfmwMT")
         self.srv = FTPServer(("127.0.0.1", 0), type("H", (Handler,), {"authorizer": auth, "console": self}),
@@ -472,6 +505,63 @@ def test_read_and_write_text(card, tmp_path):
             conn.close()
 
 
+# ---- the console's few sockets
+
+def test_only_what_the_server_sends_ends_with_a_reset(console, card, tmp_path):
+    big = os.urandom(3_000_000)
+    out = new_out(tmp_path / "out", {"app/a.bin": big, "app/empty": b""}, {TOML: b"ours"})
+    console.push(out)
+    console.push(out)   # this one reads the card's id
+    with ftp.connect("127.0.0.1", console.port) as conn:
+        conn.get("/app/a.bin", str(tmp_path / "back"))
+        conn.ftp.retrlines("LIST /app", lambda line: None)
+        conn.ftp.nlst("/app")
+    assert (tmp_path / "back").read_bytes() == files_of(card[1])["app/a.bin"] == big
+    assert {cmd for cmd, _ in console.ends} == {"STOR", *SENDS}
+    assert {(cmd, how) for cmd, how in console.ends} == {("STOR", "closed"), *((cmd, "reset") for cmd in SENDS)}
+
+
+def test_a_push_of_many_folders_does_not_use_up_the_consoles_sockets(console, card, tmp_path, monkeypatch):
+    monkeypatch.setattr(ftp, "connect", lambda host, port: ftp.Conn(host, port, timeout=2))
+    console.sockets = 7
+    out = new_out(tmp_path / "out", {f"app/{n}/a.bin": b"1" for n in range(20)})
+    assert console.push(out).uploaded == 20
+    assert console.push(out).skipped == 20
+
+
+def test_a_server_that_dislikes_resets_gets_a_whole_push(console, card, tmp_path):
+    console.dislikes_resets = True
+    out = new_out(tmp_path / "out", {"app/a.bin": b"1", "app/b.bin": b"2"}, {TOML: b"ours"})
+    fill(card[1], {TOML: b"theirs"})
+    for uploaded in (2, 0):
+        console.ends.clear()
+        rep = console.push(out)
+        assert (rep.uploaded, rep.kept) == (uploaded, 1)
+        # one reset for each connection: the listing is asked again, and the rest goes without
+        assert [how for _, how in console.ends].count("reset") == 1 and console.ends[0] == ("MLSD", "reset")
+    assert files_of(card[1]).items() >= {"app/a.bin": b"1", "app/b.bin": b"2", TOML: b"theirs"}.items()
+
+
+def test_a_read_is_repeated_whole_without_a_reset(console, card, tmp_path):
+    console.dislikes_resets = True
+    fill(card[1], {"t.txt": b"text", "a.bin": b"x" * 100_000})
+    with ftp.connect("127.0.0.1", console.port) as conn:
+        conn.has_mlsd = False   # so that the read is the first transfer
+        assert conn.read_text("/t.txt") == "text"
+    with ftp.connect("127.0.0.1", console.port) as conn:
+        conn.get("/a.bin", str(tmp_path / "back"))
+    assert (tmp_path / "back").read_bytes() == b"x" * 100_000
+    assert console.ends == [("RETR", "reset"), ("RETR", "closed")] * 2
+
+
+def test_a_refusal_before_the_data_does_not_end_the_resets(console, card):
+    with ftp.connect("127.0.0.1", console.port) as conn:
+        assert conn.list_dir("/none") is None
+        assert conn.list_dir("/") == {}
+    assert [c for c in console.log if c[0] == "MLSD"] == [("MLSD", "/none"), ("MLSD", "/")]
+    assert console.ends == [("MLSD", "reset")]
+
+
 # ---- a break at every point there is
 
 class FolderFTP:
@@ -585,7 +675,7 @@ class Breaks:
         self.card, self.out, self.other = (tmp_path / n for n in ("card", "out", "other"))
         self.way = way
         self.ftp = type("FTP", (FolderFTP,), {"root": str(self.card), "steps": []})
-        monkeypatch.setattr(ftplib, "FTP", self.ftp)
+        monkeypatch.setattr(ftp, "ConsoleFTP", self.ftp)
 
     def go(self, out=None, way=None):
         out = str(out or self.out)

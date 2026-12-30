@@ -2399,6 +2399,10 @@ log lines are the `ftp:` ones below, appended to `<out>/builder.log` (the build'
     volume, copies otherwise (said once), and copies always with `--copy` (M4a-R17);
   - `ftp: U uploaded, S unchanged, K seed files kept`: with `--ftp HOST:PORT`, `ff7nx/ftp.py`'s `push` (`sd/`,
     then `sd-seed/` only where the card has none; `--reseed` overwrites them and needs `--ftp`).
+    Listings and reads (MLSD, LIST, NLST, RETR) end with a reset of the data connection (`ConsoleFTP`): the server
+    closes those first, and after 7 quick ones the Switch 1's sys-ftpd stood still for 6 to 10 s with its sockets in
+    TIME_WAIT (2026-12-29; with the reset 120 in a row went through). Uploads close normally. A server that answers
+    the reset with an error (426) is asked again, without resets for the rest of that connection.
   Until check, kit and toolchain have all passed nothing is lifted, compiled or staged: the only writes are a zip
   kit's unpack and `builder.log` (when `--out` exists already).
 - **Exit codes:** 0 done; 1 a build step failed (lift, compile, link, stage, FTP); 2 the FF7 folder was refused
