@@ -1790,6 +1790,14 @@ change must not lose:
 - **The window has no console on Windows,** so its `--self-test FILE` writes its PASS and FAIL lines to a file;
   `tools/release/window_check.sh` gives it a time limit, since a message box would wait for a click.
 
+## Release 0.3.1 (2026-12-30)
+
+- **Published** 2026-12-30 as `nx-v0.3.1` (annotated, on 000b696), no candidate: story movies at normal speed with the speed booster on (issue 2), and very large mod archives (issue 1).
+- `nx_check.sh --full`: 66 of 68 steps passed; `worldmap_mesh` and `worldmap_return_mesh` were skipped, as for 0.3.0.
+- **Not run on a console before publishing.** The release notes say so for the large mods. What only a console can show there: the free memory that `ff7_un7z_free_memory` reports, which decides whether an archive
+  is refused, and a big archive's speed on the card.
+- **The release workflow's first run ended without the macOS package:** GitHub had no Mac free and gave the job up after 15 minutes. `gh run rerun <run> --failed` ran only what was missing.
+
 ## Release 0.3.0 (2026-12-30)
 
 - **Published** 2026-12-30 as `nx-v0.3.0` (annotated, on 6f06308, the commit of `nx-v0.3.0-rc1`): the builder's window (above), safer and shorter transfers over Wi-Fi. The tests: `docs/NX_CONSOLE_QUEUE.md`.

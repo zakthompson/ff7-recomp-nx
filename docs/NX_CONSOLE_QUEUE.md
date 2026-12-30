@@ -75,6 +75,10 @@ The PC packages were not run by hand.
 
 **Not seen on a console:** the two fixes made after the Switch 1 transfer (the kept `ff7input.cfg`, the time left over Wi-Fi). The Linux package was not run by hand. The logs of the tester's Switch 2 run were not read.
 
+**Release 0.3.1 was published on 2026-12-30** (`nx-v0.3.1` on 000b696): movies with the speed booster on, very large mods.
+
+**Not seen on a console:** both fixes. For the large mods this is the maintainer's choice, and the release notes ask players to report problems. If one does, ask for `nx.log` and the message on the screen.
+
 ### Q-GUI-1: 0.3.0's copying to a console: cancelled, tried again, another address (Switch 1 first; Switch 2 when it is free)
 
 Status: **Switch 1 passed** (2026-12-29, sys-ftpd, the window's code from source at c19c998, kit 0.2.2-2-g13f9eea). **Switch 2 passed in short** (2026-12-29, its own FTP app, the builder's code): a new file, one replaced, the rename, a cut transfer sent again, 120 listings and 60 downloads without a stall. No whole game was sent to it by these steps.
