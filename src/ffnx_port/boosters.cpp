@@ -248,7 +248,7 @@ void read_defaults() {
         else std::fprintf(stderr, "[boosters] battle spoils code changed (a mod?): gil/EXP/AP boosters off\n");
     }
     std::fprintf(stderr, "[boosters] defaults: speed %gx (button steps %d), random battles %s, battle enhancement %s, frame skipping %s, catch-up %s\n",
-                 gamehacks.getCurrentSpeedhack(), g_speed_steps, gamehacks.companionBattlesWanted() ? "on" : "off",
+                 gamehacks.companionSpeedSet(), g_speed_steps, gamehacks.companionBattlesWanted() ? "on" : "off",
                  ff7_booster_battle ? "on" : "off", g_frameskip ? "on" : "off", g_catchup ? "on" : "off");
 }
 
@@ -285,7 +285,7 @@ extern "C" void ff7_boosters_notes(int on) { g_notes = on != 0; }
 extern "C" void ff7_boosters_command(int cmd) {
     switch (cmd) {
     case 1: {   // speed, by Settings > Game boosters > Speed button (g_speed_steps)
-        const double now = gamehacks.getCurrentSpeedhack();
+        const double now = gamehacks.companionSpeedSet();
         double next;
         switch (g_speed_steps) {
         case 1:  next = now < 0.9 ? 1.0 : now < 1.25 ? 1.5 : now < 1.75 ? 2.0 : now < 2.5 ? 3.0 : 1.0; break;   // 1 1.5 2 3
@@ -300,7 +300,7 @@ extern "C" void ff7_boosters_command(int cmd) {
     case 4: gamehacks.companionSetBattles(!gamehacks.companionBattlesWanted()); break;
     case 5: ff7_boosters_toggle_battle(); break;
     case 6: {   // slow motion (#79): off -> 0.5x -> 0.25x -> off, for the minigames
-        const double now = gamehacks.getCurrentSpeedhack();
+        const double now = gamehacks.companionSpeedSet();
         const double next = now > 0.9 ? 0.5 : now > 0.4 ? 0.25 : 1.0;
         gamehacks.companionSetSpeed(next);
         if (g_notes) show_popup_msg(TEXTCOLOR_LIGHT_BLUE, next < 1.0 ? "Slow motion: %g%%" : "Slow motion: OFF", next * 100);
@@ -317,7 +317,8 @@ extern "C" void ff7_boosters_command(int cmd) {
 
 // After each frame (FFNx Renderer::show, ffnx_edit_android.py): is the next one skipped? Sped
 // up, only the share 1 / speed of the frames is drawn and presented -- 2x shows every 2nd, 3x
-// every 3rd -- so the GPU draws as many frames as at 1x. Never during a movie.
+// every 3rd -- so the GPU draws as many frames as at 1x. Never during a story movie: the speed is 1x there (nx-0049).
+// `movie` below never says so: FFNx sets that flag only while it draws the movie's picture, and it is clear again at show.
 namespace ffnx_recomp { void step_code(); }   // patch_recomp.cpp
 
 // The rate FFNx's limiter (ff7_limit_fps) actually paces the current mode at, at 1x. Menus and the
@@ -543,12 +544,14 @@ extern "C" void ffnx_catch_up_owed(double periods) {
     g_wait_end = std::chrono::steady_clock::now();
 }
 
+// What is set, for the menu, the icons and the buttons: in a story movie the game itself runs at 1x (GameHacks::
+// getCurrentSpeedhack, patches/ffnx/nx-0049).
 // Slow motion in percent of normal speed (50, 25), 0 when off.
-extern "C" int ff7_booster_slow() { const double s = gamehacks.getCurrentSpeedhack(); return s < 0.99 ? (int)(s * 100 + 0.5) : 0; }
+extern "C" int ff7_booster_slow() { const double s = gamehacks.companionSpeedSet(); return s < 0.99 ? (int)(s * 100 + 0.5) : 0; }
 // Whole multiple, rounded up, so a fraction such as 1.5x still reads as "on" (> 1);
 // ff7_booster_speed_x() is the exact one for labels.
-extern "C" int ff7_booster_speed() { const double s = gamehacks.getCurrentSpeedhack(); return s > 1.01 ? (int)(s + 0.999) : 1; }
-extern "C" double ff7_booster_speed_x() { const double s = gamehacks.getCurrentSpeedhack(); return s > 1.01 ? s : 1.0; }
+extern "C" int ff7_booster_speed() { const double s = gamehacks.companionSpeedSet(); return s > 1.01 ? (int)(s + 0.999) : 1; }
+extern "C" double ff7_booster_speed_x() { const double s = gamehacks.companionSpeedSet(); return s > 1.01 ? s : 1.0; }
 extern "C" int ff7_booster_no_encounters() { return gamehacks.companionBattlesWanted() ? 0 : 1; }
 // Battle enhancement on (1) or off: the quick menu's row and its booster icon (quickmenu.cpp).
 extern "C" int ff7_booster_battle_on() { return ff7_booster_battle ? 1 : 0; }

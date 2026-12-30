@@ -44,7 +44,7 @@
 #                     state from before a mod), the scripts of single things in the first field: --m3 quickmenu, boosters,
 #                     hotkeys, getdir and movie_disc, then
 #                     tools/build_headless_mac.sh --ffmpeg and the FFmpeg movie scripts (--ffmpeg --m3 savestate_movie
-#                     and movie_quit, movie_files: a movie at "sdmc:/..." opens and plays, and movie_damaged: one that cannot be
+#                     and movie_quit, movie_speed: a story movie at 2x and 3x loses no picture, movie_files: a movie at "sdmc:/..." opens and plays, and movie_damaged: one that cannot be
 #                     opened costs only itself; SKIPPED with the reason when build/ffmpeg-mac is missing), then the world map scripts
 #                     --m3 worldmap, worldmap_return, worldmap_battle, worldmap_clock, worldmap_camera, worldmap_camera_setting and
 #                     worldmap_auto on the save FF7_WORLDMAP_SAVE names (its slot 1 starts on the world map), worldmap_battle twice
@@ -271,13 +271,14 @@ if [ "$TIER" = full ]; then
     if passed build_headless_mac_ffmpeg; then
       step movie_savestate bash tools/run_headless_mac.sh --ffmpeg --m3 savestate_movie
       step movie_quit      bash tools/run_headless_mac.sh --ffmpeg --m3 movie_quit
+      step movie_speed     bash tools/run_headless_mac.sh --ffmpeg --m3 movie_speed
       step movie_files     bash tools/run_headless_mac.sh --ffmpeg --m3 movie_files
       step movie_damaged   bash tools/run_headless_mac.sh --ffmpeg --m3 movie_damaged
     else
-      for s in movie_savestate movie_quit movie_files movie_damaged; do skip "$s" "build_headless_mac_ffmpeg failed"; done
+      for s in movie_savestate movie_quit movie_speed movie_files movie_damaged; do skip "$s" "build_headless_mac_ffmpeg failed"; done
     fi
   else
-    for s in build_headless_mac_ffmpeg movie_savestate movie_quit movie_files movie_damaged; do
+    for s in build_headless_mac_ffmpeg movie_savestate movie_quit movie_speed movie_files movie_damaged; do
       skipped "$s" "build/ffmpeg-mac missing: bash tools/build_ffmpeg_switch2.sh --mac"
     done
   fi

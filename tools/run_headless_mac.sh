@@ -73,6 +73,8 @@
 #   must log "[savestate] load: the open movie (...) was released first" and no movie open after the load;
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
+#   "movie_speed" (--ffmpeg only; 0.3.1): the opening at 1x, 2x, 3x and half speed: as many of its pictures a second as at 1x, no game
+#   frame left out, the speed kept as set; without a movie 2x leaves frames out again.
 #   "movie_files" (--ffmpeg only; final test, session 5): the player opens and plays to its end a copy of the game's eidos
 #   logo at "sdmc:/..." (a folder of the run directory: a mod's movie on the console), then the same file by a relative and
 #   by an absolute path. FF7_TEST_MOVIES="a;b" names other files instead (FF7_RUN_PREP can put them in the run directory).
@@ -173,7 +175,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-case "$M3" in savestate_movie|movie_quit|movie_files|movie_damaged)
+case "$M3" in savestate_movie|movie_quit|movie_speed|movie_files|movie_damaged)
   [ "$FFMPEG" = 1 ] || { echo "error: --m3 $M3 needs the FFmpeg movie player: --ffmpeg --m3 $M3 (without FFmpeg a movie ends at its first frame)" >&2; exit 64; } ;;
 esac
 if [[ "$M3" = worldmap* ]]; then
@@ -206,7 +208,7 @@ if [ "$FFNX" = 1 ]; then
   if [ -n "$M3" ]; then
     # the M3 fixture (src/ffnx_port/test_m3.cpp): quickboot newgame to the first field, the named script's steps
     export FF7_TEST_M3="$M3" FF7_QUICKBOOT=newgame
-    case "$M3" in movie_quit|movie_damaged) export FF7_QUICKBOOT=off ;; esac   # the script presses New Game itself: the opening FMV plays
+    case "$M3" in movie_quit|movie_speed|movie_damaged) export FF7_QUICKBOOT=off ;; esac   # the script presses New Game itself: the opening FMV plays
     [[ "$M3" = worldmap* ]] && export FF7_QUICKBOOT=continue
     unset FF7_TEST_TITLE
   else
@@ -498,6 +500,7 @@ check_m3() {
     grep -qF "[hotkeys] hotkey_slow=l9 not understood" "$LOG" || why+=("no line for the damaged hotkey")
     grep -qF "[hotkeys] hotkey_battles=l3: that button has a hotkey before it" "$LOG" || why+=("no line for the button given twice")
   fi
+  [ "$M3" != movie_speed ] || grep -E '^\[m3-test\] (movie speed|after the movie)' "$LOG" | sed 's/^/[run_headless_mac]   /'
   if [ "$M3" = movie_files ]; then
     local want; want="$(tr ';' '\n' <<<"$FF7_TEST_MOVIES" | grep -c .)"
     [ "$(grep -cE '^\[m3-test\] movie file .*: played to its end, ' "$LOG")" = "$want" ] || why+=("not all $want movie files were played to their end")

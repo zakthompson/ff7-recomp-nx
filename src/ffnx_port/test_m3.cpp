@@ -877,6 +877,64 @@ const Step MOVIE_QUIT[] = {
     {Op::call, 0, CALL_MS, teardown_in_movie, nullptr},
 };
 
+// FF7_TEST_M3=movie_speed (0.3.1, GitHub #2 of this fork): while a story movie plays, the speed booster leaves no picture out and the
+// game runs as at 1x; the speed that is set stays set. The opening plays at 1x, 2x, 3x and half speed, 3 s each, with as many of its
+// pictures on the screen a second as at 1x; after it 2x is 2x again.
+extern "C" double ff7_booster_speed_x();
+extern "C" int ff7_booster_slow();
+constexpr double MS_SPEEDS[] = {1.0, 2.0, 3.0, 0.5};
+size_t g_ms_i;
+long long g_ms_since;
+int g_ms_shown, g_ms_undrawn, g_ms_pictures;
+uint32_t g_ms_picture;
+double g_ms_pictures_1x;
+bool g_ms_bad;
+int movie_at_speeds() {
+    if (!ff7r_movie_open() || !ff7_externals.movie_object->is_playing) { std::fprintf(stderr, "[m3-test] movie speed: the movie ended too soon\n"); return -1; }
+    const long long t = now_ms();
+    static long long note;   // the first note on the screen ("Speed: 2x") loads the font: 0.9 s on the Mac, before the measuring
+    if (!note) { gamehacks.companionSetSpeed(2.0); note = t; }
+    if (t - note < 2500) return 0;
+    if (!g_ms_since) {
+        gamehacks.companionSetSpeed(MS_SPEEDS[g_ms_i]);
+        g_ms_since = t;
+        g_ms_shown = g_ms_undrawn = g_ms_pictures = 0;
+        return 0;
+    }
+    if (t - g_ms_since < 500) return 0;   // the frames under way at the change
+    (newRenderer.ff7rFrameShown() ? g_ms_shown : g_ms_undrawn)++;
+    const uint32_t picture = ffmpeg_get_movie_frame();
+    if (newRenderer.ff7rFrameShown() && picture != g_ms_picture) { g_ms_picture = picture; g_ms_pictures++; }
+    if (t - g_ms_since < 3500) return 0;
+    const double pictures = g_ms_pictures / 3.0, set = MS_SPEEDS[g_ms_i];
+    if (!g_ms_i) g_ms_pictures_1x = pictures;
+    const double says = set < 1.0 ? ff7_booster_slow() / 100.0 : ff7_booster_speed_x();
+    std::fprintf(stderr, "[m3-test] movie speed %gx: %.1f pictures of the movie a second; %d game frames shown, %d not shown; the booster says %gx\n", set, pictures, g_ms_shown, g_ms_undrawn, says);
+    if (says != set) return -1;
+    // (without the fix 2x showed 1/2 of them and 3x 1/3; the Mac's own ups and downs reach 0.7)
+    if (g_ms_undrawn || pictures < 0.6 * g_ms_pictures_1x) g_ms_bad = true;   // the other speeds are measured all the same
+    g_ms_since = 0;
+    return ++g_ms_i < sizeof MS_SPEEDS / sizeof *MS_SPEEDS ? 0 : g_ms_bad ? -1 : 1;
+}
+// In a field with the player's hands on it (no movie), 2x is 2x again: every second frame is left out.
+int movie_speed_after() {
+    if (ff7r_movie_open()) { ff7_stop_movie(); ffmpeg_release_movie_objects(); }
+    const long long t = now_ms();
+    if (!g_ms_since) { gamehacks.companionSetSpeed(2.0); g_ms_since = t; g_ms_shown = g_ms_undrawn = 0; return 0; }
+    if (t - g_ms_since < 500) return 0;
+    (newRenderer.ff7rFrameShown() ? g_ms_shown : g_ms_undrawn)++;
+    if (t - g_ms_since < 2500) return 0;
+    std::fprintf(stderr, "[m3-test] after the movie, 2x: %d shown, %d not shown\n", g_ms_shown, g_ms_undrawn);
+    return g_ms_undrawn > g_ms_shown / 2 ? 1 : -1;
+}
+const Step MOVIE_SPEED[] = {
+    {Op::call, 0, BOOT_TO_FIELD_MS, to_new_game, nullptr},
+    {Op::call, 0, 60000, movie_playing, nullptr},
+    {Op::call, 0, 60000, movie_at_speeds, nullptr},
+    {Op::call, 0, 60000, movie_speed_after, nullptr},
+    {Op::exit, 0, 0, nullptr, nullptr},
+};
+
 // FF7_TEST_M3=movie_files (final test, session 5): the movie player opens a file by its host path, whatever is before the
 // path's first ':' (on the console a mod's movie is "sdmc:/...", which FFmpeg read as a protocol: no mod's movie played).
 // FF7_TEST_MOVIES names the files, ';' between them (the runner's: a folder of the run directory that is called "sdmc:",
@@ -2330,6 +2388,7 @@ const Script SCRIPTS[] = {
     SCRIPT("soak", SOAK),
     SCRIPT("savestate_movie", SAVESTATE_MOVIE),
     SCRIPT("movie_quit", MOVIE_QUIT),
+    SCRIPT("movie_speed", MOVIE_SPEED),
     SCRIPT("movie_files", MOVIE_FILES),
     SCRIPT("movie_damaged", MOVIE_DAMAGED),
     SCRIPT("worldmap", WORLDMAP),
