@@ -227,12 +227,12 @@ def test_sd_copy_progress(out, tmp_path, capsys):
     card = tmp_path / "card"
     write(str(card / "ff7-recomp-nx" / "game" / "FFNx.toml"), b"the player's toml")
     write(str(out / "sd" / "big.bin"), b"1" * (3 << 20))
-    total = sum(p.stat().st_size + ftp.FILE_COST
+    total = sum(p.stat().st_size + sdcopy.FolderConn.file_cost
                 for d in ("sd", "sd-seed") for p in (out / d).rglob("*") if p.is_file())
     for _ in range(2):
         seen, said = [], []
 
-        def progress(done, of):
+        def progress(done, of, found=0):
             seen.append((done, of))
             print("progress")   # goes where the caller's prints go, not into the copy's log
 

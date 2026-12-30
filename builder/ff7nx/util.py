@@ -14,15 +14,19 @@ def sha256_file(path):
 
 class Progress:
     """Calls on_progress(done, total) while the things of the sizes given are done: (0, total) at once, then after each
-    add(). What is added on top of the total doesn't count."""
+    add(). What is added on top of the total doesn't count. Once some of it was found done, on_progress also gets
+    found=, how much of done that is."""
 
     def __init__(self, sizes, on_progress):
-        self.on_progress, self.done, self.total = on_progress, 0, sum(sizes)
+        self.on_progress, self.done, self.total, self.found = on_progress, 0, sum(sizes), 0
         self.add(0)
 
-    def add(self, n):
-        self.done = min(self.done + n, self.total)
-        self.on_progress(self.done, self.total)
+    def add(self, n, found=False):
+        n = min(n, self.total - self.done)
+        self.done += n
+        if found:
+            self.found += n
+        self.on_progress(self.done, self.total, **({"found": self.found} if self.found else {}))
 
 
 def tail(output, n=TAIL):

@@ -958,13 +958,20 @@ def test_progress_counts_bytes_and_files_to_the_total(console, card, tmp_path):
     out = new_out(tmp_path / "out", {"app/a.bin": b"a" * 50_000, "app/b.bin": b"b" * 20_000, "app/empty": b""},
                   {TOML: b"t" * 300, BOOSTERS: b"b" * 40})
     fill(card[1], {TOML: b"theirs"})
-    total = 50_000 + 20_000 + 300 + 40 + 5 * ftp.FILE_COST
-    for uploaded in (4, 0):   # sent and kept, then skipped and kept
-        seen = []
-        assert console.push(out, on_progress=lambda d, t: seen.append((d, t))).uploaded == uploaded
+    cost = ftp.Conn.file_cost
+    total = 50_000 + 20_000 + 300 + 40 + 5 * cost
+    for uploaded, there in ((4, 300 + cost), (0, total)):   # sent and kept, then skipped and kept
+        seen, were = [], []
+
+        def progress(done, total, found=0):
+            seen.append((done, total))
+            were.append(found)
+
+        assert console.push(out, on_progress=progress).uploaded == uploaded
+        assert were[0] == 0 and were[-1] == there and were == sorted(were)
         assert seen[0] == (0, total) and seen[-1] == (total, total) and seen == sorted(seen)
         assert {t for _, t in seen} == {total}
-        assert max(b - a for (a, _), (b, _) in zip(seen, seen[1:])) <= 50_000 + ftp.FILE_COST   # one file at a time
+        assert max(b - a for (a, _), (b, _) in zip(seen, seen[1:])) <= 50_000 + cost   # one file at a time
     assert len(seen) == 6   # what is skipped or kept counts whole
 
 
@@ -973,7 +980,7 @@ def test_progress_never_goes_back_when_a_file_fails(console, card, tmp_path):
     seen = []
     with console.cut_after(100_000), pytest.raises(ftplib.all_errors):
         console.push(out, on_progress=lambda d, t: seen.append((d, t)))
-    total, first = 3_001_000 + 2 * ftp.FILE_COST, 1000 + ftp.FILE_COST
+    total, first = 3_001_000 + 2 * ftp.Conn.file_cost, 1000 + ftp.Conn.file_cost
     assert seen[0] == (0, total) and seen == sorted(seen) and first < seen[-1][0] <= first + 3_000_000
 
 

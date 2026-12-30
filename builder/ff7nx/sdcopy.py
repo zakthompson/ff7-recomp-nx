@@ -43,6 +43,8 @@ class FolderConn:
 
     has_mlsd = has_size = has_mdtm = has_mfmt = True
 
+    file_cost = 2 << 20   # as ftp.Conn's: what goes to a card in the time that a file's folder entries and flush take
+
     def __init__(self, root):
         self.root = root
 
@@ -151,8 +153,8 @@ class _Lines(io.TextIOBase):
 
 def install_to(out: str, dest: str, reseed: bool, log, on_progress=None) -> ftp.SyncReport:
     """Copy out/sd and out/sd-seed to dest (ftp.push_out's rules over FolderConn). Each line ftp.sync prints goes to
-    log; on_progress(done, total) as in ftp.push_out. SdCopyError for a dest inside out, a dest that is not a folder
-    (FolderGone), or an out with nothing staged."""
+    log; on_progress as in ftp.push_out. SdCopyError for a dest inside out, a dest that is not a folder (FolderGone), or
+    an out with nothing staged."""
     out, dest = os.path.abspath(out), os.path.abspath(dest)
     if inside(dest, out):
         raise SdCopyError(f"{dest} is inside the build's own folder {out}: choose the SD card's folder (its root)")
@@ -164,9 +166,9 @@ def install_to(out: str, dest: str, reseed: bool, log, on_progress=None) -> ftp.
         raise SdCopyError(str(e)) from None
     w = _Lines(log)
 
-    def progress(done, total):
+    def progress(done, total, **found):
         with contextlib.redirect_stdout(w.stdout):   # as for log: what it prints is no line of the copy
-            on_progress(done, total)
+            on_progress(done, total, **found)
 
     with contextlib.redirect_stdout(w):
         conn = FolderConn(dest)

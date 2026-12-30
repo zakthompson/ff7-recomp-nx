@@ -18,8 +18,8 @@ def step(name):
     return {"event": "step", "step": name}
 
 
-def done(name, n, total=100):
-    return {"event": "progress", "step": name, "done": n, "total": total}
+def done(name, n, total=100, **found):
+    return {"event": "progress", "step": name, "done": n, "total": total, **found}
 
 
 def bar(**kw):
@@ -27,13 +27,13 @@ def bar(**kw):
     return progress.Bar(clock=clock, **kw), clock
 
 
-def creep(b, clock, name, first, last, seconds, total=100):
+def creep(b, clock, name, first, last, seconds, total=100, **found):
     """Counts that go from first to last in seconds, one a second, as a step at work sends them."""
     began, steps = clock.now, max(1, round(seconds))
-    b.feed(done(name, first, total))
+    b.feed(done(name, first, total, **found))
     for i in range(1, steps + 1):
         clock.now = began + seconds * i / steps
-        b.feed(done(name, first + (last - first) * i / steps, total))
+        b.feed(done(name, first + (last - first) * i / steps, total, **found))
 
 
 def test_a_new_bar():
@@ -130,8 +130,8 @@ def test_no_time_before_20_seconds():
     b.feed(step("build"))
     creep(b, clock, "build", 0, 49, 19.9)
     assert b.time_left == ""
-    clock.now += 5.2   # 20 s after the few that count as found done
-    b.feed(done("build", 62))
+    clock.now += 0.2
+    b.feed(done("build", 50))
     assert b.time_left == "Less than a minute left in this step"
 
 
@@ -228,13 +228,13 @@ def test_no_time_once_the_step_is_over(last):
     assert b.time_left == ""
 
 
-def run(b, clock, start, rate, seconds, total):
+def run(b, clock, start, rate, seconds, total, **found):
     """One send event a second for seconds, from start at rate a second: (seconds gone, done, the text) after each."""
     began = clock.now
     for t in range(1, seconds + 1):
         clock.now = began + t
         n = start + rate * t
-        b.feed(done("send", n, total))
+        b.feed(done("send", n, total, **found))
         yield t, n, b.time_left
 
 
@@ -243,45 +243,53 @@ def minutes(seconds):
         f"About {math.ceil(seconds / 60)} minutes left in this step"
 
 
-def test_a_resumed_send_reads_the_real_speed():
+@pytest.mark.parametrize("skip", [1, 10, 60])
+def test_a_resumed_send_reads_the_real_speed(skip):
+    """The files that the card has go by in no time, or in a minute on a slow PC, which reads them all."""
     b, clock = bar()
     b.feed(step("send"))
     b.feed(done("send", 0, 3000))
-    clock.now += 1
-    b.feed(done("send", 2000, 3000))   # the files the card has already
-    said = []
-    for t, n, text in run(b, clock, 2000, 5, 120, 3000):
-        assert text in ("", minutes((3000 - n) / 5)), t
-        said.append(bool(text))
-    assert not any(said[:19]) and all(said[29:])
+    for i in range(1, skip + 1):
+        clock.now += 1
+        b.feed(done("send", 2000 * i / skip, 3000, found=2000 * i / skip))
+        assert b.time_left == ""
+    for t, n, text in run(b, clock, 2000, 5, 199, 3000, found=2000):
+        if t != 20:   # the clock's last digit decides
+            assert text == (minutes((3000 - n) / 5) if t > 20 else ""), t
 
 
-def test_a_long_skip_is_forgotten_after_a_minute():
+def test_files_that_the_card_has_between_the_sent_ones():
+    """Neither their size nor their time makes the speed."""
     b, clock = bar()
     b.feed(step("send"))
-    b.feed(done("send", 0, 3000))
-    list(run(b, clock, 0, 100, 20, 3000))   # 20 s of files the card has
-    for t, n, text in run(b, clock, 2000, 2, 100, 3000):
-        if t > 60:
-            assert text == minutes((3000 - n) / 2), t
+    b.feed(done("send", 0, 10000))
+    n = found = 0
+    for _ in range(10):
+        clock.now += 3
+        n, found = n + 400, found + 400
+        b.feed(done("send", n, 10000, found=found))
+        *_, (_, n, text) = run(b, clock, n, 5, 20, 10000, found=found)
+    assert text == minutes((10000 - n) / 5)
 
 
-def test_the_time_follows_a_slower_speed():
+@pytest.mark.parametrize("found", [-1, 10 ** 6, "7", None, float("nan"), [1]])
+def test_a_count_of_found_files_that_makes_no_sense(found):
+    b, clock = bar()
+    b.feed(step("send"))
+    creep(b, clock, "send", 0, 50, 100, found=found)
+    assert b.fraction <= 0.94 and (b.time_left == "" or b.time_left == "About 2 minutes left in this step")
+
+
+@pytest.mark.parametrize("rate", [0.2, 2, 40])
+def test_a_stretch_at_another_speed_counts_as_its_time(rate):
+    """The real console sent a big file at 1.5 MB/s and a few small ones at a tenth of that: the last 20 seconds alone
+    made 83 minutes of 17."""
     b, clock = bar()
     b.feed(step("send"))
     b.feed(done("send", 0, 10000))
     list(run(b, clock, 0, 10, 300, 10000))
-    *_, (_, n, text) = run(b, clock, 3000, 2, 61, 10000)
-    assert text == minutes((10000 - n) / 2)
-
-
-def test_a_faster_last_minute_does_not_outweigh_the_step():
-    b, clock = bar()
-    b.feed(step("send"))
-    b.feed(done("send", 0, 10000))
-    list(run(b, clock, 0, 2, 300, 10000))
-    *_, (_, n, text) = run(b, clock, 600, 10, 61, 10000)
-    assert text == minutes((10000 - n) / (n / 361))   # the step's average, 361 s so far
+    *_, (_, n, text) = run(b, clock, 3000, rate, 20, 10000)
+    assert text == minutes((10000 - n) * 320 / n)   # the step's average, 320 s so far
 
 
 def test_an_even_step_reads_as_its_average():
@@ -289,7 +297,7 @@ def test_an_even_step_reads_as_its_average():
     b.feed(step("send"))
     b.feed(done("send", 0, 3000))
     for t, n, text in run(b, clock, 0, 5, 590, 3000):
-        if t > 25:   # 20 s after the few that count as found done
+        if t > 20:
             assert text == minutes((3000 - n) / 5), t
 
 
@@ -317,9 +325,9 @@ def test_a_pause_counts_ten_seconds():
     assert b.time_left == ""
     clock.now += 1
     b.feed(done("send", 505, 3000))
-    assert b.time_left == minutes(2495 * 20 / 55)   # the last 20 s of work: 10 s of pause, and 55 done
+    assert b.time_left == minutes(2495 * 110 / 505)
     *_, (_, n, text) = run(b, clock, 505, 5, 21, 3000)
-    assert text == minutes((3000 - n) * (100 - 5 + 10 + 21) / (n - 25))   # the average, with those 10 s
+    assert text == minutes((3000 - n) * (100 + 10 + 21) / n)
 
 
 def test_counts_that_come_slowly_are_no_pauses():
@@ -343,17 +351,17 @@ def send(skip, stall_at, stall):
     b, clock = bar(send_only=True)
     b.feed(step("send"))
     b.feed(done("send", 0, 3000))
-    began, n, tick, rate = clock.now, 0, 0, 5 if skip else 10
+    began, n, tick, rate, found = clock.now, 0, 0, 5 if skip else 10, 0
     while n < 3000:
         tick += 1
         t = tick / 5
         clock.now = began + t
         if t <= skip:
-            n = min(2000, n + 2000 / skip / 5)
-            b.feed(done("send", n, 3000))
+            n = found = min(2000, n + 2000 / skip / 5)
+            b.feed(done("send", n, 3000, found=found))
         elif not stall_at <= t < stall_at + stall:
             n = min(3000, n + rate / 5)
-            b.feed(done("send", n, 3000))
+            b.feed(done("send", n, 3000, found=found))
         if tick % 5 == 0:
             to_wait = max(0, stall_at + stall - t) if t >= stall_at else 0
             yield t, (3000 - n) / rate + to_wait, b.time_left
@@ -377,7 +385,7 @@ def test_a_resumed_send_is_soon_right(skip):
     for t, truth, text in send(skip, 10 ** 9, 0):
         if t >= skip + 30 and truth > 60:
             assert text and truth / 2 <= seconds_said(text) <= 2 * truth + 60, (t, truth, text)
-        if skip <= 5 and text:   # over before the speeds are judged: never wrong
+        if text:   # never wrong
             assert truth / 2 <= seconds_said(text) <= 2 * truth + 60, (t, truth, text)
 
 

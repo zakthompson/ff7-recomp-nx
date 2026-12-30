@@ -134,8 +134,8 @@ def test_progress_five_a_second_and_the_last():
     assert got[-1] == {"event": "progress", "step": "build", "done": 1000, "total": 1000}
     assert 40 <= len(got) <= 53, len(got)
     ev.step("prepare")
-    ev.progress(1, 1)   # a new step's first is written at once
-    assert events.read(out[-1]) == {"event": "progress", "step": "prepare", "done": 1, "total": 1}
+    ev.progress(1, 1, found=1)   # a new step's first is written at once
+    assert events.read(out[-1]) == {"event": "progress", "step": "prepare", "done": 1, "total": 1, "found": 1}
 
 
 def test_events_off_do_nothing():
@@ -181,8 +181,8 @@ def size_of_input(out):
 
 
 def work_of(*folders):
-    """What a copy counts: a file's bytes and what a file costs."""
-    return size_of(*folders) + ftp.FILE_COST * sum(len(ns) for d in folders for _, _, ns in os.walk(d))
+    """What a copy to a folder counts: a file's bytes and what a file costs."""
+    return size_of(*folders) + sdcopy.FolderConn.file_cost * sum(len(ns) for d in folders for _, _, ns in os.walk(d))
 
 
 def end(code, kind, message):
@@ -224,6 +224,17 @@ def test_no_send_step_without_a_target(steam_install, kit_dir, llvm_dir, tmp_pat
     assert code == 0 and steps(ev) == ["translate", "build", "prepare"]
 
 
+def test_what_the_card_has_is_said(steam_install, kit_dir, llvm_dir, tmp_path, card, capfd):
+    """The window measures the speed without it."""
+    out = tmp_path / "out"
+    argv = build(kit_dir, steam_install, llvm_dir, out, "--sd", card)
+    sends = lambda ev: [e for e in ev if e["event"] == "progress" and e["step"] == "send"]   # noqa: E731
+    _, ev, _, _ = run(capfd, argv)
+    assert not any("found" in e for e in sends(ev))   # an empty card
+    _, ev, _, _ = run(capfd, argv)
+    assert all(e.get("found", 0) == e["done"] for e in sends(ev)) and sends(ev)[-1]["found"] == sends(ev)[-1]["total"]
+
+
 def test_push_only_has_only_send_once_for_each_target(tmp_path, card, capfd, monkeypatch):
     out = tmp_path / "out"
     write(str(out / "sd" / "x.bin"), b"12345")
@@ -236,7 +247,7 @@ def test_push_only_has_only_send_once_for_each_target(tmp_path, card, capfd, mon
 
     monkeypatch.setattr(ff7nx_build.ftp, "push", push)
     code, ev, _, _ = run(capfd, ["--push-only", "--out", out, "--sd", card, "--ftp", "192.0.2.20:5000"])
-    one = 5 + ftp.FILE_COST
+    one = 5 + sdcopy.FolderConn.file_cost
     assert code == 0 and steps(ev) == ["send", "send"]
     assert progress(ev, "send") == [(0, one), (one, one), (0, 7), (7, 7)]
 

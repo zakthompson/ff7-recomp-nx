@@ -90,6 +90,12 @@ class ConsoleFTP(ftplib.FTP):
 
 
 class Conn:
+    # What a file counts in on_progress on top of its bytes. A small one costs its commands (on a card, its folder
+    # entries: sdcopy.FolderConn), not its bytes: most of a card's 2,000 files are pictures of some 100 kB, and in bytes
+    # alone they hardly moved the count while they took most of the time. It is about what goes over in that time:
+    # some 300 KiB on a real Switch 1 (0.2 s a file at 1.5 MB/s, 2026-12-29), and more where the Wi-Fi is faster
+    file_cost = 512 << 10
+
     def __init__(self, host, port, user="anonymous", password="", timeout=30.0):
         self.ftp = ConsoleFTP()
         feat = set()
@@ -330,11 +336,6 @@ def _unchanged(conn, remote, size, mtime):
     return remote[1] >= int(mtime)
 
 
-# What a file counts in on_progress on top of its bytes. A small one costs its commands (over FTP) or its folder entries
-# (on a card), not its bytes: most of a card's 2,000 files are pictures of some 100 kB, and in bytes alone they hardly
-# moved the count while they took most of the time. 2 MiB is about what goes over in the time that a file costs
-FILE_COST = 2 << 20
-
 PUSHED_NAME = ".pushed.json"
 MAX_CARDS = 8   # that .pushed.json remembers: it is written anew after each file, and each card adds some 260 kB
 CARD_ID = "/ff7-recomp-nx/card-id.txt"   # on the card: which card this is, and that nobody else wrote to it since
@@ -486,8 +487,8 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
     """Upload the files under localdir that are new or changed. With seed_only, a file already on the card is kept
     (said per file); with force, every file is uploaded. With pushed (a Pushed), a file is skipped only when its size on
     the card is equal and its sha256 is what was last pushed; otherwise (no pushed) size and mtime decide.
-    on_bytes(n) is called for each block sent, with the size of a file that is skipped or kept, and with FILE_COST once
-    each file is there.
+    on_bytes(n) is called for each block sent, and with conn.file_cost once each file is there; for a file that is
+    skipped or kept, on_bytes(n, found=True) with both at once.
     Returns a SyncReport."""
     if not os.path.isdir(localdir):
         raise FtpToolError(f"{localdir}: not a folder")
@@ -517,7 +518,7 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
                     rep.kept += 1
                     print(f"kept {rpath} (seed-only: already on the card)")
                     if on_bytes:
-                        on_bytes(st.st_size + FILE_COST)
+                        on_bytes(st.st_size + conn.file_cost, found=True)
                     continue
             if conn.has_mlsd:
                 entry = (listing or {}).get(name)
@@ -531,7 +532,7 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
             if not force and same:
                 rep.skipped += 1
                 if on_bytes:
-                    on_bytes(st.st_size + FILE_COST)
+                    on_bytes(st.st_size + conn.file_cost, found=True)
                 continue
             if pushed is not None:
                 pushed.forget(rpath)
@@ -541,7 +542,7 @@ def sync(conn, localdir, remotedir, seed_only=False, force=False, pushed=None, o
             if pushed is not None:
                 pushed.record(rpath, lpath)
             if on_bytes:
-                on_bytes(FILE_COST)
+                on_bytes(conn.file_cost)
             rep.uploaded += 1
             print(f"put {rpath} ({st.st_size} bytes)")
     print(f"sync {localdir} -> {remotedir}: {rep.uploaded} uploaded, {rep.skipped} unchanged"
@@ -557,12 +558,13 @@ def mv(conn, src, dst):
 def push_out(conn, out, pushed, reseed=False, on_progress=None):
     """The push's rules, for any conn (a console's Conn, or sdcopy's folder): out/sd/ to the SD card's root, then
     out/sd-seed/ seed-only (written only where absent on the card; reseed overwrites them); a file is skipped when
-    pushed (a Pushed) says the card has it. on_progress(done, total): bytes and FILE_COST for each file, where a
-    skipped or kept one counts whole. Returns the two SyncReports summed."""
+    pushed (a Pushed) says the card has it. on_progress(done, total): bytes and conn.file_cost for each file, where a
+    skipped or kept one counts whole, and with found= is told apart (util.Progress). Returns the two SyncReports
+    summed."""
     sd, seed = os.path.join(out, "sd"), os.path.join(out, "sd-seed")
     on_bytes = None
     if on_progress:
-        on_bytes = Progress((os.stat(os.path.join(dirpath, name)).st_size + FILE_COST for folder in (sd, seed)
+        on_bytes = Progress((os.stat(os.path.join(dirpath, name)).st_size + conn.file_cost for folder in (sd, seed)
                              for dirpath, _, filenames in os.walk(folder) for name in filenames), on_progress).add
     rep = sync(conn, sd, "/", pushed=pushed, on_bytes=on_bytes)
     if os.path.isdir(seed):

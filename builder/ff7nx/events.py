@@ -2,7 +2,8 @@
 is no interface, stdout then carries lines `@ff7nx {json}`:
   {"event": "step", "step": S}                             S: "translate", "build", "prepare" or "send"
   {"event": "progress", "step": S, "done": n, "total": n}  how far it is: only good as a share, for each
-                                                           step counts something else (docs/BUILDER.md)
+                                                           step counts something else (docs/BUILDER.md);
+                                                           with "found": n, so much of done was there already
   {"event": "end", "code": n, "kind": K, "message": text}  the last line, whichever way the builder ends
 K (KINDS, kind()) is why it ended, and message the log's failure text; for "blocked" only its hint (toolchain.Blocked).
 
@@ -120,13 +121,15 @@ class Events:
         self.current, self._said, self._at = name, None, None
         self._write({"event": "step", "step": name})
 
-    def progress(self, done, total):
-        """How far the step is. Written at most every INTERVAL seconds, but always when it is complete."""
+    def progress(self, done, total, found=0):
+        """How far the step is, and how much of done was found done. Written at most every INTERVAL
+        seconds, but always when it is complete."""
         now = self.clock()
         if (done, total) == self._said or (done < total and self._at is not None and now - self._at < INTERVAL):
             return
         self._said, self._at = (done, total), now
-        self._write({"event": "progress", "step": self.current, "done": done, "total": total})
+        self._write({"event": "progress", "step": self.current, "done": done, "total": total,
+                     **({"found": found} if found else {})})
 
     def end(self, code, why, message):
         self._write({"event": "end", "code": code, "kind": why, "message": message})
