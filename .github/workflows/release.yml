@@ -10,7 +10,8 @@
 # job, macos-sign, which runs no third-party code before the secrets, puts the app together, signs it with the
 # maintainer's Developer ID, has it notarized, staples Apple's ticket to it (secrets MACOS_CERT_P12,
 # MACOS_CERT_PASSWORD, APPLE_API_KEY_P8, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID), packs it, and quarantines the unzipped
-# copy before its self-tests. The last job uploads the checksums of the five assets (the two kits and three packages).
+# copy before its self-tests. The last job uploads the checksums of the five assets (the two kits and three packages);
+# it fails when the draft lacks the archive of third-party sources, which is attached by hand (docs/RELEASING.md).
 # The release stays a draft: publishing is a person's step.
 name: release
 
@@ -454,6 +455,16 @@ jobs:
     env:
       V: ${{ needs.draft.outputs.version }}
     steps:
+      # THIRD-PARTY-NOTICES.md, in every package, says that the sources of the GPL and LGPL parts are beside it
+      - name: the third-party sources are on the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' | tee assets.txt
+          if ! grep -q -- '-third-party-sources\.tar\.gz$' assets.txt; then
+            echo "::error::the draft $TAG has no *-third-party-sources.tar.gz, which the packages' notices promise: attach it (docs/RELEASING.md, \"A release candidate\", step 4), then run this job again"
+            exit 1
+          fi
       - name: the five assets' checksums
         env:
           GH_TOKEN: ${{ github.token }}

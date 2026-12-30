@@ -605,6 +605,28 @@ def test_checksums_expect_five_assets():
     assert "four assets" not in YML
 
 
+@posix
+@pytest.mark.parametrize("sources", ["ff7-recomp-nx-0.3.0-third-party-sources.tar.gz", None])
+def test_no_checksums_without_the_sources_the_notices_promise(tmp_path, sources):
+    ck, name = job("checksums"), "the third-party sources are on the draft"
+    assert [s for s in steps(ck) if "name: " in s][0] == step(ck, name)   # before anything is made or uploaded
+    names = ["kit-switch1-0.3.0.zip", "kit-switch2-0.3.0.zip", *([sources] if sources else []),
+             *(f"ff7-recomp-nx-0.3.0-{n}.zip" for n in ("windows-x64", "macos-arm64", "linux-x64"))]
+    gh = f"""gh() {{ [ "$1 $2 $3" = "release view nx-v0.3.0" ] && printf '%s\\n' {' '.join(names)}; }}\n"""
+    r = bash(tmp_path, gh + script(ck, name), TAG="nx-v0.3.0")
+    assert (r.returncode == 0) == bool(sources), (r.stdout, r.stderr)
+    if not sources:
+        said = r.stdout.split("::error::")[1]
+        assert "nx-v0.3.0 has no *-third-party-sources.tar.gz" in said and "docs/RELEASING.md" in said
+    assert "ff7-recomp-nx-<version>-third-party-sources.tar.gz" in _read("tools", "release", "THIRD-PARTY-NOTICES.md")
+
+
+def test_the_sources_are_attached_before_the_workflow_runs():
+    text = _read("docs", "RELEASING.md")
+    assert text.index("**Attach the third-party source archive**") < text.index("**Run the release workflow**")
+    assert re.search(r"attach the source archive\s+\(step 4\), and run `release\.yml`", text)
+
+
 def test_header_names_both_kits():
     head = YML.split("\nname: release")[0]
     assert "kit-switch1-<V>.zip" in head and "kit-switch2-<V>.zip" in head
