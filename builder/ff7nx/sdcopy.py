@@ -12,6 +12,10 @@ import sys
 
 from . import ftp
 
+# a flush that the drive or its filesystem doesn't know. EBADF is what Windows' C library makes of every failed one, so
+# there a bad write isn't told apart; a card that is gone still ends the copy, at the rename
+CANT_FLUSH = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EBADF}
+
 
 class SdCopyError(Exception):
     pass
@@ -33,8 +37,9 @@ def inside(path, folder) -> bool:
 
 class FolderConn:
     """The part of ftp.Conn that ftp.sync uses, on a local folder: "/a/b" is <root>/a/b. Every file is written to
-    <name>.part and renamed, so an interrupted copy never leaves a partial file under the real name (a partial seed
-    file would be kept as the player's)."""
+    <name>.part, flushed to the card and renamed, so neither an interrupted copy nor a card that is pulled without
+    ejecting leaves a partial file under the real name (a seed file would be kept as the player's, any other skipped
+    by every later copy)."""
 
     has_mlsd = has_size = has_mdtm = has_mfmt = True
 
@@ -106,6 +111,12 @@ class FolderConn:
                     t.write(block)
                     if on_bytes:
                         on_bytes(len(block))
+                t.flush()
+                try:
+                    os.fsync(t.fileno())
+                except OSError as e:
+                    if e.errno not in CANT_FLUSH:
+                        raise
             if mtime is not None:
                 try:
                     os.utime(tmp, (mtime, mtime))

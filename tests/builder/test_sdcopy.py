@@ -1,4 +1,5 @@
 """builder/ff7nx/sdcopy.py: out/sd and out/sd-seed copied to a folder (an SD card's root) with ftp.push's rules."""
+import errno
 import json
 import os
 
@@ -166,6 +167,60 @@ def test_sd_copy_failed_file_leaves_nothing(out, tmp_path):
     assert 0 < seen[-1] < 3 << 20   # inside big.bin, the first file
     assert rd(card / "big.bin") == b"1" * (3 << 20)
     assert not [p for p in card.rglob("*") if p.name.endswith(".part")]
+
+
+def test_a_file_is_on_the_card_before_it_is_called_sent(out, tmp_path, monkeypatch):
+    """A card pulled without ejecting must not hold a file of the right name and size whose contents never arrived:
+    every later copy would skip it."""
+    card, flushed, real = tmp_path / "card", {}, os.fsync
+    card.mkdir()
+
+    def fsync(fd):
+        (part,) = card.rglob("*.part")
+        name = part.with_suffix("")
+        record = out / ".pushed.json"
+        assert not name.exists() and not (record.exists() and name.name in record.read_text())
+        real(fd)
+        flushed[name] = os.fstat(fd).st_size
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 4
+    assert flushed == {p: p.stat().st_size for p in card.rglob("*") if p.is_file()}
+    assert card / "ff7-recomp-nx" / "card-id.txt" in flushed and len(flushed) == 5
+
+
+@pytest.mark.parametrize("code", ["EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EBADF"])
+def test_a_drive_that_cannot_flush_is_copied_to(out, tmp_path, monkeypatch, code):
+    card, asked = tmp_path / "card", []
+    card.mkdir()
+
+    def fsync(fd):
+        asked.append(fd)
+        raise OSError(getattr(errno, code), "no such thing here")
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 4
+    assert len(asked) == 5 and rd(card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro") == b"NRO0"
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 0
+
+
+def test_a_flush_that_fails_is_a_failed_copy(out, tmp_path, monkeypatch):
+    card, nro = tmp_path / "card", out / "sd" / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro"
+    card.mkdir()
+    sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None)
+    write(str(nro), b"NRO1")
+
+    def fsync(fd):
+        raise OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", fsync)
+        with pytest.raises(OSError) as e:
+            sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None)
+    assert (e.value.errno, e.value.filename) == (errno.EIO, str(nro))
+    assert rd(card / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro") == b"NRO0"
+    assert not list(card.rglob("*.part"))
+    assert sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None).uploaded == 1
 
 
 def test_sd_copy_progress(out, tmp_path, capsys):
