@@ -814,8 +814,9 @@ def test_open_the_logs_folder(win, place):
 
 @pytest.mark.parametrize("end", [
     {"code": 255, "kind": "unknown", "message": "no Python", "last": ["[PYI-1:ERROR] no Python"]},
-    {"code": None, "kind": "package", "message": "No such file"}])
-def test_open_the_log_of_a_builder_that_said_no_end(win, place, end):
+    {"code": None, "kind": "package", "message": "No such file"},
+    {"code": 64, "kind": "card_gone", "message": "--sd /card: no such folder"}])   # the card went just after Build
+def test_open_the_log_of_a_builder_that_wrote_none(win, place, end):
     """What it said is in window.log only; builder.log is an earlier run's, or breaks off."""
     r = win.begin()
     with open(os.path.join(place.dd, "out-switch1", "builder.log"), "w") as f:

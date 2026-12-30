@@ -451,7 +451,7 @@ class MainWindow(QWidget):
 
     def _show_end(self, run, end):
         self._ticks.stop()
-        run.told = end.get("code") is not None and "last" not in end
+        run.told = end.get("code") not in (None, 64) and "last" not in end   # 64: refused before it opened a log
         said = outcome.describe(end, run.bar.step, run.answers.target, self._platform)
         self.end.title.say(said.title)
         self.end.text.say(said.text)
