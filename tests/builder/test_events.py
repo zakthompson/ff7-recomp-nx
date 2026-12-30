@@ -831,10 +831,11 @@ def test_a_stop_while_a_lift_script_starts(tmp_path, monkeypatch):
     script, started, real = tmp_path / "gen_extents.py", [], subprocess.Popen._execute_child
     script.write_text("import time\ntime.sleep(60)\n")
 
-    def execute(self, *a, **kw):
-        real(self, *a, **kw)
-        started.append(self)
-        raise KeyboardInterrupt
+    def execute(self, args, *a, **kw):
+        real(self, args, *a, **kw)
+        if str(script) in args:   # not for what ends it: on Windows that is a program too (taskkill)
+            started.append(self)
+            raise KeyboardInterrupt
 
     monkeypatch.setattr(subprocess.Popen, "_execute_child", execute)
     try:

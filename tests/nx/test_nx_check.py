@@ -67,7 +67,8 @@ def tree(tmp_path):
             put(root / rel, BUILD if rel == "tools/build_headless_mac.sh" else STAND_IN, exe=True)
     store = tmp_path / "store"
     put(root / "tools/env.sh", 'PY="$FF7_NX_STORE/venv/bin/python3"; export PY\n')
-    put(store / "venv/bin/python3", PYTHON, exe=True)
+    for venv in ("venv", "venv-gui"):
+        put(store / venv / "bin/python3", PYTHON, exe=True)
     for name in ("docker", "cmake", "ninja"):
         put(tmp_path / "bin" / name, "#!/bin/bash\nexit 0\n", exe=True)
     for rel in ("game/ff7_en.exe", "game/data/field/flevel.lgp", "build/shaders/FFNx.flat.vk.frag",
@@ -89,7 +90,7 @@ def tree(tmp_path):
                "ROOTDIR": str(root), "FAILING": failing, **more}
         p = subprocess.run(["bash", str(root / "tools/nx_check.sh"), *args], env=env, capture_output=True, text=True)
         return p, calls.read_text().splitlines()
-    run.root = root
+    run.root, run.store = root, store
     return run
 
 
@@ -132,6 +133,17 @@ def test_the_tests_pytest_skips_are_shown_with_their_reason(tree):
     p, _ = tree("--fast")
     assert "SKIPPED [1] tests/nx/test_a.py:9: no llvm here" in p.stdout
     assert p.stdout.splitlines()[-1].endswith("steps passed (pytest: 1 skipped, listed above)")
+
+
+def test_the_windows_tests_need_their_venv_and_say_so(tree):
+    p, calls = tree("--fast")
+    assert result(p, "pytest_gui") == "PASS" and "pytest -m pytest -q -rs tests/builder/gui" in calls
+    shutil.rmtree(tree.store / "venv-gui")
+    p, calls = tree("--fast")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert result(p, "pytest_gui") == f"SKIPPED ({tree.store}/venv-gui missing: bash tools/nx/gui_venv.sh)"
+    assert not [c for c in calls if c.endswith(" tests/builder/gui")]
+    assert "steps passed, 1 SKIPPED (see the table)" in p.stdout.splitlines()[-1]
 
 
 def test_skipped_steps_are_not_counted_as_passed(tree):
