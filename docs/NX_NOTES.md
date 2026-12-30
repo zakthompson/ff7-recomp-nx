@@ -1790,6 +1790,14 @@ change must not lose:
 - **The window has no console on Windows,** so its `--self-test FILE` writes its PASS and FAIL lines to a file;
   `tools/release/window_check.sh` gives it a time limit, since a message box would wait for a click.
 
+## Release 0.3.0 (2026-12-30)
+
+- **Published** 2026-12-30 as `nx-v0.3.0` (annotated, on 6f06308, the commit of `nx-v0.3.0-rc1`): the builder's window (above), safer and shorter transfers over Wi-Fi. The tests: `docs/NX_CONSOLE_QUEUE.md`.
+- The kits hold the same files as the candidate's but for the version's own (`VERSION`, `NACP_VERSION`, `nacp.json`, the `.nacp`, the manifest) and `link/runtime.o`, which holds the version text.
+- `nx_check.sh --full`: 65 of 67 steps passed. `worldmap_mesh` and `worldmap_return_mesh` were skipped: the mod with a world mesh that they need was no longer on the Mac.
+- **What the console test found** (Q-GUI-1), both there since before the window: the FTP app on Switch 1 stopped answering after some quick listings (the `ftp:` lines), and every update since 0.1.0 replaced the
+  game's own button settings, `ff7input.cfg`.
+
 ## Release 0.2.2 (2026-12-29)
 
 - **Published** 2026-12-29 as `nx-v0.2.2` (annotated, on 9193b07), no candidate: mod files read in place, the player's saves kept apart from the mods', handheld battles on Switch 1 at 1280x720 in RGB10A2.

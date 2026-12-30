@@ -69,9 +69,15 @@ Switch 2 (Vulkan)**. The Windows package was not run by hand.
 **Not seen on a console:** the `.iro` fix on Switch 1 (the same launcher code), 1280x720 battles with the picture stretched, and that size with `FF7_BATTLE_RES` unset (the test had it set to `alt`).
 The PC packages were not run by hand.
 
+**Release 0.3.0 was published on 2026-12-30** (`nx-v0.3.0` on 6f06308, rc1's commit): the builder's window. Tested:
+- Switch 1 (2026-12-29): the copying over Wi-Fi, Q-GUI-1 below, on builds from before the candidate.
+- The candidate, by the tester (2026-12-29 and 30): the Windows and the macOS package by hand, a build to an SD card from Windows, and the game on Switch 2.
+
+**Not seen on a console:** the two fixes made after the Switch 1 transfer (the kept `ff7input.cfg`, the time left over Wi-Fi). The Linux package was not run by hand. The logs of the tester's Switch 2 run were not read.
+
 ### Q-GUI-1: 0.3.0's copying to a console: cancelled, tried again, another address (Switch 1 first; Switch 2 when it is free)
 
-Status: **Switch 1 passed** (2026-12-29, sys-ftpd, the window's code from source at c19c998, kit 0.2.2-2-g13f9eea). **Switch 2 open:** its FTP app must take a transfer, its rename above all, before 0.3.0 is published.
+Status: **Switch 1 passed** (2026-12-29, sys-ftpd, the window's code from source at c19c998, kit 0.2.2-2-g13f9eea). **Switch 2 passed in short** (2026-12-29, its own FTP app, the builder's code): a new file, one replaced, the rename, a cut transfer sent again, 120 listings and 60 downloads without a stall. No whole game was sent to it by these steps.
 - **Before the first file: the FTP app stalled** after 7 listings in a row, for 6 to 10 s, and a push would have ended with "timed out" (0.2.2 has it too). Fixed in c19c998 (NX_NOTES, the `ftp:` lines); after it no stall, 57 folders listed in 10 to 12 s.
 - **Cancel** at a third (16 min): stopped in 0.1 s, one `.part` on the card. **Try again:** 1,505 files sent in 31 min, 518 passed over, none sent twice, no `.part` left, all sizes right, 41 files compared by content (the program among them).
 - **The console's other address:** 0 files sent, 2,023 unchanged, 3 kept.
