@@ -69,6 +69,32 @@ Switch 2 (Vulkan)**. The Windows package was not run by hand.
 **Not seen on a console:** the `.iro` fix on Switch 1 (the same launcher code), 1280x720 battles with the picture stretched, and that size with `FF7_BATTLE_RES` unset (the test had it set to `alt`).
 The PC packages were not run by hand.
 
+### Q-GUI-1: 0.3.0's copying to a console: cancelled, tried again, another address (Switch 1 first; Switch 2 when it is free)
+
+Status: **open**. Needs: the console on, awake and charging, its FTP app open, the game and launcher closed (no `/ff7-recomp-nx/logs/running` on the card). Time: one full transfer (3.6 GB, 2,026 files), and about
+5 minutes of the tester's at the end.
+**Why:** from 0.3.0 on each file goes to the card under another name first and gets its own when it is whole, and the card itself says which build it holds (`/ff7-recomp-nx/card-id.txt`). Seen with the tests' server, on
+FAT32 and exFAT images, and in single commands to sys-ftpd; a whole transfer to a real console was never made with it.
+
+**Claude, over FTP, before the tester does anything:**
+1. Pull the logs, and copy the player's settings off the card (`config/`, `ff7input.cfg`, `FFNx.toml` and the rest that the push keeps): their hashes are compared at the end. No save is touched by a push; the save files' sizes and
+   dates are noted all the same.
+2. A build of this branch for the console, into an `--out` folder that was never pushed. The window's own code sends it (offscreen), with the console's address.
+3. **First transfer, to a card without `card-id.txt`.** At about a third: Cancel, Yes. Expected: "Stopped" within 8 s, no more than one `.part` on the card. The FTP app still answers.
+4. **Try again.** Expected: the files that are there are passed over, the rest is sent, none twice but the one that was cut. No `.part` left. Note: seconds, files, MB/s for the films and files a second for the small ones, and
+   the time left shown against the real one at each minute (the bar counts 2 MiB for each file: does that fit a console?).
+5. **The same card at another address** (the console's other address, or its name). Expected: 0 files sent.
+6. **One file replaced:** a changed text file in `out/sd`, sent alone. Expected: 1 file sent, the new contents on the card.
+7. Settings compared: all as before.
+
+**The tester:**
+1. The FTP app may be closed now. Start ff7-recomp-nx, press Play, load the usual save. Expected: the launcher with the settings and mods as they were, the game as always.
+2. Walk through a door, one battle, then quit from the menu. HOME and docking are safe at any time in this test.
+
+**Passed when** nothing is sent twice, the settings are the same, the game starts, and a full transfer takes at most 10% longer than 0.2.2's. For 0.2.2's time: 100 of the small files and one film are sent both ways to a folder of
+their own on the card (`/ff7-recomp-nx-test`, deleted afterwards), since a second full transfer would tell nothing more.
+**Read afterwards:** `nx.log` and `ff7.log` of that start.
+
 ### Q-S1c-1: the S1c measurement session on Switch 1 (FF7_PERF=1, the battle GPU clock experiment, the Quick Launch failsafe)
 
 Status: **done** (run 2026-12-19; result: the working note `analysis-q-s1c-1`, logs `logs/q-s1c-1/`). One batched session, handheld. It measures where a frame's time goes
