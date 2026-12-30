@@ -151,8 +151,11 @@ With `<V>` the version and `<N>` the candidate's number:
    tag). On Windows and Linux the step "package" (`.github/actions/package`) packs them with both kits, unzips the
    package as a player would, runs the builder's `--self-test` once per console (`--console switch1`, `--console
    switch2`) and the window's, and the job uploads the zip to the draft. On macOS the job `macos-sign` does this, with
-   the signing between. The last job adds `SHA256SUMS.txt`. Expect the five checksummed assets (the two kits and three
-   packages) and `SHA256SUMS.txt` on the draft, and every self-test PASS. The workflow only ever adds to a draft.
+   the signing between. The last job adds `SHA256SUMS.txt`, and fails if step 4's archive is not on the draft. Expect
+   the five checksummed assets (the two kits and three packages) and `SHA256SUMS.txt` on the draft, and every self-test
+   PASS. The workflow only ever adds to a draft.
+   To run only the signing job again more than a day later, run the macOS package job again too: the unsigned app that
+   it hands over is kept for one day.
 6. **Check the run's logs** (the first, third, fourth and fifth are inside the step "freeze"):
    - **"the bundle's native libraries"** (each OS): every library listed (`.so`, `.dll`, `.pyd`; on macOS every program
      and library, whatever its name) is covered by `tools/release/THIRD-PARTY-NOTICES.md`'s "The builder app" entries. A
@@ -254,6 +257,8 @@ With the maintainer's go, once a candidate has passed (and, for a release that c
    - that the release holds no game code or data: build your own from your copy of FF7.
 5. **Publishing is the maintainer's step**, and so is changing the repository's visibility. For a release that carries
    Switch 1, publish only after "Both consoles before publishing" has passed. The workflow never publishes.
+   Don't rename the repository: the update notice of the versions already released accepts only pages under this
+   repository's address, so it would tell their players of no new version any more.
 
 Afterwards: record the release in `docs/NX_CONSOLE_QUEUE.md` (the console check's result) and `docs/NX_NOTES.md`.
 

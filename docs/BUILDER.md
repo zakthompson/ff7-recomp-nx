@@ -70,7 +70,9 @@ ff7nx-builder --self-test --console switch1
 - `--out DIR` (default `./ff7nx-out`): where the card's files are laid out. `--work DIR` (default `<out>/.work`): the
   caches; a successful build removes the old unpacked kits and object folders in it. Use the same `--out` each time,
   so later builds reuse the work, and **a folder of its own for each console**: a build for the other console in the
-  same folder deletes most of the first one's work, and that build starts over the next time.
+  same folder deletes most of the first one's work, and that build starts over the next time. Run only one builder at
+  a time for each work folder: a second one deletes files that the first is still using, and the first one's build
+  fails.
 - `--sd DIR`: copy the result to a folder laid out as the SD card's root. `--ftp HOST:PORT`: push it to the console's
   FTP server. Both can be given. With neither, copy `out/sd` and `out/sd-seed` to the card's root yourself (the
   `sd-seed` files only where the card has none).
