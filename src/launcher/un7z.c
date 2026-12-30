@@ -52,7 +52,8 @@ void ff7_un7z_set_heap_max(size_t bytes) { atomic_store(&g_heap_max, bytes); }
 #define PIECE (1u << 20)      /* the most one stage hands on at a time */
 #define PACK_BUF (1u << 18)   /* the archive is read 256 KB at a time */
 #define MARGIN (64u << 20)    /* of free space, and of free memory, left alone */
-#define CLUSTER (32u << 10)   /* a file takes whole clusters of the card: 32 KB or more (the least, so that nothing that fits is refused) */
+#define CLUSTER (32u << 10)   /* a file takes whole clusters of the card: 32 KB on most, up to 128 KB on exFAT (then a mod of very many small
+                               * files can still run out of room on the way, which is an error like any other) */
 static const ISzAlloc g_alloc_temp = { SzAllocTemp, SzFreeTemp };
 
 /* The weak defaults (un7z.h): free space unknown (the check is skipped), nothing logged */
@@ -195,8 +196,11 @@ static UInt64 largest_dict(const CSzArEx *db, UInt64 *memory) {
 /* What the unpacked files take on the card */
 static UInt64 room_needed(const CSzArEx *db) {
     UInt64 need = MARGIN;
-    for (UInt32 i = 0; i < db->NumFiles; i++)
-        if (!SzArEx_IsDir(db, i)) need += (SzArEx_GetFileSize(db, i) + CLUSTER - 1) / CLUSTER * CLUSTER;
+    for (UInt32 i = 0; i < db->NumFiles; i++) {
+        const UInt64 size = SzArEx_IsDir(db, i) ? 0 : SzArEx_GetFileSize(db, i);
+        if (size >= (UInt64)1 << 48 || need >= (UInt64)1 << 48) return (UInt64)1 << 48;   /* no card has that: a damaged size */
+        need += (size + CLUSTER - 1) / CLUSTER * CLUSTER;
+    }
     return need;
 }
 
@@ -558,6 +562,7 @@ typedef struct {
 static int out_open(Out *o, char *err, size_t errlen) {
     while (o->i < o->last && (o->db->FileToFolder[o->i] != o->f || SzArEx_IsDir(o->db, o->i))) o->i++;
     if (o->i >= o->last) return 1;
+    if (atomic_load(&g_cancel)) { fail_res(err, errlen, SZ_CANCELLED); return -1; }   /* a piece can hold a thousand small files */
     o->file = o->i++;
     if (out_path(o->db, o->file, o->outdir, o->path, sizeof o->path, err, errlen) != 0) return -1;
     o->left = SzArEx_GetFileSize(o->db, o->file);
@@ -676,6 +681,7 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
     int rc = -1;
     SRes r = look.buf ? SzArEx_Open(&db, &look.vt, &g_alloc, &g_alloc_temp) : SZ_ERROR_MEM;
     if (r != SZ_OK) { fail(err, errlen, "cannot read the 7z archive", sres_name(r)); goto done; }
+    if (db.db.NumFolders && !db.FolderToFile) { fail(err, errlen, "cannot unpack", "the archive has no files"); goto done; }
     {
         UInt64 total = 0, memory;
         for (UInt32 f = 0; f < db.db.NumFolders; f++) total += SzAr_GetFolderUnpackSize(&db.db, f);
@@ -702,6 +708,7 @@ int ff7_un7z(const char *archive, const char *outdir, char *err, size_t errlen) 
     // directories and empty files (no folder)
     for (UInt32 i = 0; i < db.NumFiles; i++) {
         if (db.FileToFolder[i] != (UInt32)-1) continue;
+        if (atomic_load(&g_cancel)) { fail_res(err, errlen, SZ_CANCELLED); goto done; }
         char path[4096];
         if (out_path(&db, i, outdir, path, sizeof path, err, errlen) != 0) goto done;
         if (SzArEx_IsDir(&db, i)) { if (mkdirs(path) != 0) { fail(err, errlen, "cannot create folder", strerror(errno)); goto done; } }

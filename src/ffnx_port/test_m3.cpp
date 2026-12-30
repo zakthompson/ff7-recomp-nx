@@ -45,6 +45,7 @@
 #include "gamehacks.h"
 #include "renderer.h"            // bgfx
 #include "ff7/world/camera.h"   // the world map's camera (the worldmap script turns it)
+#include "movies.h"         // is_movie_bgfield (FFNx movies.cpp)
 #include "video/movies.h"   // ff7r_movie_open (patches/ffnx nx-0014; movies_no_ffmpeg.cpp without FFmpeg)
 
 extern "C" void ff7_platform_pad_inject(unsigned short buttons);   // the platform layer (src/host, src/android, src/nx)
@@ -878,8 +879,8 @@ const Step MOVIE_QUIT[] = {
 };
 
 // FF7_TEST_M3=movie_speed (0.3.1, GitHub #2 of this fork): while a story movie plays, the speed booster leaves no picture out and the
-// game runs as at 1x; the speed that is set stays set. The opening plays at 1x, 2x, 3x and half speed, 3 s each, with as many of its
-// pictures on the screen a second as at 1x; after it 2x is 2x again.
+// game runs as at 1x; the speed that is set stays set. The opening plays at 1x, 2x, 3x and half speed, 3 s each, with
+// every frame on the screen; after it 2x is 2x again.
 extern "C" double ff7_booster_speed_x();
 extern "C" int ff7_booster_slow();
 constexpr double MS_SPEEDS[] = {1.0, 2.0, 3.0, 0.5};
@@ -887,7 +888,6 @@ size_t g_ms_i;
 long long g_ms_since;
 int g_ms_shown, g_ms_undrawn, g_ms_pictures;
 uint32_t g_ms_picture;
-double g_ms_pictures_1x;
 bool g_ms_bad;
 int movie_at_speeds() {
     if (!ff7r_movie_open() || !ff7_externals.movie_object->is_playing) { std::fprintf(stderr, "[m3-test] movie speed: the movie ended too soon\n"); return -1; }
@@ -907,14 +907,26 @@ int movie_at_speeds() {
     if (newRenderer.ff7rFrameShown() && picture != g_ms_picture) { g_ms_picture = picture; g_ms_pictures++; }
     if (t - g_ms_since < 3500) return 0;
     const double pictures = g_ms_pictures / 3.0, set = MS_SPEEDS[g_ms_i];
-    if (!g_ms_i) g_ms_pictures_1x = pictures;
     const double says = set < 1.0 ? ff7_booster_slow() / 100.0 : ff7_booster_speed_x();
     std::fprintf(stderr, "[m3-test] movie speed %gx: %.1f pictures of the movie a second; %d game frames shown, %d not shown; the booster says %gx\n", set, pictures, g_ms_shown, g_ms_undrawn, says);
     if (says != set) return -1;
-    // (without the fix 2x showed 1/2 of them and 3x 1/3; the Mac's own ups and downs reach 0.7)
-    if (g_ms_undrawn || pictures < 0.6 * g_ms_pictures_1x) g_ms_bad = true;   // the other speeds are measured all the same
+    // the pictures a second are for the reader (a busy Mac shows fewer at any speed): without the fix 1/2 of the frames are not
+    // shown at 2x, 2/3 at 3x
+    if (g_ms_undrawn || !g_ms_pictures || gamehacks.getCurrentSpeedhack() != 1.0) g_ms_bad = true;   // the other speeds are measured all the same
     g_ms_since = 0;
-    return ++g_ms_i < sizeof MS_SPEEDS / sizeof *MS_SPEEDS ? 0 : g_ms_bad ? -1 : 1;
+    if (++g_ms_i < sizeof MS_SPEEDS / sizeof *MS_SPEEDS) return 0;
+    // a movie the game loops is a field's background: the speed set counts there; and a story movie is one also when the scene
+    // before it left the background mark set (las4_3 to las4_42, near the end)
+    const uint32_t loop = ff7_externals.movie_object->loop;
+    ff7_externals.movie_object->loop = 1;
+    const double background = gamehacks.getCurrentSpeedhack();
+    ff7_externals.movie_object->loop = 0;
+    is_movie_bgfield = true;
+    const double after_background = gamehacks.getCurrentSpeedhack();
+    is_movie_bgfield = false;
+    ff7_externals.movie_object->loop = loop;
+    std::fprintf(stderr, "[m3-test] movie speed: %gx is set; a background movie runs at %gx, a story movie after one at %gx\n", set, background, after_background);
+    return g_ms_bad || background != set || after_background != 1.0 ? -1 : 1;
 }
 // In a field with the player's hands on it (no movie), 2x is 2x again: every second frame is left out.
 int movie_speed_after() {

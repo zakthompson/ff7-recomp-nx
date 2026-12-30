@@ -72,9 +72,9 @@ def _num(v):   # 7z's variable-length number
     return b"\xff" + v.to_bytes(8, "little")
 
 
-def write_7z(path, files, named=True):
+def write_7z(path, files, named=True, listed=True):
     """files: [(name, bytes)], one solid BCJ2 block, the coders and bonds in the order 7-Zip writes them; named: with the
-    files' names in the header"""
+    files' names in the header; listed: with the list of files at all"""
     data = b"".join(d for _, d in files)
     main, call, jump, rc = encode(data)
 
@@ -96,7 +96,7 @@ def write_7z(path, files, named=True):
               + b"\x07\x0b" + _num(1) + b"\0" + folder + b"\x0c" + b"".join(map(_num, sizes)) + b"\0"
               + b"\x08\x0d" + _num(len(files)) + b"\x09" + b"".join(_num(len(d)) for _, d in files[:-1])
               + b"\x0a\x01" + b"".join(struct.pack("<I", zlib.crc32(d)) for _, d in files) + b"\0\0"
-              + b"\x05" + _num(len(files)) + (b"\x11" + _num(len(names)) + names if named else b"") + b"\0\0")
+              + (b"\x05" + _num(len(files)) + (b"\x11" + _num(len(names)) + names if named else b"") + b"\0" if listed else b"") + b"\0")
     body = b"".join(packs)
     start = struct.pack("<QQI", len(body), len(header), zlib.crc32(header))
     with open(path, "wb") as f:

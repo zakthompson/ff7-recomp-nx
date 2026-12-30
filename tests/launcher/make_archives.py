@@ -157,6 +157,7 @@ def main():
         make_7z(os.path.join(out, "kind_%s.7z" % kind), os.path.join(exp, "code"), [n for n, _ in parts], filters)
     bcj2.write_7z(os.path.join(out, "kind_bcj2.7z"), parts)
     bcj2.write_7z(os.path.join(out, "nameless.7z"), [("", b"no name " * 10)], named=False)
+    bcj2.write_7z(os.path.join(out, "unlisted.7z"), [("", b"no list " * 10)], listed=False)
     # ... and a block of 32 MB with a filter, for the progress and the cancel in the middle of one
     make_7z(os.path.join(out, "big_x86.7z"), os.path.join(exp, "big"), ["Big.iro"],
             [{"id": py7zr.FILTER_X86}, {"id": py7zr.FILTER_LZMA2, "preset": 0, "dict_size": 1 * MB}])

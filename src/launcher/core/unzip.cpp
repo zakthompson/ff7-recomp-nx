@@ -117,8 +117,8 @@ bool zip_read_entries(const std::vector<uint8_t> &bytes, const ZipVisit &cb, std
     return read_loop(unzOpen2_64("(memory)", &ff), cb, err);
 }
 
-// What the zip's files take unpacked, from its directory alone: each in whole clusters of the card (32 KB, the least they
-// are), and 64 MB, as un7z.c counts. 0: it cannot be read (the unpack itself says why).
+// What the zip's files take unpacked, from its directory alone: each in whole clusters of the card (32 KB), and 64 MB,
+// as un7z.c counts. 0: it cannot be read (the unpack itself says why).
 static uint64_t unpacked_need(const std::string &zip) {
     unzFile uf = unzOpen64(zip.c_str());
     if (!uf) return 0;
@@ -127,6 +127,7 @@ static uint64_t unpacked_need(const std::string &zip) {
     for (; r == UNZ_OK; r = unzGoToNextFile(uf)) {
         unz_file_info64 info;
         if ((r = unzGetCurrentFileInfo64(uf, &info, nullptr, 0, nullptr, 0, nullptr, 0)) != UNZ_OK) break;
+        if (info.uncompressed_size >= 1ull << 48 || need >= 1ull << 48) { unzClose(uf); return 1ull << 48; }   // a damaged size
         need += (info.uncompressed_size + 32767) / 32768 * 32768;
     }
     unzClose(uf);

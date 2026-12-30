@@ -306,6 +306,7 @@ TEST(un7z_dictionary_over_the_memory_refused) {   // said before anything is wri
 TEST(un7z_without_file_names) {   // was a crash: the header has no names at all
     ff7l_test::TempDir d;
     CHECK_EQ(un7z_err(arc("nameless.7z"), d.at("out")), std::string("cannot unpack: the archive has no file names"));
+    CHECK_EQ(un7z_err(arc("unlisted.7z"), d.at("out")), std::string("cannot unpack: the archive has no files"));   // the same, without the list of files
 }
 
 TEST(un7z_damaged_blocks) {   // a byte changed in the packed data: an error, and the file it is in does not stay
@@ -383,6 +384,17 @@ TEST(un7z_cancel_mid_block) {   // ff7_un7z_cancel from another thread stops a d
     // the next unpack starts afresh
     CHECK_EQ(un7z_err(arc("bcj.7z"), d.at("out")), std::string());
   }
+}
+
+TEST(un7z_cancel_between_small_files) {   // a piece can hold a thousand small files: the cancel does not wait for them
+    ff7l_test::TempDir d;
+    int made = 0;
+    set_big_file_limit_for_tests(1);   // the hook is called before each file of more than a byte
+    set_big_file_hook_for_tests([&](const std::string &) { made++; ff7_un7z_cancel(); return true; });
+    CHECK_EQ(un7z_err(arc("multi.7z"), d.at("out")), std::string("cancelled"));
+    set_big_file_hook_for_tests(nullptr);
+    set_big_file_limit_for_tests(0);
+    CHECK_EQ(made, 1);
 }
 
 TEST(place_7z_cancelled_by_transfer) {   // the queue's cancel (Transfer::cancel) reaches ff7_un7z_cancel

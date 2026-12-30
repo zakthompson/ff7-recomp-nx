@@ -115,7 +115,7 @@ rm -rf "$O/data"
 # generated .zip and .7z mods (tests/launcher/make_archives.py: py7zr 0.22.0 from tools/nx_workspace.sh, M4b-R16), for
 # the placement tests. Kept between runs (the 7z fixtures take a few seconds), remade when the generator changes.
 ARC="$O/archives"
-if [ ! -f "$ARC/done" ] || [ "$ROOT/tests/launcher/make_archives.py" -nt "$ARC/done" ] || [ "$ROOT/tests/mods/make_test_mods.py" -nt "$ARC/done" ]; then
+if [ ! -f "$ARC/done" ] || [ "$ROOT/tests/launcher/make_archives.py" -nt "$ARC/done" ] || [ "$ROOT/tests/launcher/bcj2.py" -nt "$ARC/done" ] || [ "$ROOT/tests/mods/make_test_mods.py" -nt "$ARC/done" ]; then
   rm -rf "$ARC"
   "${PY:-python3}" -I "$ROOT/tests/launcher/make_archives.py" "$ARC" >/dev/null
   touch "$ARC/done"

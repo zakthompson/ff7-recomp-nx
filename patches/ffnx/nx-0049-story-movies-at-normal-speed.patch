@@ -1,24 +1,18 @@
 diff --git a/src/gamehacks.cpp b/src/gamehacks.cpp
-index 34a23a14..7c3c86d4 100644
+index 34a23a14..611a5bfa 100644
 --- a/src/gamehacks.cpp
 +++ b/src/gamehacks.cpp
-@@ -25,6 +25,7 @@
- #include "gamepad.h"
- #include "joystick.h"
- #include "sdl_gamepad.h"
-+#include "movies.h"   // FF7Recomp nx-0049
- #include <chrono>
- #include "ff7r_shortcuts.h"   // FF7Recomp nx (nx-0015): src/ffnx_port/include
- 
-@@ -449,6 +450,12 @@ void GameHacks::processGamepadInput()
+@@ -449,6 +449,14 @@ void GameHacks::processGamepadInput()
  
  double GameHacks::getCurrentSpeedhack()
  {
 +#ifdef FFNX_ANDROID
 +	// FF7Recomp nx-0049 (GitHub #2 of ff7-recomp-nx): normal speed while a story movie plays. The movie keeps its own time, so at
-+	// 2x and 3x the frames left out took its pictures away, and what the game draws over it ran ahead of it. A movie that is a
-+	// field's background (BGMOVIE) is part of the field: there the speed stays. The speed that is set: companionSpeedSet().
-+	if (!ff8 && ff7_externals.movie_object && is_overlapping_movie_playing()) return 1.0;
++	// 2x and 3x the frames left out took its pictures away, and what the game draws over it ran ahead of it. The movies
++	// the game loops (0x40B014: water and light behind a field) are part of the field: there the speed stays. Not asked:
++	// is_movie_bgfield, which stays set from the last scene's background to its story movie (las4_3 to las4_42). The speed that
++	// is set: companionSpeedSet().
++	if (!ff8 && ff7_externals.movie_object && ff7_externals.movie_object->is_playing && !ff7_externals.movie_object->loop) return 1.0;
 +#endif
  	return speedhack_enabled ? speedhack_current_speed : 1.0;
  }

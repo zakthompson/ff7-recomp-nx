@@ -2071,7 +2071,7 @@ the movie's frame 1760).
   before fixing (Q-M4b-2 gathers the frame lines). **Fixed for 0.3.1** (GitHub #2, `patches/ffnx/nx-0049`): the skip did
   run in movies. FFNx sets `internalState.bIsMovie` only while it draws the movie's picture, so `Renderer::show()` always
   passed false, and at 2x half of the pictures were left out, at 3x two thirds (15.3, 7.7 and 5.0 a second in the
-  opening). `GameHacks::getCurrentSpeedhack()` is now 1x while a story movie plays (not a field's background movie), so
+  opening). `GameHacks::getCurrentSpeedhack()` is now 1x while a story movie plays (not one the game loops: those are a field's background), so
   nothing is skipped and what the game draws over the movie keeps its time; `companionSpeedSet()` is the speed the
   player chose. Check: `--m3 movie_speed`. Upstream 2.0.78 still has the same code.
 - M1: `RECOMP_ICALL_AT(site, target_va)` (`src/host/portable_guest.h:84-87`) embeds Mac-collected shim VAs at 5 sites:

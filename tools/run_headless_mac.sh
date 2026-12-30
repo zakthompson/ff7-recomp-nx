@@ -73,8 +73,8 @@
 #   must log "[savestate] load: the open movie (...) was released first" and no movie open after the load;
 #   "movie_quit" runs the teardown while the opening plays and must log "[ffnx] teardown: a movie was still open" and no
 #   movie open after it.
-#   "movie_speed" (--ffmpeg only; 0.3.1): the opening at 1x, 2x, 3x and half speed: as many of its pictures a second as at 1x, no game
-#   frame left out, the speed kept as set; without a movie 2x leaves frames out again.
+#   "movie_speed" (--ffmpeg only; 0.3.1): the opening at 1x, 2x, 3x and half speed: no game frame left out,
+#   the speed kept as set; without a movie 2x leaves frames out again.
 #   "movie_files" (--ffmpeg only; final test, session 5): the player opens and plays to its end a copy of the game's eidos
 #   logo at "sdmc:/..." (a folder of the run directory: a mod's movie on the console), then the same file by a relative and
 #   by an absolute path. FF7_TEST_MOVIES="a;b" names other files instead (FF7_RUN_PREP can put them in the run directory).
