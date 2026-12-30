@@ -90,6 +90,7 @@ class MainWindow(QWidget):
         self._searching = False   # Steam is being looked through
         self._release = None
         self._stopping = self._closing = self._leaving = False
+        self._lent = False      # Back has the focus only until Try again is on
         self._size = None       # the size the window gave itself last
         self._post = jobs.Post()
         self._game_checks = jobs.Checks(self._post, self._game_told, jobs.DRIVE_SILENT)
@@ -254,10 +255,24 @@ class MainWindow(QWidget):
         self.form.fields.setEnabled(idle)
         self.target.setEnabled(idle)
         self.form.build.setEnabled(idle and form.ready(self.answers(), self._game or no, self._target or no))
-        self.end.retry.setEnabled(idle and (self._target or no).ok)
         self.end.build_again.setEnabled(idle)
         self.end.back.setEnabled(idle)
+        self._turn_retry(idle, (self._target or no).ok)
         self._post.later(0, self._fit)   # the notes may have grown
+
+    def _turn_retry(self, idle, ok):
+        """Try again on or off. When it goes off with the focus (the card is out), Back gets it, not whatever comes next
+        on the page, and gives it back; but nobody takes it from where the player has gone."""
+        retry, back, at = self.end.retry, self.end.back, self.focusWidget()
+        lent = self._lent and at is back
+        if idle and not ok and at is retry:
+            back.setFocus()
+            lent = True
+        retry.setEnabled(idle and ok)
+        if lent and retry.isEnabled():
+            retry.setFocus()
+            lent = False
+        self._lent = lent and idle
 
     # ---- choosing a folder ----
     def _browse_game(self):
@@ -448,6 +463,7 @@ class MainWindow(QWidget):
         self.end.set_default(default)
         self._show(self.end)
         (default if default.isEnabled() else self.end.back).setFocus()
+        self._lent = not default.isEnabled()
 
     def _back(self):
         self._move_target(self.form)
@@ -462,8 +478,8 @@ class MainWindow(QWidget):
         self._check_target()
 
     def _open_log(self):
-        """The folder with builder.log. Or the data folder, with window.log, when there is none, and when only the window
-        knows what the builder said last: a builder.log may be an earlier run's then."""
+        """The folder with builder.log. Or the data folder, with window.log, when there is none, or when only the
+        window knows what the builder said last: a builder.log may be an earlier run's then."""
         out, told = self._run.out, self._run.told
         jobs.off_thread(self._post,
                         lambda: out if told and os.path.isfile(os.path.join(out, "builder.log")) else self._dd,

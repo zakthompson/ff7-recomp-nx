@@ -706,6 +706,55 @@ def test_try_again_follows_the_card_by_itself(win, place, monkeypatch):
     win.until(lambda: win.question)
 
 
+def card_out(win, place):
+    os.rename(place.card, place.card + "-out")
+    win.until(lambda: not win.retry.isEnabled())
+
+
+def card_in(win, place):
+    os.rename(place.card + "-out", place.card)
+    win.until(win.retry.isEnabled)
+
+
+def test_the_focus_waits_for_try_again(win, place):
+    """Try again goes off while the card is out: Back has the focus meanwhile, and not the next button there is."""
+    win.win._looks.setInterval(5)
+    win.begin().step("send")
+    win.finish("card_gone")
+    win.until(win.retry.isEnabled)
+    focus = win.win.focusWidget
+    assert focus() is win.retry
+    for _ in range(2):
+        card_out(win, place)
+        win.settle()
+        assert focus() is win.back
+        card_in(win, place)
+        assert focus() is win.retry
+    for name in ("sd", "openLog", "back"):   # where the player went, the focus stays
+        getattr(win, name).setFocus()
+        card_out(win, place)
+        assert focus() is getattr(win, name)
+        card_in(win, place)
+        assert focus() is getattr(win, name)
+    win.retry.setFocus()
+    card_out(win, place)
+    win.sd.setFocus()   # the player types another folder meanwhile
+    card_in(win, place)
+    assert focus() is win.sd
+
+
+def test_the_focus_when_the_card_is_out_from_the_start(win, place):
+    win.win._looks.setInterval(5)
+    win.begin().step("send")
+    win.win._target = form.Field(False)   # the last look's answer
+    os.rename(place.card, place.card + "-out")
+    win.finish("card_gone")
+    win.settle()
+    assert not win.retry.isEnabled() and win.win.focusWidget() is win.back
+    card_in(win, place)
+    assert win.win.focusWidget() is win.retry
+
+
 @pytest.mark.parametrize("kind", ["disk_full", "blocked", "unknown", "card_gone"])
 def test_build_again(win, place, kind, monkeypatch):
     """The ending says "press Build again": the button is there, and it is the default."""
