@@ -35,6 +35,15 @@
 static std::atomic<unsigned> g_un7z_block{0}, g_un7z_blocks{0};   // g_un7z_block 0: no block decoded yet
 static std::atomic<unsigned long long> g_un7z_dict{0};
 extern "C" unsigned long long ff7_un7z_free_space(const char *dir) { return ff7l::free_space(dir); }
+extern "C" unsigned long long ff7_un7z_free_memory(void) {
+#ifdef __SWITCH__
+    uint64_t total = 0, free_b = 0;
+    nx_heap_stats(&total, &free_b);
+    return free_b;
+#else
+    return 0;
+#endif
+}
 // a file un7z is about to write from its start, `size` bytes: a big file when it cannot be a plain one on FAT32
 extern "C" void ff7_un7z_before_write(const char *path, unsigned long long size) {
     if (ff7l::needs_big_file(size)) ff7l::create_big_file(path);

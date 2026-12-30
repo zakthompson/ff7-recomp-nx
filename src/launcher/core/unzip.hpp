@@ -29,7 +29,7 @@ bool zip_read_entries(const std::string &path, const ZipVisit &cb, std::string *
 bool zip_read_entries(const std::vector<uint8_t> &bytes, const ZipVisit &cb, std::string *err);
 
 // Unpacks the zip into outdir (ModDownloader.java:383-399 unzip): every entry's path goes through ModDownloader::target
-// ("bad path in archive: <name>"). t->cancel or shutdown_requested() stops it between reads with "cancelled". What was
+// ("bad path in archive: <name>"). Refused before the first file is written when they would not fit. t->cancel or shutdown_requested() stops it between reads with "cancelled". What was
 // unpacked stays: the caller deletes outdir.
 bool unzip_to(const std::string &zip, const std::string &outdir, Transfer *t, std::string *err);
 

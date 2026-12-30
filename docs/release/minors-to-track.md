@@ -181,7 +181,7 @@ under an hour, **M** a few hours, **L** a day or more; **+ console** when it nee
   two are in the README's known issues.
 - **Suggestion:** track (one item).
 - **Effort:** L.
-- **Outcome:** GitHub issue [#1](https://github.com/zakthompson/ff7-recomp-nx/issues/1).
+- **Outcome:** GitHub issue [#1](https://github.com/zakthompson/ff7-recomp-nx/issues/1), fixed for 0.3.1.
 
 ### L8. The thread pool can come back after its shutdown
 

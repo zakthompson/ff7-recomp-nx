@@ -12,6 +12,8 @@ import py7zr
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mods"))
 from make_test_mods import write_iro  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bcj2  # noqa: E402
 
 MB = 1 << 20
 
@@ -113,7 +115,6 @@ def main():
     put(exp, "big/Big.iro", big)
     make_7z(os.path.join(out, "big.7z"), os.path.join(exp, "big"), ["Big.iro"],
             [{"id": py7zr.FILTER_LZMA2, "preset": 0, "dict_size": 1 * MB}])
-    os.remove(os.path.join(exp, "big", "Big.iro"))   # only its size matters (32 MB)
 
     # 7z: two blocks with their own dictionaries (1 MB, then 8 MB): py7zr's append mode adds a block (L8's log test)
     put(exp, "two/Two/mod.xml", b"<ModInfo><Name>Two</Name></ModInfo>\n")
@@ -130,6 +131,36 @@ def main():
     for i, name in enumerate(("..\\evil.txt", "/abs.txt", "../x.txt")):
         with py7zr.SevenZipFile(os.path.join(out, "evil%d.7z" % i), "w") as z:
             z._writestr(b"evil\n", name)
+
+    # 7z: every other kind of block (0.3.1, GitHub #1): stored, each filter 7-Zip has over LZMA2, two filters, a filter over
+    # LZMA, BCJ2. Each a solid block of three files whose ends fall anywhere, over 2 MB, so that the unpacker's 1 MB pieces
+    # end inside files, instructions and branch targets.
+    code = bytearray(rng.randbytes(2 * MB + 4321).translate(bytes(i & 0x3F for i in range(256))))
+    for k in range(0, len(code) - 8, 61):      # x86 calls and jumps with near targets
+        op = (b"\xe8", b"\xe9", b"\x0f\x84")[k // 61 % 3]
+        code[k:k + len(op) + 4] = op + (rng.randrange(-200000, 200000) & 0xFFFFFFFF).to_bytes(4, "little")
+    for k in range(32, len(code) - 8, 976):    # ARM BL, Thumb BL, PowerPC bl, SPARC call
+        at = k & ~3
+        code[at:at + 16] = b"\x12\x34\x00\xeb" + b"\x01\xf0\x02\xf8" + b"\x48\x01\x23\x41" + b"\x40\x00\x12\x34"
+    code = bytes(code)
+    parts = [("Code/a.dll", code[:700_001]), ("Code/sub/b.bin", code[700_001:700_008]), ("Code/c.exe", code[700_008:])]
+    for n, d in parts:
+        put(exp, "code/" + n, d)
+    lz2 = {"id": py7zr.FILTER_LZMA2, "preset": 1, "dict_size": 1 * MB}
+    kinds = {"stored": [{"id": py7zr.FILTER_COPY}], "delta": [{"id": py7zr.FILTER_DELTA, "dist": 3}, lz2],
+             "x86": [{"id": py7zr.FILTER_X86}, lz2], "x86_lzma": [{"id": py7zr.FILTER_X86}, {"id": py7zr.FILTER_LZMA, "preset": 1}],
+             "arm": [{"id": py7zr.FILTER_ARM}, lz2], "armt": [{"id": py7zr.FILTER_ARMTHUMB}, lz2],
+             "ppc": [{"id": py7zr.FILTER_POWERPC}, lz2], "sparc": [{"id": py7zr.FILTER_SPARC}, lz2],
+             "ia64": [{"id": py7zr.FILTER_IA64}, lz2],
+             "two_filters": [{"id": py7zr.FILTER_DELTA, "dist": 4}, {"id": py7zr.FILTER_X86}, lz2]}
+    for kind, filters in kinds.items():
+        make_7z(os.path.join(out, "kind_%s.7z" % kind), os.path.join(exp, "code"), [n for n, _ in parts], filters)
+    bcj2.write_7z(os.path.join(out, "kind_bcj2.7z"), parts)
+    bcj2.write_7z(os.path.join(out, "nameless.7z"), [("", b"no name " * 10)], named=False)
+    # ... and a block of 32 MB with a filter, for the progress and the cancel in the middle of one
+    make_7z(os.path.join(out, "big_x86.7z"), os.path.join(exp, "big"), ["Big.iro"],
+            [{"id": py7zr.FILTER_X86}, {"id": py7zr.FILTER_LZMA2, "preset": 0, "dict_size": 1 * MB}])
+    os.remove(os.path.join(exp, "big", "Big.iro"))   # only its size matters (32 MB)
 
     # not archives
     put(out, "rar.bin", b"Rar!\x1a\x07\x00")

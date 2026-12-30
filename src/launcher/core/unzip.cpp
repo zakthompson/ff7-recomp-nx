@@ -117,10 +117,34 @@ bool zip_read_entries(const std::vector<uint8_t> &bytes, const ZipVisit &cb, std
     return read_loop(unzOpen2_64("(memory)", &ff), cb, err);
 }
 
+// What the zip's files take unpacked, from its directory alone: each in whole clusters of the card (32 KB, the least they
+// are), and 64 MB, as un7z.c counts. 0: it cannot be read (the unpack itself says why).
+static uint64_t unpacked_need(const std::string &zip) {
+    unzFile uf = unzOpen64(zip.c_str());
+    if (!uf) return 0;
+    uint64_t need = 64u << 20;
+    int r = unzGoToFirstFile(uf);
+    for (; r == UNZ_OK; r = unzGoToNextFile(uf)) {
+        unz_file_info64 info;
+        if ((r = unzGetCurrentFileInfo64(uf, &info, nullptr, 0, nullptr, 0, nullptr, 0)) != UNZ_OK) break;
+        need += (info.uncompressed_size + 32767) / 32768 * 32768;
+    }
+    unzClose(uf);
+    return r == UNZ_END_OF_LIST_OF_FILE ? need : 0;
+}
+
 bool unzip_to(const std::string &zip, const std::string &outdir, Transfer *t, std::string *err) {   // :383-399
     std::vector<char> buf(1 << 16);
     std::string why;
     auto stop = [&]() { return (t && t->cancel) || shutdown_requested(); };
+    // everything unpacks before the archive is deleted: check the room first (0: unknown, not checked)
+    const uint64_t need = unpacked_need(zip), free = need ? free_space(outdir) : 0;
+    if (free != 0 && free < need) {
+        char d[160];
+        std::snprintf(d, sizeof d, "not enough free space: unpacking this mod needs %.1f GB, %.1f GB free", (double)need / 1073741824.0, (double)free / 1073741824.0);
+        if (err) *err = d;
+        return false;
+    }
     const bool ok = zip_read_entries(zip, [&](const ZipEntry &e, const ZipRead &read) {
         if (stop()) { why = ModDownloader::CANCELLED; return false; }
         std::string out;

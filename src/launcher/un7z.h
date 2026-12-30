@@ -1,5 +1,5 @@
 /* un7z.h: the launcher's .7z unpacker (un7z.c, C, the LZMA SDK's 7z reader). One unpack at a time: the cancel flag,
- * the progress counters and the heap cap are process-wide. */
+ * the progress counters and the memory cap are process-wide. */
 #pragma once
 #include <stddef.h>
 
@@ -14,15 +14,15 @@ void ff7_un7z_cancel(void);
 /* Unpacked bytes so far and in all, for the running (or last) ff7_un7z. */
 void ff7_un7z_progress(unsigned long long *done, unsigned long long *total);
 
-/* A block that cannot be streamed (BCJ2 or a filter) decodes into one heap buffer of its unpacked size, at most this
- * (M4b-R15); a larger one is refused. The default; ff7_un7z_set_heap_max changes it at run time. */
-#define FF7_UN7Z_HEAP_MAX (256u << 20)
-void ff7_un7z_set_heap_max(size_t bytes);   /* 0 restores FF7_UN7Z_HEAP_MAX */
+/* The most memory a block's dictionaries may take together; an archive that needs more is refused before anything is
+ * written. 0, the default: what ff7_un7z_free_memory says less 64 MB. */
+void ff7_un7z_set_heap_max(size_t bytes);
 
-/* Hooks: un7z.c holds weak defaults (free space unknown: not checked; nothing logged); the launcher core defines them all
+/* Hooks: un7z.c holds weak defaults (free space and memory unknown: not checked; nothing logged); the launcher core defines them all
  * (src/launcher/core/mod_downloader.cpp). */
 unsigned long long ff7_un7z_free_space(const char *dir);   /* bytes free where dir is; 0 = unknown (M4b-R24) */
-/* Before a file of `size` bytes (a block file, or a file split out of one) is first opened for writing: the core makes
+unsigned long long ff7_un7z_free_memory(void);             /* bytes malloc can still give; 0 = unknown */
+/* Before a file of `size` bytes is first opened for writing: the core makes
  * it a big file on the Switch when it cannot be a plain file on FAT32 (ff7l::create_big_file). Default: nothing. */
 void ff7_un7z_before_write(const char *path, unsigned long long size);
 /* After SzArEx_Open: the archive's blocks, the largest LZMA/LZMA2 dictionary among them, and the unpacked total. */

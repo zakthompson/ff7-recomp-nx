@@ -242,10 +242,10 @@ TEST(test_7z_dict_log_line_current) {
     CHECK_EQ(logs.count("dictionary"), (size_t)4);
 }
 
-TEST(place_7z_multi_file_no_mmap) {   // M4b-R15: a solid block of 20 files split from .7zblock0 by reads
+TEST(place_7z_multi_file_no_mmap) {   // M4b-R15: a solid block of 20 files, each written in its place
     ff7l_test::TempDir d;
     CHECK_EQ(un7z_err(arc("multi.7z"), d.at("out")), std::string());
-    CHECK_EQ(list_dir(d.at("out")), std::vector<std::string>{"Multi"});   // no .7zblock<N> left
+    CHECK_EQ(list_dir(d.at("out")), std::vector<std::string>{"Multi"});   // nothing else
     size_t files = 0;
     for (const std::string &n : list_dir(expected("multi/Multi"))) {
         if (n == "sub") continue;
@@ -268,42 +268,105 @@ TEST(place_7z_multi_file_no_mmap) {   // M4b-R15: a solid block of 20 files spli
     CHECK(same_file(d.at("mods/M/part19.bin"), expected("multi/Multi/part19.bin")));
 }
 
-TEST(un7z_filter_over_cap_refused) {   // M4b-R15, with the cap set at run time (preflight F2)
-    ff7l_test::TempDir d;
-    ff7_un7z_set_heap_max(1u << 20);
-    CHECK_EQ(un7z_err(arc("bcj.7z"), d.at("out")), std::string("this archive uses a filter the Switch cannot unpack (2 MB in one block)"));
+// 0.3.1 (GitHub #1): every kind of block is unpacked piece by piece, in the memory of its dictionaries: a stored block, each
+// filter, two filters, BCJ2. (Before: into one buffer of the block's size, refused over 256 MB.)
+TEST(un7z_every_kind_of_block) {
+    ff7_un7z_set_heap_max(4u << 20);
+    for (const char *kind : {"stored", "delta", "x86", "x86_lzma", "arm", "armt", "ppc", "sparc", "ia64", "two_filters", "bcj2"}) {
+        ff7l_test::TempDir d;
+        const std::string a = std::string("kind_") + kind + ".7z";
+        CHECK_EQ(a + ": " + un7z_err(arc(a), d.at("out")), a + ": ");
+        for (const char *n : {"Code/a.dll", "Code/sub/b.bin", "Code/c.exe"}) CHECK(same_file(d.at(std::string("out/") + n), expected(std::string("code/") + n)));
+        unsigned long long done = 0, total = 0;
+        ff7_un7z_progress(&done, &total);
+        CHECK(total > 0 && done == total);
+    }
     ff7_un7z_set_heap_max(0);
-    CHECK_EQ(un7z_err(arc("bcj.7z"), d.at("out2")), std::string());
-    CHECK(same_file(d.at("out2/Bcj.iro"), expected("bcj/Bcj.iro")));
 }
 
-TEST(un7z_bcj_heap) {   // BCJ + LZMA2 (2 coders: not streamable) through the heap buffer
+TEST(un7z_block_larger_than_the_memory) {   // 2 MB with a filter, then 32 MB, in the 1 MB of the dictionary
     ff7l_test::TempDir d;
+    ff7_un7z_set_heap_max(1u << 20);
     CHECK_EQ(un7z_err(arc("bcj.7z"), d.at("out")), std::string());
     CHECK(same_file(d.at("out/Bcj.iro"), expected("bcj/Bcj.iro")));
     CHECK_EQ(list_dir(d.at("out")), std::vector<std::string>{"Bcj.iro"});
+    CHECK_EQ(un7z_err(arc("big_x86.7z"), d.at("big")), std::string());
+    CHECK_EQ(file_size(d.at("big/Big.iro")), (int64_t)(32 << 20));
+    ff7_un7z_set_heap_max(0);
 }
 
-TEST(un7z_free_space_refused) {   // free space through ff7l::free_space (M4b-R24) and its seam; total + 64 MB
+TEST(un7z_dictionary_over_the_memory_refused) {   // said before anything is written, with what is needed
+    ff7l_test::TempDir d;
+    ff7_un7z_set_heap_max(1u << 20);
+    CHECK_EQ(un7z_err(arc("two_blocks.7z"), d.at("out")), std::string("not enough memory: unpacking this mod needs 2 MB, 1 MB free"));
+    ff7_un7z_set_heap_max(0);
+    CHECK(list_dir(d.at("out")).empty());
+}
+
+TEST(un7z_without_file_names) {   // was a crash: the header has no names at all
+    ff7l_test::TempDir d;
+    CHECK_EQ(un7z_err(arc("nameless.7z"), d.at("out")), std::string("cannot unpack: the archive has no file names"));
+}
+
+TEST(un7z_damaged_blocks) {   // a byte changed in the packed data: an error, and the file it is in does not stay
+    for (const char *a : {"kind_stored.7z", "kind_x86.7z", "kind_two_filters.7z", "kind_bcj2.7z", "one.7z"}) {
+        ff7l_test::TempDir d;
+        std::string b = read_file(arc(a));
+        b[b.size() / 4] ^= 0x55;
+        write_file(d.at("bad.7z"), b);
+        const std::string e = un7z_err(d.at("bad.7z"), d.at("out"));
+        CHECK(e == "cannot unpack: damaged data" || e == "cannot unpack: checksum mismatch");
+        CHECK(!is_file(d.at("out/One.iro")) && !is_file(d.at("out/Code/c.exe")));
+    }
+}
+
+TEST(un7z_free_space_refused) {   // free space through ff7l::free_space (M4b-R24) and its seam
     ff7l_test::TempDir d;
     std::string asked;
     set_free_space_for_tests([&](const std::string &p) { asked = p; return (uint64_t)(32u << 20); });
-    const std::string e = un7z_err(arc("one.7z"), d.at("out"));
-    set_free_space_for_tests(nullptr);
-    CHECK_EQ(e.substr(0, 46), std::string("not enough free space: this mod unpacks to 0.0"));
+    CHECK_EQ(un7z_err(arc("one.7z"), d.at("out")), std::string("not enough free space: unpacking this mod needs 0.1 GB, 0.0 GB free"));
     CHECK_EQ(asked, d.at("out"));
-    CHECK(!is_file(d.at("out/One.iro")));
+    CHECK(list_dir(d.at("out")).empty());
     // 0 (unknown) is not checked
     set_free_space_for_tests([](const std::string &) { return (uint64_t)0; });
     CHECK_EQ(un7z_err(arc("one.7z"), d.at("out")), std::string());
+    // what is asked for: each file in whole 32 KB pieces of the card, and 64 MB
+    uint64_t need = 64u << 20;
+    for (const char *n : {"Code/a.dll", "Code/sub/b.bin", "Code/c.exe"}) need += ((uint64_t)file_size(expected(std::string("code/") + n)) + 32767) / 32768 * 32768;
+    set_free_space_for_tests([&](const std::string &) { return need - 1; });
+    CHECK_EQ(un7z_err(arc("kind_x86.7z"), d.at("less")).substr(0, 21), std::string("not enough free space"));
+    set_free_space_for_tests([&](const std::string &) { return need; });
+    CHECK_EQ(un7z_err(arc("kind_x86.7z"), d.at("enough")), std::string());
     set_free_space_for_tests(nullptr);
 }
 
-TEST(un7z_cancel_mid_block) {   // ff7_un7z_cancel from another thread stops a streaming decode
+TEST(unzip_free_space_refused) {   // 0.3.1 (GitHub #1): a .zip is measured before its first file is written, as a .7z is
+    ff7l_test::TempDir d;
+    std::string asked, err;
+    Transfer t;
+    set_free_space_for_tests([&](const std::string &p) { asked = p; return (uint64_t)(32u << 20); });
+    CHECK(!unzip_to(arc("mod_xml.zip"), d.at("out"), &t, &err));
+    CHECK_EQ(err, std::string("not enough free space: unpacking this mod needs 0.1 GB, 0.0 GB free"));
+    CHECK_EQ(asked, d.at("out"));
+    CHECK(!is_dir(d.at("out")) || list_dir(d.at("out")).empty());
+    // three files under 32 KB each: 96 KB and 64 MB
+    const uint64_t need = (64u << 20) + 3 * 32768;
+    set_free_space_for_tests([&](const std::string &) { return need - 1; });
+    CHECK(!unzip_to(arc("mod_xml.zip"), d.at("out"), &t, &err));
+    set_free_space_for_tests([&](const std::string &) { return need; });
+    CHECK(unzip_to(arc("mod_xml.zip"), d.at("out"), &t, &err));
+    set_free_space_for_tests([](const std::string &) { return (uint64_t)0; });   // unknown: not checked
+    CHECK(unzip_to(arc("mod_xml.zip"), d.at("out2"), &t, &err));
+    set_free_space_for_tests(nullptr);
+    CHECK(is_file(d.at("out2/Wrapper/Mod/data/file.bin")));
+}
+
+TEST(un7z_cancel_mid_block) {   // ff7_un7z_cancel from another thread stops a decode, with a filter as without
+  for (const char *big : {"big.7z", "big_x86.7z"}) {
     ff7l_test::TempDir d;
     const unsigned long long BIG = 32ull << 20;
     std::string e = "(not run)";
-    std::thread th([&] { e = un7z_err(arc("big.7z"), d.at("out")); });
+    std::thread th([&] { e = un7z_err(arc(big), d.at("out")); });
     unsigned long long done = 0, total = 0, at = 0;
     // until this run's block is under way (a deadline, not a count: the open can be slow on a loaded machine)
     for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30); std::chrono::steady_clock::now() < end;) {
@@ -316,9 +379,10 @@ TEST(un7z_cancel_mid_block) {   // ff7_un7z_cancel from another thread stops a s
     CHECK_EQ(e, std::string("cancelled"));
     ff7_un7z_progress(&done, &total);
     CHECK(done < BIG);
-    CHECK(list_dir(d.at("out")).empty());   // neither Big.iro nor .7zblock0
+    CHECK(list_dir(d.at("out")).empty());   // no Big.iro
     // the next unpack starts afresh
     CHECK_EQ(un7z_err(arc("bcj.7z"), d.at("out")), std::string());
+  }
 }
 
 TEST(place_7z_cancelled_by_transfer) {   // the queue's cancel (Transfer::cancel) reaches ff7_un7z_cancel
@@ -1161,26 +1225,26 @@ TEST(big_file_for_a_zip_entry_past_the_limit) {   // only the entries that canno
     CHECK(none.sorted().empty());
 }
 
-TEST(big_file_for_a_7z_block_and_split_files_past_the_limit) {
+TEST(big_file_for_a_7z_file_past_the_limit) {
     ff7l_test::TempDir d;
-    {   // one .iro in one block: the block file is the .iro once renamed, so it is the one made
+    {   // one .iro in one block
         BigFiles big(1u << 20);
         CHECK_EQ(un7z_err(arc("one.7z"), d.at("one")), std::string());
-        CHECK_EQ(big.sorted(), std::vector<std::string>{d.at("one/.7zblock0")});
+        CHECK_EQ(big.sorted(), std::vector<std::string>{d.at("one/One.iro")});
         CHECK(same_file(d.at("one/One.iro"), expected("one/One.iro")));
     }
-    {   // a solid block of 21 files: the block file, and each split-out file over the limit (no others)
+    {   // a solid block of 21 files: each file over the limit (no others, and nothing beside them)
         const uint64_t limit = 300000;
         BigFiles big(limit);
         CHECK_EQ(un7z_err(arc("multi.7z"), d.at("multi")), std::string());
-        std::vector<std::string> want{d.at("multi/.7zblock0")};
+        std::vector<std::string> want;
         for (const char *sub : {"", "sub/"})
             for (const std::string &n : list_dir(expected(std::string("multi/Multi/") + sub)))
                 if (is_file(expected(std::string("multi/Multi/") + sub + n)) &&
                     (uint64_t)file_size(expected(std::string("multi/Multi/") + sub + n)) > limit)
                     want.push_back(d.at(std::string("multi/Multi/") + sub + n));
         std::sort(want.begin(), want.end());
-        CHECK(want.size() > 2);   // the fixture has files on both sides of the limit
+        CHECK(want.size() > 1);   // the fixture has files on both sides of the limit
         CHECK_EQ(big.sorted(), want);
         CHECK(same_file(d.at("multi/Multi/sub/part00.bin"), expected("multi/Multi/sub/part00.bin")));
     }

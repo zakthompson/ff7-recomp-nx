@@ -112,7 +112,6 @@ The quick menu's Speed line and the Speed hotkey can also switch 3x on and off (
 - **The game sometimes doesn't start after you press HOME in the launcher.** Start it again and it works.
 - **The game can crash in its first few seconds.** This is rare. Start it again.
 - **120 FPS mode (Switch 2)** is experimental, and battles stay at 60 FPS.
-- **Movies stutter** at 2x and 3x speed.
 - **Save states** only load in the version and language they were made in.
 - **Docking with the quick menu open** turns the picture behind it black until you close the menu.
 - **Mods over 4 GB** may look like folders when you open the SD card on a PC. Leave them as they are.

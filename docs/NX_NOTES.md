@@ -2068,7 +2068,12 @@ the movie's frame 1760).
 - Movies at game speed 2x/3x play at a lower frame rate than at 1x, very stuttery (Zak, 2026-12-04; low priority).
   `ffnx_frame_skip_next` never skips during a movie, but the speed hack still scales FFNx's clock. Upstream
   (ff7-recomp-android `src/ffnx_port/boosters.cpp`) has the same code, so it likely has the same stutter: confirm there
-  before fixing (Q-M4b-2 gathers the frame lines).
+  before fixing (Q-M4b-2 gathers the frame lines). **Fixed for 0.3.1** (GitHub #2, `patches/ffnx/nx-0049`): the skip did
+  run in movies. FFNx sets `internalState.bIsMovie` only while it draws the movie's picture, so `Renderer::show()` always
+  passed false, and at 2x half of the pictures were left out, at 3x two thirds (15.3, 7.7 and 5.0 a second in the
+  opening). `GameHacks::getCurrentSpeedhack()` is now 1x while a story movie plays (not a field's background movie), so
+  nothing is skipped and what the game draws over the movie keeps its time; `companionSpeedSet()` is the speed the
+  player chose. Check: `--m3 movie_speed`. Upstream 2.0.78 still has the same code.
 - M1: `RECOMP_ICALL_AT(site, target_va)` (`src/host/portable_guest.h:84-87`) embeds Mac-collected shim VAs at 5 sites:
   0x00634342, 0x006E6913, 0x006E69E3, 0x006E6AAD, 0x0074BF6B. Harmless as shipped, because `FF7_CALLSITE_HOOKED`
   routes through `g_cs`. It is reached with `FF7_FFNX_HOOKS=0` (STOP: ICALL to unlifted VA, exit 90), with a full
@@ -2295,7 +2300,9 @@ their `ffnx.` prefix. Unknown keys survive a save; a missing file gives the defa
 - **Unverified on the console, from the Mac work (run 1 did not reach them):** `std::timed_mutex` on Horizon (two overlapping 7z installs
   and a cancel while waiting; fallback `try_lock` + `sleep_for(50ms)`); an `.iro` trim
   (Horizon unlink of an open file / `replace_keep_bak`); the DNS lookup and a filter/BCJ2 7z block cannot be cancelled mid-way
-  (exit latency only); a stored 7z over 256 MB is refused.
+  (exit latency only); a stored 7z over 256 MB is refused. **0.3.1** (GitHub #1): `un7z.c` decodes every kind of block as
+  a stream of pieces of at most 1 MB, straight into the files. No size limit, no block file beside them, a cancel between
+  two pieces, and free space and memory held against the archive's own sizes before anything is written (a `.zip` too).
 - **Task 13's Minor 1:** done (`12ae7af`, `tests/nx/test_exit_path_guard.py`: a synthetic ELF with a stray `__wrap_`).
 - **Docs:** `9fb02f9`'s message cites a dangling `7548ff9`; the upstream commit it means is `6218a39` (picked as `9f3f5da`).
   Not reworded (M4b-R36); the note is on `6218a39`'s row in `docs/UPSTREAM_SYNC.md`.
