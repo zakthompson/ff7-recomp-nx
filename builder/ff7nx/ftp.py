@@ -71,10 +71,10 @@ class ConsoleFTP(ftplib.FTP):
     """ftplib's FTP, which closes the data connections that the server sends on with a reset. The server closes those
     first, so its side of each stays in TIME_WAIT for a while, and the console has very little memory for sockets:
     after 7 quick MLSD or RETR the Switch 1's sys-ftpd accepts the next data connection, but its "150" never comes, and
-    the push timed out (the server answers again after 6 to 10 s). The reset ends TIME_WAIT at once: 120 MLSD in a row
-    without a stall (measured 2026-12-29). By then all the data is read; a close before the end is an abort anyway.
-    Never for STOR: a reset could throw away what the card hasn't got yet, and there the PC closes first (120 in a row
-    without a stall too)."""
+    the push timed out (the server answers again after 6 to 10 s). With the reset the server never gets to TIME_WAIT (it
+    is in FIN_WAIT_2 then, which the reset ends): 120 MLSD in a row without a stall (measured 2026-12-29). By then all
+    the data is read; a close before the end is an abort anyway. Never for STOR: a reset could throw away what the card
+    hasn't got yet, and there the PC closes first (120 in a row without a stall too)."""
     resets = True       # False: this server takes a reset for a broken transfer (Conn._read)
     was_reset = False   # whether a data connection got the option since the caller last cleared this
 
