@@ -11,14 +11,14 @@ stages English only (M4a-R10) with the trace overrides, and checks the install w
 
 stage writes, for --console switch2 (the default: FFNx on Vulkan) or switch1 (FFNx on OpenGL ES, switch-mesa; the
 launcher on deko3d), <out>/sd/ (builder-owned) and <out>/sd-seed/ (seed-only: FFNx.toml, boosters.txt,
-lighting/config.toml and, with --test-mods, mods/profile.xml; ftp writes them only when absent on the card). Both are
-laid out as the SD card's root (docs/NX_NOTES.md, the M2 plan's SD layout):
+ff7input.cfg, lighting/config.toml and, with --test-mods, mods/profile.xml; ftp writes them only when absent on the
+card). Both are laid out as the SD card's root (docs/NX_NOTES.md, the M2 plan's SD layout):
   switch/ff7-recomp-nx/ff7-recomp-nx.nro   the game NRO (default build/nx-game/ff7-recomp-nx.nro; switch1:
                                            build/nx1-game/ff7-recomp-nx.nro)
   ff7-recomp-nx/game/                      the game folder, in the Android app's layout:
     ff7_en.exe                             <install>/ff7/resources/ff7_1.02/ff7_en (the 1.02 US exe)
     data/                                  <install>/ff7/workingdir/data without lang-de/es/fr/ja (English only here)
-    ff7input.cfg                           <install>/ff7/workingdir/ff7input.cfg
+    ff7input.cfg                           <install>/ff7/workingdir/ff7input.cfg (sd-seed/)
     shaders/*.vk.*                         the SPIR-V shaders (default build/shaders: tools/compile_shaders.sh);
                                            switch1: the OpenGL ES set, *.gles.*, from the same folder
     FFNx.toml                              FFNx's template (external/FFNx/misc) with the Android launcher's settings

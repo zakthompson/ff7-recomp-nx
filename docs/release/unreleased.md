@@ -9,6 +9,7 @@ technical detail or figures. Empty this list after the release.
 - It shows how far it is and has a Cancel button; the finished work is kept for the next build. If copying or sending
   fails, **Try again** sends only what is missing.
 - It remembers your choices, also the ones you gave 0.2.x, and tells you when a new version is out.
+- Your button settings from the game's own menu are kept when you update.
 - English is now always included: the game doesn't start without it.
 - **Better over Wi-Fi:** if a transfer breaks off, a half-written file is never taken for a finished one. Once 0.3.0
   has sent to a card, only what changed is sent, also when your console's address has changed.

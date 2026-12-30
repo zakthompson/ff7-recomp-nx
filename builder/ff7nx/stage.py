@@ -6,13 +6,14 @@ card's root:
   out/sd/       builder-owned, always overwritten (a restage is incremental: a file whose size and mtime match, or that
                 is the same hard link, is not copied again):
     switch/ff7-recomp-nx/ff7-recomp-nx.nro
-    ff7-recomp-nx/game/{ff7_en.exe, ff7input.cfg, data/ (the chosen lang-* only), shaders/*.vk.* (Switch 1:
-                        *.gles.*), FFNx.*.toml, FFNx.template.toml (FFNx's pristine template), save/}
+    ff7-recomp-nx/game/{ff7_en.exe, data/ (the chosen lang-* only), shaders/*.vk.* (Switch 1: *.gles.*),
+                        FFNx.*.toml, FFNx.template.toml (FFNx's pristine template), save/}
     ff7-recomp-nx/mods/7thHeaven.var, and with test_mods the DataTest and HextTest mods
     ff7-recomp-nx/{mods,savestates,achievements}/ (empty folders)
-  out/sd-seed/  seed-only (M4a-R6): the player or the launcher edits these on the card, so ftp writes them only when
-                absent there (ftp.push; --reseed overwrites):
+  out/sd-seed/  seed-only (M4a-R6): the player, the launcher or the game edits these on the card, so ftp writes them
+                only when absent there (ftp.push; --reseed overwrites):
     ff7-recomp-nx/game/FFNx.toml   the template plus the launcher's defaults plus the console's NX overrides
+    ff7-recomp-nx/game/ff7input.cfg   the PC's; the game writes it when the player changes the buttons in its menu
     ff7-recomp-nx/boosters.txt, ff7-recomp-nx/game/lighting/config.toml
     ff7-recomp-nx/mods/profile.xml (only with test_mods)
 out/.staged   the completion marker (`kit: <version>`, `console: <key>`, `staged: <time>`; one without console is
@@ -254,8 +255,8 @@ def read_marker(out):
 
 
 # the seed-only files, relative to the card's root (M4a-R6; mods/profile.xml is staged only with test_mods)
-SEED_PATHS = ("ff7-recomp-nx/game/FFNx.toml", "ff7-recomp-nx/boosters.txt", "ff7-recomp-nx/game/lighting/config.toml",
-              "ff7-recomp-nx/mods/profile.xml")
+SEED_PATHS = ("ff7-recomp-nx/game/FFNx.toml", "ff7-recomp-nx/boosters.txt", "ff7-recomp-nx/game/ff7input.cfg",
+              "ff7-recomp-nx/game/lighting/config.toml", "ff7-recomp-nx/mods/profile.xml")
 
 
 def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False, test_mods=False, copy=False, log=print,
@@ -305,7 +306,6 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
         c.on_file = Progress((os.stat(f).st_size for f in files), on_progress).add
     c.file(src.nro, os.path.join(sd, *NRO_DIR.split("/"), NRO_NAME))
     c.file(exe, os.path.join(game, "ff7_en.exe"))
-    c.file(cfg, os.path.join(game, "ff7input.cfg"))
     c.tree(data, os.path.join(game, "data"), skip_top=skip_langs)
     staged_shaders = os.path.join(game, "shaders")   # an earlier staging for the other console left its set here
     if os.path.isdir(staged_shaders):
@@ -335,6 +335,7 @@ def stage_sd(src, out, *, console="switch2", languages=DEFAULT_LANGS, dev=False,
         stage_test_mods(c, data, os.path.join(root, "mods"), profile_dir=os.path.join(sroot, "mods"))
 
     # seed-only files (M4a-R6)
+    c.file(cfg, os.path.join(sgame, "ff7input.cfg"))
     with open(template, encoding="utf-8") as f:
         c.write(ffnx_toml(f.read(), dev=dev, console=console).encode("utf-8"), os.path.join(sgame, "FFNx.toml"))
     lighting = os.path.join(misc, "FFNx.lighting.toml")

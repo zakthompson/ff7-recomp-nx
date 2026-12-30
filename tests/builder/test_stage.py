@@ -4,10 +4,10 @@ import os
 import pytest
 
 from conftest import FAKE_EXE, write
-from ff7nx import check, consoles, stage
+from ff7nx import check, consoles, sdcopy, stage
 
 TEMPLATE = b"renderer_backend = 0\ntrace_music = false\ntrace_sfx = false\ngame_language = 0\n"
-SEED = ["boosters.txt", "game/FFNx.toml", "game/lighting/config.toml"]
+SEED = ["boosters.txt", "game/FFNx.toml", "game/ff7input.cfg", "game/lighting/config.toml"]
 SEED_ROOT = "ff7-recomp-nx/"
 
 
@@ -106,7 +106,8 @@ def test_copy_said_once_when_linking_fails(src, tmp_path, monkeypatch, capsys):
 def test_stale_seed_files_removed_from_sd(src, tmp_path, test_mods, capsys):
     """Seed files an older staging left under sd/ would be pushed owned and overwrite the card's: they are removed."""
     sd_root = tmp_path / "out" / "sd" / "ff7-recomp-nx"
-    stale = [sd_root / p for p in ("game/FFNx.toml", "boosters.txt", "game/lighting/config.toml", "mods/profile.xml")]
+    stale = [sd_root / p for p in ("game/FFNx.toml", "boosters.txt", "game/ff7input.cfg", "game/lighting/config.toml",
+                                    "mods/profile.xml")]
     for p in stale:
         write(str(p), b"old")
     go(src, tmp_path, test_mods=test_mods)
@@ -115,6 +116,30 @@ def test_stale_seed_files_removed_from_sd(src, tmp_path, test_mods, capsys):
     out = capsys.readouterr().out
     assert f"stage: removed {stale[0]} from sd/ (seed-only now: sd-seed/)" in out
     assert (tmp_path / "out" / "sd-seed" / "ff7-recomp-nx" / "boosters.txt").read_bytes() != b"old"
+
+
+def test_the_buttons_set_in_the_game_are_kept(src, tmp_path):
+    """The game writes ff7input.cfg itself when the player changes the buttons in its menu. Up to 0.2.2 it was staged
+    under sd/, so that each copy put the PC's back: the next build in such an out folder drops it from there."""
+    name = os.path.join("ff7-recomp-nx", "game", "ff7input.cfg")
+    out, card = go(src, tmp_path, kit_version="0.2.2"), tmp_path / "card"
+    os.rename(out / "sd-seed" / name, out / "sd" / name)   # as 0.2.2 left it: staged whole, and copied
+    card.mkdir()
+    copy = lambda reseed=False: sdcopy.install_to(str(out), str(card), reseed, log=lambda m: None)   # noqa: E731
+    copy()
+    assert (card / name).read_bytes() == b"cfg" and stage.read_marker(str(out))["kit"] == "0.2.2"
+    (card / name).write_bytes(b"the player's")
+
+    go(src, tmp_path, kit_version="0.3.0")
+    assert not (out / "sd" / name).exists() and (out / "sd-seed" / name).read_bytes() == b"cfg"
+    copy()
+    assert (card / name).read_bytes() == b"the player's"
+    assert open(src.install.cfg, "rb").read() == b"cfg"
+    copy(reseed=True)
+    assert (card / name).read_bytes() == b"cfg"
+    (card / name).unlink()   # a card without one gets the PC's
+    copy()
+    assert (card / name).read_bytes() == b"cfg"
 
 
 def test_copy_forces_copies(src, tmp_path, capsys):
@@ -238,5 +263,5 @@ def test_progress_in_bytes(how, src, tmp_path):
         total = seen[0][1]
         assert seen[0] == (0, total) and seen[-1] == (total, total) and seen == sorted(seen) and len(seen) > 10
         if how != "test mods":
-            files = [os.path.join(dp, n) for dp, _, ns in os.walk(out / "sd") for n in ns]
+            files = [os.path.join(dp, n) for dp, _, ns in os.walk(out / "sd") for n in ns] + [src.install.cfg]
             assert total == sum(map(os.path.getsize, files)) and len(seen) == len(files) + 1

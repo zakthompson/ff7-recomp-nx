@@ -106,7 +106,7 @@ def test_stage_layout(fake):
     assert (sd / "switch" / "ff7-recomp-nx" / "ff7-recomp-nx.nro").read_bytes() == b"NRO0 fake"
     game = sd / "ff7-recomp-nx" / "game"
     assert (game / "ff7_en.exe").read_bytes() == b"MZ fake exe"
-    assert (game / "ff7input.cfg").read_bytes() == b"fake input cfg"
+    assert (seed(fake) / "game" / "ff7input.cfg").read_bytes() == b"fake input cfg"
     assert files_under(game / "data") == [
         "field/flevel.lgp", "lang-en/battle/scene.bin", "lang-en/kernel/kernel.bin", "menu/menu_us.lgp",
         "music_ogg/config.toml", "sound/audio.dat"]
@@ -121,9 +121,10 @@ def test_stage_layout(fake):
     # nothing else at the top of the SD card
     assert sorted(os.listdir(sd)) == ["ff7-recomp-nx", "switch"]
     assert sorted(os.listdir(sd / "ff7-recomp-nx")) == ["achievements", "game", "mods", "savestates"]
-    # the launcher-edited files are seed-only: FFNx.toml, boosters.txt and the lighting table (M4a-R6)
-    assert files_under(seed(fake)) == ["boosters.txt", "game/FFNx.toml", "game/lighting/config.toml"]
-    assert not (game / "FFNx.toml").exists() and not (game / "lighting").exists()
+    # what the launcher or the game edits is seed-only: FFNx.toml, boosters.txt, the lighting table (M4a-R6), the pad's
+    assert files_under(seed(fake)) == ["boosters.txt", "game/FFNx.toml", "game/ff7input.cfg",
+                                       "game/lighting/config.toml"]
+    assert not any((game / n).exists() for n in ("FFNx.toml", "ff7input.cfg", "lighting"))
 
 
 def test_m3_dirs_created(fake):

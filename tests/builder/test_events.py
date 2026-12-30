@@ -175,6 +175,11 @@ def size_of(*folders):
     return sum(os.path.getsize(os.path.join(dp, n)) for d in folders for dp, _, ns in os.walk(d) for n in ns)
 
 
+def size_of_input(out):
+    """The one seed file that the stage takes from the game as it is."""
+    return os.path.getsize(out / "sd-seed" / "ff7-recomp-nx" / "game" / "ff7input.cfg")
+
+
 def work_of(*folders):
     """What a copy counts: a file's bytes and what a file costs."""
     return size_of(*folders) + ftp.FILE_COST * sum(len(ns) for d in folders for _, _, ns in os.walk(d))
@@ -199,7 +204,7 @@ def test_build_events_in_order(steam_install, kit_dir, llvm_dir, tmp_path, card,
     assert steps(ev) == ["translate", "build", "prepare", "send"]
     assert ev[-1] == end(0, "ok", "")
     n = len(FAKE_LIFT_SOURCES) + 1   # and the link
-    totals = {"translate": lift.WHOLE, "build": n, "prepare": size_of(out / "sd"),
+    totals = {"translate": lift.WHOLE, "build": n, "prepare": size_of(out / "sd") + size_of_input(out),
               "send": work_of(out / "sd", out / "sd-seed")}
     for s, total in totals.items():
         p = progress(ev, s)

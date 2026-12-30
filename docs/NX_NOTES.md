@@ -2041,8 +2041,10 @@ the movie's frame 1760).
   `TOOLCHAIN` pins).
 - `game/FFNx.template.toml` (FFNx's pristine template, builder-owned: the launcher resets `FFNx.toml` from it) and
   the seed-only class (`builder/ff7nx/stage.py` `SEED_PATHS`: `game/FFNx.toml`, `boosters.txt`,
+  `game/ff7input.cfg` (since 0.3.0: the game writes it when the player changes the buttons in its own menu),
   `game/lighting/config.toml`, and `mods/profile.xml` with test mods). They are staged to `sd-seed/`, and FTP writes
-  them only where the card has none (`--reseed` overwrites), so the launcher's edits survive a rebuild (M4a-R6).
+  them only where the card has none (`--reseed` overwrites), so the launcher's and the game's edits survive a rebuild
+  (M4a-R6).
 - The TLS route: PL1 switch-curl 7.69.1 over libnx `ssl` and the system CA store; `TOOLCHAIN` pins its `libcurl.a`
   ("TLS (M4a)", which lists what to check in curl 7.69.1).
 - `docs/UPSTREAM_SYNC.md`'s "port in M4b" rows: the cache refresh keyed on the kit version (`562e903`), the Mod
@@ -2655,10 +2657,10 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   - `"$PY" tools/nx/stage_sd.py stage "<FF7 Steam install>" build/nx-stage` writes
     `build/nx-stage/sd/` as the SD card's root. That holds the NRO under
     `switch/ff7-recomp-nx/`, and `ff7-recomp-nx/game/` in the Android layout: `ff7_en.exe`,
-    `data/` without lang-de/es/fr/ja, `ff7input.cfg`, `shaders/*.vk.*`, FFNx's tables and
+    `data/` without lang-de/es/fr/ja, `shaders/*.vk.*`, FFNx's tables and
     `FFNx.template.toml`. Since M4a Task 9 the seed-only files (`game/FFNx.toml`, `boosters.txt`,
-    `game/lighting/config.toml`, and `mods/profile.xml` with `--test-mods`) go to `build/nx-stage/sd-seed/`
-    instead, with the same layout (M4a-R6).
+    `game/ff7input.cfg` since 0.3.0, `game/lighting/config.toml`, and `mods/profile.xml` with `--test-mods`) go to
+    `build/nx-stage/sd-seed/` instead, with the same layout (M4a-R6).
   - `FFNx.toml` is FFNx's template with the Android launcher's settings at their defaults, plus
     `renderer_backend = 5`, `external_audio_sample_rate = 48000`, and, for the developer stager only,
     `trace_music` and `trace_sfx` (the builder leaves those out).
@@ -2666,7 +2668,8 @@ ruling M2-R13/M2-R17). Each cause found and fixed on the way:
   - The game folder is about 2.9 GB. Staging copies only new or changed files.
   - `stage_sd.py push build/nx-stage [--host --port] [--reseed]` goes through the builder's `push`
     (`builder/ff7nx/ftp.py`, M4a Task 9): `ftp.py sync` of `sd/` to the card's root, then `sd-seed/` (the
-    launcher-edited files: `FFNx.toml`, `boosters.txt`, `lighting/config.toml`) only where the card has none.
+    files that the launcher or the game edits: `FFNx.toml`, `boosters.txt`, `ff7input.cfg`,
+    `lighting/config.toml`) only where the card has none.
     `--reseed` overwrites the card's seed files.
 
 ## M2 console bring-up (game NRO, Task 16)
