@@ -15,6 +15,7 @@ No part of a build may stay behind, whichever way it ends:
   started some seconds later (events.HUNG). Only one that can't run at all, because it was stopped as a whole (SIGSTOP)
   or waits in the system for a drive that doesn't answer, stays until it goes on.
 """
+import collections
 import contextlib
 import ctypes
 import os
@@ -32,9 +33,11 @@ GRACE = 5.0   # seconds from the asking to the force: a builder that listens nee
 AWAKE_GRACE = 2.0   # what keeps the computer awake ends at once; no build's end waits longer for it
 CAFFEINATE = "/usr/bin/caffeinate"
 STOPPED = {"event": "end", "code": 130, "kind": "stopped", "message": ""}
-# the builder's own words for why it fails (ff7nx_build's Log.fail and its usage errors); any other line only says what
-# it was doing
-ERROR = re.compile(r"(?:\[builder\] \w+: (?:failed|refused)|[\w.-]+: error): (.+)")
+# the builder's own words for why it fails (ff7nx_build's Log.fail and its usage errors), or those of a program that
+# can't start: PyInstaller's loader and Python itself. Any other line only says what it was doing
+ERROR = re.compile(r"(?:(?:\[builder\] \w+: (?:failed|refused)|[\w.-]+: error|Fatal Python error): |\[PYI-\d+:ERROR\] )"
+                   r"(.+)")
+LAST, LAST_WIDTH = 5, 500   # the last lines of a builder without an end, and characters of each, for the window's log
 
 
 class _Group:
@@ -97,9 +100,9 @@ class _Job:
 
     The builder is put in after its start, not started suspended: Python keeps no handle to resume it with. Only what it
     starts inside the gap is left out. A package's builder starts its first program (the compiler's version check) after
-    it has loaded Python and checked the game and the kit, which takes far longer. From source in a venv, python.exe is a
-    launcher that starts the real Python at once, perhaps inside the gap: that one ends with its launcher all the same,
-    but a compiler that it runs then only ends with its one file.
+    it has loaded Python and checked the game and the kit, which takes far longer. From source in a venv, python.exe is
+    a launcher that starts the real Python at once, perhaps inside the gap: that one ends with its launcher all the
+    same, but a compiler that it runs then only ends with its one file.
 
     Should Windows refuse the job, the builder alone is ended by force; a compiler then ends with its one file."""
     POPEN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}   # what it starts shares its hidden console
@@ -250,7 +253,7 @@ class Runner:
         self._done.set()
 
     def _ending(self, code, kind, message, **more):
-        """The end of a builder that didn't tell its own. code: None when it never ran."""
+        """The end of a builder that didn't tell its own: code is None when it never ran, else there is a "last"."""
         return dict(STOPPED) if self._stopping else {"event": "end", "code": code, "kind": kind, "message": message,
                                                      **more}
 
@@ -314,13 +317,14 @@ class Runner:
 
     def _read(self, stream):
         """Hands out the lines up to the stream's end. Returns the end event, None without one, the last error that the
-        builder printed as one, "" without one, and the last line of the log that says something."""
-        end, why, last = None, "", ""
+        builder printed as one, "" without one, and the last lines that say something."""
+        end, why, last = None, "", collections.deque(maxlen=LAST)
         for raw in stream:
             line = raw.decode("utf-8", errors="replace").removesuffix("\n").removesuffix("\r")
             event = _event(line)
             if event is None:
-                last = line if line.strip() else last
+                if line.strip():
+                    last.append(line[:LAST_WIDTH])
                 error = ERROR.match(line)
                 why = error[1] if error else why
                 self._call(self.on_line, line)
@@ -328,4 +332,4 @@ class Runner:
                 end = event
             else:
                 self._call(self.on_event, event)
-        return end, why, last
+        return end, why, list(last)

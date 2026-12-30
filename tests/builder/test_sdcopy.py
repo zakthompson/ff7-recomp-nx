@@ -163,7 +163,7 @@ def test_sd_copy_failed_file_leaves_nothing(out, tmp_path):
     with pytest.raises(OSError) as e:
         sdcopy.install_to(str(out), str(card), reseed=False, log=lambda m: None, on_progress=full)
     assert (e.value.errno, e.value.filename) == (28, str(out / "sd" / "big.bin"))
-    assert 0 < seen[-1] < sum(p.stat().st_size + ftp.FILE_COST for p in out.rglob("*") if p.is_file())
+    assert 0 < seen[-1] < 3 << 20   # inside big.bin, the first file
     assert rd(card / "big.bin") == b"1" * (3 << 20)
     assert not [p for p in card.rglob("*") if p.name.endswith(".part")]
 

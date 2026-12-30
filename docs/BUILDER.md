@@ -19,7 +19,8 @@ There, the window keeps:
   what was copied or sent to which card;
 - `work/` (for a Switch 1 `work-switch1/`): the caches;
 - `last.json`: your choices, saved when you press Build (the text questions of 0.2.x used the same file);
-- `window.log`: the window's own log, started anew each time it opens (attach it if the window itself misbehaves);
+- `window.log`: the window's own log, started anew each time it opens (attach it if the window itself misbehaves, or if
+  **Open the log's folder** shows you this one);
 - `window.lock`: there while the window is open, so that there is only one.
 
 On the SD card, `ff7-recomp-nx/card-id.txt` holds a random name by which the builder knows the card, so that a new Wi-Fi

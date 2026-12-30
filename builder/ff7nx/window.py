@@ -69,6 +69,7 @@ class Run:
     out: str
     bar: progress.Bar
     lines: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=pages.LOG_LINES))
+    told: bool = True   # the builder told its end itself: builder.log is this run's, and has the reason
 
 
 # ---- the window --------------------------------------------------------------------------------------------------
@@ -435,6 +436,7 @@ class MainWindow(QWidget):
 
     def _show_end(self, run, end):
         self._ticks.stop()
+        run.told = end.get("code") is not None and "last" not in end
         said = outcome.describe(end, run.bar.step, run.answers.target, self._platform)
         self.end.title.say(said.title)
         self.end.text.say(said.text)
@@ -460,8 +462,11 @@ class MainWindow(QWidget):
         self._check_target()
 
     def _open_log(self):
-        out = self._run.out
-        jobs.off_thread(self._post, lambda: out if os.path.isfile(os.path.join(out, "builder.log")) else self._dd,
+        """The folder with builder.log. Or the data folder, with window.log, when there is none, and when only the window
+        knows what the builder said last: a builder.log may be an earlier run's then."""
+        out, told = self._run.out, self._run.told
+        jobs.off_thread(self._post,
+                        lambda: out if told and os.path.isfile(os.path.join(out, "builder.log")) else self._dd,
                         lambda folder: open_url(QUrl.fromLocalFile(folder or self._dd)))
 
     # ---- stopping and closing ----

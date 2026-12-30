@@ -763,6 +763,23 @@ def test_open_the_logs_folder(win, place):
     assert win.urls.pop().endswith("/out-switch1")
 
 
+@pytest.mark.parametrize("end", [
+    {"code": 255, "kind": "unknown", "message": "no Python", "last": ["[PYI-1:ERROR] no Python"]},
+    {"code": None, "kind": "package", "message": "No such file"}])
+def test_open_the_log_of_a_builder_that_said_no_end(win, place, end):
+    """What it said is in window.log only; builder.log is an earlier run's, or breaks off."""
+    r = win.begin()
+    with open(os.path.join(place.dd, "out-switch1", "builder.log"), "w") as f:
+        f.write("an earlier run's")
+    r.running = False
+    r._call(r.on_end, {"event": "end", **end})
+    r.ended.set()
+    win.until(lambda: win.page == "end")
+    win.openLog.click()
+    win.until(lambda: win.urls)
+    assert win.urls.pop().endswith("/data folder")
+
+
 def test_details_show_the_log_lines(win):
     r = win.begin()
     assert not win.details.isVisible() and win.showDetails.text() == "▸ Show details"

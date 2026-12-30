@@ -127,7 +127,8 @@ The quick menu's Speed line and the Speed hotkey can also switch 3x on and off (
 
 Please [open an issue](https://github.com/zakthompson/ff7-recomp-nx/issues/new?template=bug_report.yml). Say which
 console you have, what happened and which mods you use, and attach the `/ff7-recomp-nx/logs` folder from your SD card. If
-the build failed, attach `builder.log` instead: if the builder shows **Open the log's folder**, press it; else see
+the build failed, attach `builder.log` instead (or `window.log`, if that is the one you find): if the builder shows
+**Open the log's folder**, press it; else see
 [where the builder keeps its files](docs/BUILDER.md#where-the-builder-keeps-its-files).
 
 If the game crashes, turn on Debug mode first (Settings > Troubleshooting), and play until it happens again.
