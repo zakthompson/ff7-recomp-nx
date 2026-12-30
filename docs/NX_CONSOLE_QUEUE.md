@@ -71,7 +71,16 @@ The PC packages were not run by hand.
 
 ### Q-GUI-1: 0.3.0's copying to a console: cancelled, tried again, another address (Switch 1 first; Switch 2 when it is free)
 
-Status: **open**. Needs: the console on, awake and charging, its FTP app open, the game and launcher closed (no `/ff7-recomp-nx/logs/running` on the card). Time: one full transfer (3.6 GB, 2,026 files), and about
+Status: **Switch 1 passed** (2026-12-29, sys-ftpd, the window's code from source at c19c998, kit 0.2.2-2-g13f9eea). **Switch 2 open:** its FTP app must take a transfer, its rename above all, before 0.3.0 is published.
+- **Before the first file: the FTP app stalled** after 7 listings in a row, for 6 to 10 s, and a push would have ended with "timed out" (0.2.2 has it too). Fixed in c19c998 (NX_NOTES, the `ftp:` lines); after it no stall, 57 folders listed in 10 to 12 s.
+- **Cancel** at a third (16 min): stopped in 0.1 s, one `.part` on the card. **Try again:** 1,505 files sent in 31 min, 518 passed over, none sent twice, no `.part` left, all sizes right, 41 files compared by content (the program among them).
+- **The console's other address:** 0 files sent, 2,023 unchanged, 3 kept.
+- **Time:** 47.7 min for 3.6 GB; big files 1.47 MB/s, each small one about 0.2 s on top of its bytes. Not compared with 0.2.2 file by file; the rename costs some 55 ms a file that replaces one, under 2 min in all.
+- **Settings and saves:** 52 of 53 files the same. `ff7input.cfg`, the game's own button settings, was replaced by the PC's (so since 0.1.0); it goes only where the card has none now (f66093d). The time left was far off in the first minutes; fixed with these figures (8fc3ad5). Both fixes were
+  tested on the Mac only, the second with this transfer's record.
+- **The tester's start:** launcher, save, door, battle, clean exit; settings, buttons and mods as before; no crash report.
+
+Needs: the console on, awake and charging, its FTP app open, the game and launcher closed (no `/ff7-recomp-nx/logs/running` on the card). Time: one full transfer (3.6 GB, 2,026 files), and about
 5 minutes of the tester's at the end.
 **Why:** from 0.3.0 on each file goes to the card under another name first and gets its own when it is whole, and the card itself says which build it holds (`/ff7-recomp-nx/card-id.txt`). Seen with the tests' server, on
 FAT32 and exFAT images, and in single commands to sys-ftpd; a whole transfer to a real console was never made with it.
@@ -82,7 +91,7 @@ FAT32 and exFAT images, and in single commands to sys-ftpd; a whole transfer to 
 2. A build of this branch for the console, into an `--out` folder that was never pushed. The window's own code sends it (offscreen), with the console's address.
 3. **First transfer, to a card without `card-id.txt`.** At about a third: Cancel, Yes. Expected: "Stopped" within 8 s, no more than one `.part` on the card. The FTP app still answers.
 4. **Try again.** Expected: the files that are there are passed over, the rest is sent, none twice but the one that was cut. No `.part` left. Note: seconds, files, MB/s for the films and files a second for the small ones, and
-   the time left shown against the real one at each minute (the bar counts 2 MiB for each file: does that fit a console?).
+   the time left shown against the real one at each minute (the bar counted 2 MiB for each file then, 512 KiB now).
 5. **The same card at another address** (the console's other address, or its name). Expected: 0 files sent.
 6. **One file replaced:** a changed text file in `out/sd`, sent alone. Expected: 1 file sent, the new contents on the card.
 7. Settings compared: all as before.
